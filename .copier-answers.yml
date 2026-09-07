@@ -1,0 +1,25 @@
+# Changes here will be overwritten by Copier; NEVER EDIT MANUALLY
+_commit: v0.0.5
+_src_path: gl:opensourcelab/software-dev/copier-python
+affiliation: University Greifswald, Germany
+copyright_year: '2026'
+documentation: true
+email: mark.doerr@uni-greifswald.de
+full_name: mark doerr
+git_repo_type: GitHub
+git_repo_url: https://github.com/LARA-sequences/PriMut.git
+github_username: markdoerr
+initial_commit: false
+meta_project_name: PriMut
+meta_project_slug: primut
+open_source_license: GNU General Public License v3
+orcid: 0000-0003-3270-6895
+package_name: primut
+project_short_description: ite-directed mutagenesis experiment planning with a modern
+    GUI
+project_version: 0.0.0
+run_uv_sync: false
+setup_github: false
+setup_pre_commit: false
+uv_workspace_layout: false
+
