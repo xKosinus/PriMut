@@ -4,8 +4,8 @@
 
 PriMut addresses a practical gap in the protein-engineering workflow: while several tools exist for individual primer design (SDM-Assist, HTP-OligoDesigner, Golden Mutagenesis, Mutation Maker), none provides support for the broader planning workflow of a multi-variant mutagenesis project — build-order optimisation, reuse of existing variants as templates, and tracking of which constructs have already been generated.
 
-- **License:** GPL-3.0 · **Author:** Konstantin Weigmann
-- **Runtime:** Python 3, `customtkinter` (GUI), `primer3-py` (Tm), `reportlab` (PDF)
+- **License:** GPL-3.0 · **Author:** Konstantin Weigmann and Mark Doerr
+- **Runtime:** Python 3, `customtkinter` (GUI), `primer3-py` (Tm); PDF output via a pure-standard-library writer (no `reportlab`)
 - **Repository:** https://github.com/xKosinus/PriMut
 
 ---
@@ -19,7 +19,8 @@ PriMut addresses a practical gap in the protein-engineering workflow: while seve
 | **SLiCE / Gibson assembly primers** — design primers + overlaps for fragment assembly (circular or linear) | [`SLiCEPrimerDesigner`](PriMut_split/primer_core.py:628) |
 | **Plasmid annotation** — auto-detect promoter/terminator/restriction/ori/marker features by regex | [`PlasmidAnnotator`](PriMut_split/primer_core.py:807) |
 | **Protein utilities** — DNA→protein translation, mutation extraction from aligned FASTA (Needleman–Wunsch), 1/3-letter/FASTA formatting | [`format_protein_sequence`](PriMut_split/primer_core.py:1393), [`find_mutations_from_alignment`](PriMut_split/primer_core.py:1464) |
-| **PDF protocol + Herma 10900 barcode labels** | [`MutagenesisProtocol.generate_pdf`](PriMut_split/primer_core.py:995), [`LabelPrintingSystem`](PriMut_split/primer_core.py:1296) |
+| **Multi-format protocol export** (HTML primary, PDF, JSON) — HTML is the primary self-contained deliverable; PDF is produced by a pure-standard-library writer (no `reportlab`); JSON is machine-readable | [`export_protocol`](src/primut/protocol.py:51), [`Protocol`](src/primut/protocol_model.py:139) |
+| **Herma 10900 barcode labels** | [`LabelPrintingSystem`](PriMut_split/primer_core.py:1296) |
 | **Persistent variant databank** + undo, GUI-browsable, editable, deletable; supports cross-project reuse of variants | [`ConfigManager`](PriMut_split/primer_core.py:1354), [`primer_io`](PriMut_split/primer_io.py:1) |
 | **Colony-based mutagenesis protocol** — alternative protocol using bacterial colonies directly as PCR template, eliminating overnight culture + plasmid isolation (saves one working day per round) | [`MutagenesisProtocol`](PriMut_split/primer_core.py:861) |
 | **Template validation** — sequence length mod-3 check, start/stop codon position verification, mutation-vs-WT residue matching, first-codon confirmation | [`primer_core.py`](PriMut_split/primer_core.py:1) |
@@ -131,10 +132,25 @@ PriMut generates several output files, all saved to a **user-defined directory**
 
 | Output | Format | Description |
 |---|---|---|
-| **Main protocol** | PDF | Print-ready, organised by round. For each step: parent template, mutations introduced, resulting construct ID. Usable directly at the bench. |
+| **Main protocol** | **HTML** (primary) | Self-contained, print-ready document organised by round. For each step: parent template, mutations introduced, resulting construct ID. Opens in any browser with no network connection; can be printed to PDF directly via the browser's native print dialog. Usable directly at the bench. |
+| **Protocol PDF** | PDF | Produced by a **pure-standard-library PDF writer** bundled in the package (no `reportlab`, no browser required). Renders the same [`Protocol`](src/primut/protocol_model.py:139) model as the HTML, so both outputs always agree. A4 pages, multi-page with automatic page breaks, built-in Helvetica/Courier base-14 fonts. |
+| **Protocol data** | JSON | Machine-readable protocol structure for downstream processing. |
 | **Label sheet** | PDF | Herma 10900 adhesive labels pre-filled with construct identifiers, generated from selected database entries. |
 | **Primer list** | CSV, JSON, TXT | Primer sequences, Tm, GC content, length. Also copyable directly from the GUI. |
-| **Protocol data** | JSON | Machine-readable protocol structure for downstream processing. |
+
+### 6.1 Output strategy
+
+All protocol outputs are rendered from a **single serialisable data model** ([`Protocol`](src/primut/protocol_model.py:139) in [`protocol_model.py`](src/primut/protocol_model.py:1)) so that HTML, PDF, and JSON are always consistent with each other. The public entry point is [`export_protocol`](src/primut/protocol.py:51), which:
+
+- writes **HTML first** (the primary deliverable) to `mutagenesis_protocol.html`,
+- optionally writes **PDF** to `mutagenesis_protocol.pdf` (via the bundled stdlib PDF writer in [`protocol_pdf.py`](src/primut/protocol_pdf.py:1)),
+- optionally writes **JSON** to `protocol_data.json`,
+- creates the output directory if it does not exist,
+- returns an [`ExportResult`](src/primut/protocol.py:37) describing the written file paths.
+
+Each format can be independently enabled or disabled (e.g. HTML-only for quick sharing, or PDF+JSON for archiving). When HTML is disabled, the first enabled non-HTML output is reported as the primary path.
+
+The HTML document is **fully self-contained**: all CSS is inlined (no external stylesheets, no JavaScript, no web fonts), making it trivially diffable, version-controllable, and printable from any browser.
 
 ---
 
@@ -155,20 +171,22 @@ The GUI allows the user to select which protocol variant (standard vs. colony-ba
 
 ## 8. Architecture
 
-Three-file split (GUI decoupled from logic and I/O):
+The active codebase lives under [`src/primut/`](src/primut/) (src layout, importable after `uv sync`). The protocol output subsystem is split into four focused modules with a clear separation of concerns:
 
-| File | Responsibility |
+| Module | Responsibility |
 |---|---|
-| [`primer_core.py`](PriMut_split/primer_core.py:1) | Pure domain logic — no GUI, no file writes. All algorithms, dataclasses (`SLiCEFragment`, `SLiCEPrimer`), genetic code, alignment. |
-| [`primer_io.py`](PriMut_split/primer_io.py:1) | All file I/O — primer CSV/TXT/JSON, SLiCE CSV, databank + WT-sequence JSON (with undo), FASTA parsing, cleanup. |
-| [`primer_gui.py`](PriMut_split/primer_gui.py:1) | `customtkinter` application — [`MutagenesisApp`](PriMut_split/primer_gui.py:152) and 9 pages: Input, Databank, Wildtype Protein, Variant Protein, Protocol Results, Primer (with per-primer editor), Mutation Extractor, Mutation Failure Handler, SLiCE Designer. |
+| [`protocol_model.py`](src/primut/protocol_model.py:1) | Pure, serialisable data model — [`Protocol`](src/primut/protocol_model.py:139), [`ProtocolRound`](src/primut/protocol_model.py:126), [`ProtocolStep`](src/primut/protocol_model.py:111), [`Variant`](src/primut/protocol_model.py:77), [`ExistingVariant`](src/primut/protocol_model.py:98). GUI-free and I/O-free; the **single source of truth** from which every output format is rendered. |
+| [`protocol_html.py`](src/primut/protocol_html.py:1) | Self-contained HTML exporter — [`render_html`](src/primut/protocol_html.py:163) produces a single HTML file with all CSS inlined (no external resources, no JavaScript, no web fonts). |
+| [`protocol_pdf.py`](src/primut/protocol_pdf.py:1) | Pure-standard-library PDF writer — [`render_pdf`](src/primut/protocol_pdf.py:256) produces a valid PDF 1.4 file with multi-page support, automatic page breaks, and built-in base-14 fonts (Helvetica, Courier). No third-party dependencies. |
+| [`protocol.py`](src/primut/protocol.py:1) | Public facade — [`export_protocol`](src/primut/protocol.py:51) is the single entry point that writes HTML, PDF, and JSON from the same model. |
 
-> [`primer_windows.py`](primer_windows.py:1) is the legacy single-file version (≈7000 lines) preserved for reference; the active codebase is the `PriMut_split/` trio.
+The legacy `PriMut_split/` trio (`primer_core.py`, `primer_io.py`, `primer_gui.py`) and the single-file [`primer_windows.py`](src/PriMut_old/primer_windows.py:1) are preserved for reference.
 
 ### Output files
+- `mutagenesis_protocol.html` (primary), `mutagenesis_protocol.pdf`, `protocol_data.json`
 - `primer_list.{csv,txt,json}`, `primer_temp.csv` (editable temp), `slice_primers.csv`
-- `protocols/variant_databank.json`, `wildtype_sequences.json`, `protocol_data.json`
-- `mutagenesis_protocol.pdf`, Herma 10900 label PDF
+- `protocols/variant_databank.json`, `wildtype_sequences.json`
+- Herma 10900 label PDF
 
 ---
 
@@ -185,7 +203,6 @@ description = "SDM primer design, protocol planning, and variant management"
 requires-python = ">=3.10"
 dependencies = [
     "primer3-py>=2.0",
-    "reportlab>=4.0",
     "customtkinter>=5.2",
 ]
 
@@ -199,7 +216,7 @@ build-backend = "hatchling.build"
 
 ### 9.2 Environment & dependency management (replaces manual venv/pip)
 ```bash
-uv init                # or: uv add primer3-py reportlab customtkinter
+uv init                # or: uv add primer3-py customtkinter
 uv sync                # create .venv + resolve & install pinned deps (uv.lock)
 uv run python PriMut_split/primer_gui.py   # run the app
 uv run pytest          # run tests in the locked env

@@ -3,17 +3,19 @@ requires = ["uv_build>=0.10.0,<=0.12.0"]
 build-backend = "uv_build"
 
 [project]
-name = ""
+name = "primut"
 version = "0.0.0"
-description = "ite-directed mutagenesis experiment planning with a modern GUI"
+description = "Site-directed mutagenesis experiment planning with a modern GUI"
 readme = "README.md"
 license = { text = "GNU General Public License v3" }
 authors = [
+  { name = "konstantin weigmann", email = "konstantin.weigmann@uni-greifswald.de" },
   { name = "mark doerr", email = "mark.doerr@uni-greifswald.de" },
+  
 ]
 
 maintainers = [
-   {name = "mark doerr"},
+   {name = "konstantin weigmann", email = "konstantin.weigmann@uni-greifswald.de"},
 ]
 
 requires-python = "==3.13.*"
