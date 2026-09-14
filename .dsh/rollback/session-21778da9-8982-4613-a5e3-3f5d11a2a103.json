@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "sessionId": "session-21778da9-8982-4613-a5e3-3f5d11a2a103",
+  "cwd": "/lair/source/projects/science/bioinformatics/primut",
+  "updatedAt": 1789416514976,
+  "checkpoints": [
+    {
+      "turn": 1,
+      "commit": "744d26b9507a10e07998578c72e2193b5da773f0",
+      "parent": "744d26b9507a10e07998578c72e2193b5da773f0",
+      "time": 1789416019556,
+      "untracked": [],
+      "truncated": false,
+      "after": {
+        "commit": "4d9c16789302136c8524440bad93d651eb9b7bd5",
+        "time": 1789416514661
+      }
+    }
+  ],
+  "rolls": [],
+  "undos": []
+}
