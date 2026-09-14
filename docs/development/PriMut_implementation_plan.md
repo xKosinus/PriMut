@@ -668,24 +668,25 @@ from datetime import datetime
 from pathlib import Path
 from sqlmodel import Field, Session, SQLModel, create_engine
 
-class Variant(SQLModel, table=True):
-    """One construct (variant) in the databank."""
+# Shared audit/base fields — keeps the two table models DRY without merging them.
+# (Non-table base: `table=False` so this is NOT its own table.)
+class _RecordBase(SQLModel):
     id: int | None = Field(default=None, primary_key=True)
-    label: str = Field(unique=True, index=True)      # e.g. "3FCR-4M-001"
-    mutations: str = Field(default="", index=True)    # comma-separated, e.g. "N123G, P18A"
-    dna_seq: str | None = None
-    wt_label: str | None = None
     created_at: datetime = Field(default_factory=datetime.now)
     modified_at: datetime | None = None
 
-class WildtypeSequence(SQLModel, table=True):
-    """A stored wild-type (template) DNA sequence."""
-    id: int | None = Field(default=None, primary_key=True)
-    name: str = Field(unique=True, index=True)
-    dna_seq: str
-    protein_seq: str | None = None
-    created_at: datetime = Field(default_factory=datetime.now)
-    modified_at: datetime | None = None
+class Variant(_RecordBase, SQLModel, table=True):
+    """One constructed mutant in the databank (derived from a wild-type)."""
+    label: str = Field(unique=True, index=True)      # e.g. "3FCR-4M-001"
+    mutations: str = Field(default="", index=True)    # comma-separated, e.g. "N123G, P18A"
+    dna: str | None = None
+    wt_label: str | None = None                       # -> WildtypeSequence.name
+
+class WildtypeSequence(_RecordBase, SQLModel, table=True):
+    """A stored wild-type (template) DNA sequence — the reference frame."""
+    name: str = Field(unique=True, index=True)        # e.g. "3FCR_WT"
+    dna: str
+    protein: str | None = None
 
 def get_engine(db_path: Path | None = None) -> Engine:
     """Create (or return the cached) SQLModel engine for ``primut.db``."""
@@ -702,8 +703,10 @@ def get_session(engine: Engine) -> Iterator[Session]:
         yield session
 ```
 
+**Why two models, not one:** `WildtypeSequence` (a *template* — the reference frame) and `Variant` (a *constructed mutant* derived from a template) are distinct entities. A `Variant` points **at** its template via `wt_label → WildtypeSequence.name`. Merging them into one table with a `kind` discriminator would force NULL `mutations` on every WT row, NULL `protein` on most variants, and turn the WT→variant reference into a same-table self-join — more coupling for no benefit. The shared `_RecordBase` keeps the common `id`/`created_at`/`modified_at` fields DRY.
+
 **Implementation details:**
-- The `Variant` and `WildtypeSequence` classes are the single source of truth for the schema — tables, columns, indexes, and uniqueness constraints are derived from them (no hand-written DDL).
+- The `Variant` and `WildtypeSequence` classes (both extending the non-table `_RecordBase`) are the single source of truth for the schema — tables, columns, indexes, and uniqueness constraints are derived from them (no hand-written DDL).
 - Each class is simultaneously a SQLAlchemy model and a Pydantic model, so rows are validated on read and type-safe throughout.
 - The engine is created once at app startup (via `get_engine()`) and shared across pages; `get_session()` opens a short-lived transactional `Session` per operation.
 - The database file is `primut.db` (default location `~/.primut/primut.db`, or a project-specific path passed by the GUI).
