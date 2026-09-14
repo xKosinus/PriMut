@@ -1,6 +1,6 @@
 # PriMut — Detailed Implementation Plan
 
-**Status:** Draft · **Target:** Python 3.13 · **Runtime:** `customtkinter` GUI + `primer3-py` + pure-stdlib PDF writer
+**Status:** Draft · **Target:** Python 3.13 · **Runtime:** `customtkinter` GUI + `biopython` (sequence/alignment) + `primer3-py` (Tm) + `pydantic` (validated data models) + pure-stdlib PDF writer · **Build:** `uv` + PyCrucible
 
 ---
 
@@ -8,16 +8,17 @@
 
 This plan translates the PriMut software specification into a concrete, phased implementation roadmap for the new `src/primut/` package. The legacy code in `src/PriMut_old/` is treated as a **reference implementation only** — it must not be imported or copied directly. The new architecture is designed for testability, type-safety, and clean separation of concerns.
 
-The plan is organised into **seven phases**, each with concrete tasks, deliverables, and acceptance criteria. Phases 1–4 produce a fully functional CLI-level core library with no GUI dependency. Phases 5–6 build the `customtkinter` desktop application on top of that core. Phase 7 covers packaging, CI/CD, and release.
+The plan is organised into **ten phases**, each with concrete tasks, deliverables, and acceptance criteria. Phases 1–4 produce a fully functional CLI-level core library with no GUI dependency. Phases 5–6 build the `customtkinter` desktop application on top of that core. Phases 7–8 add the colony-based protocol and the CLI. Phase 9 covers PyCrucible packaging and CI/CD. Phase 10 covers documentation and cleanup.
 
 ### Key architectural decisions
 
 | Decision | Rationale |
 |---|---|
-| **Strict layering: core → protocol → io → gui** | The core (sequence math, primer design, build-order optimisation) is pure Python with no I/O, no GUI, no third-party dependencies beyond `primer3-py`. The protocol layer is a serialisable data model + exporters. The I/O layer handles file persistence. The GUI layer is thin presentation. |
-| **Protocol model is the single source of truth** | HTML, PDF, and JSON are all rendered from the same `Protocol` dataclass. This guarantees cross-format consistency (already proven in the legacy `protocol_model.py`). |
-| **`primer3-py` is the only hard runtime dependency** | The stdlib PDF writer eliminates `reportlab`. `customtkinter` is the only GUI dependency. This keeps the dependency tree minimal. |
-| **`dataclass` + `slots` for all data structures** | Immutable-by-convention value objects for variants, primers, protocol steps. Fast, type-safe, serialisable. |
+| **Strict layering: core → protocol → io → gui** | The core (sequence math, primer design, build-order optimisation) is pure Python with no I/O and no GUI. It delegates generic bioinformatics tasks to `biopython` and Tm to `primer3-py`. The protocol layer is a serialisable `pydantic` data model + exporters. The I/O layer handles file persistence. The GUI layer is thin presentation. |
+| **Protocol model is the single source of truth** | HTML, PDF, and JSON are all rendered from the same `Protocol` pydantic dataclass. This guarantees cross-format consistency. |
+| **Reuse established bioinformatics packages** | `biopython` for sequence I/O, translation, reverse complement, GC content, and pairwise alignment. `primer3-py` for Tm. PriMut adds no bespoke implementation of a generic task. This keeps the core small, correct, and fast (compiled backends). |
+| **`pydantic` dataclasses for all boundary data structures** | `PrimerSet`, `SLiCEPrimer`, `Protocol`, `Variant`, `ProtocolStep`, `ExportResult`, and all I/O structures are `pydantic` dataclasses — validated at construction, type-safe, and serialisable to/from JSON with `model_dump()` / `model_validate_json()`. |
+| **PyCrucible + `uv` for packaging** | Standalone executables are built with the PyCrucible framework driven by `uv`. No manual PyInstaller `.spec` file. The compiled extensions of `biopython`, `primer3-py`, and `pydantic` are collected automatically. |
 | **`mypy` strict mode, `ruff` linting** | Enforced in CI. The plan includes explicit typing tasks for every new module. |
 
 ### Module map (new `src/primut/`)
@@ -25,36 +26,36 @@ The plan is organised into **seven phases**, each with concrete tasks, deliverab
 ```
 src/primut/
 ├── __init__.py              # Package exports, __version__
-├── main.py                  # CLI entry point (argparse / typer)
+├── main.py                  # CLI entry point (argparse)
 │
 │  ── CORE (pure logic, no I/O, no GUI) ──
 ├── core/
 │   ├── __init__.py
-│   ├── sequence.py          # Genetic code, DNA↔protein, reverse complement, GC, Tm
-│   ├── mutation.py          # Mutation parsing, validation, grouping, splitting
-│   ├── primer_design.py     # PrimerGenerator: overlap scoring, iterative extension
-│   ├── slice_design.py      # SLiCEPrimerDesigner: fragment assembly primers
-│   ├── plasmid_annotate.py  # PlasmidAnnotator: regex feature detection
-│   ├── build_order.py       # MutagenesisProtocol: greedy build-order optimisation
-│   ├── alignment.py         # Needleman-Wunsch, mutation extraction from FASTA
-│   └── config.py            # ConfigManager: persistent key-value settings
+│   ├── sequence.py          # DNA↔protein, reverse complement, GC, Tm  [biopython + primer3-py]
+│   ├── mutation.py          # Mutation parsing, validation, grouping, splitting  [pure Python]
+│   ├── primer_design.py     # PrimerGenerator: overlap scoring, iterative extension  [primer3-py + pydantic]
+│   ├── slice_design.py      # SLiCEPrimerDesigner: fragment assembly primers  [primer3-py + pydantic]
+│   ├── plasmid_annotate.py  # PlasmidAnnotator: restriction-site + feature detection  [biopython]
+│   ├── build_order.py       # BuildOrderPlanner: greedy build-order optimisation  [pure Python]
+│   ├── alignment.py         # Pairwise alignment + mutation extraction from FASTA  [biopython]
+│   └── config.py            # ConfigManager: persistent key-value settings  [pydantic]
 │
-│  ── PROTOCOL (serialisable model + exporters) ──
-├── protocol_model.py        # Protocol, ProtocolRound, ProtocolStep, Variant, ExistingVariant
-├── protocol_html.py         # Self-contained HTML exporter
+│  ── PROTOCOL (pydantic model + exporters) ──
+├── protocol_model.py        # Protocol, ProtocolRound, ProtocolStep, Variant, ExistingVariant  [pydantic]
+├── protocol_html.py         # Self-contained HTML exporter  [pure stdlib]
 ├── protocol_pdf.py          # Pure-stdlib PDF writer (PDF 1.4, base-14 fonts)
 ├── protocol.py              # export_protocol() facade
 │
 │  ── I/O (file persistence) ──
 ├── io/
 │   ├── __init__.py
-│   ├── primer_io.py         # Primer CSV/TXT/JSON read/write, SLiCE CSV
-│   ├── databank_io.py       # Variant databank JSON persistence + undo
-│   ├── wt_io.py             # Wildtype sequence store JSON persistence
-│   └── fasta.py             # FASTA parser
+│   ├── primer_io.py         # Primer CSV/TXT/JSON read/write, SLiCE CSV  [pydantic]
+│   ├── databank_io.py       # Variant databank JSON persistence + undo  [pydantic]
+│   ├── wt_io.py             # Wildtype sequence store JSON persistence  [pydantic]
+│   └── fasta.py             # FASTA parser  [biopython SeqIO]
 │
 │  ── LABELS ──
-├── labels.py                # Herma 10900 barcode label PDF generation
+├── labels.py                # Herma 10900 barcode label PDF generation  [pure stdlib]
 │
 │  ── GUI (customtkinter) ──
 ├── gui/
@@ -98,43 +99,49 @@ src/primut/
 
 ### 1.2 `pyproject.toml` updates
 
-- [ ] Add `primer3-py` to `[project] dependencies`
-- [ ] Add `customtkinter` to `[project] dependencies` (GUI is a core feature, not optional)
+- [ ] Add `biopython>=1.84` to `[project] dependencies`
+- [ ] Add `primer3-py>=2.0` to `[project] dependencies`
+- [ ] Add `pydantic>=2.5` to `[project] dependencies`
+- [ ] Add `customtkinter>=5.2` to `[project] dependencies` (GUI is a core feature, not optional)
+- [ ] Add `pycrucible` to `[dependency-groups] dev` (or a new `packaging` group)
 - [ ] Verify `requires-python = "==3.13.*"` is correct (matches spec: Python 3.13)
-- [ ] Add `[tool.uv]` section if needed for uv-specific build configuration
 - [ ] Verify `[build-system]` uses `uv_build` (already configured)
+- [ ] Run `uv lock` to pin all resolved versions in `uv.lock`
 
 ### 1.3 `src/primut/core/sequence.py`
 
-**Responsibility:** Genetic code tables, DNA→protein translation, reverse complement, GC content, Tm calculation (primer3-backed), codon lookup.
+**Responsibility:** DNA↔protein translation, reverse complement, GC content, Tm calculation. **Delegates generic tasks to `biopython` and `primer3-py`; PriMut adds only the thin wrapper and the GC status classification.**
 
-**Functions to implement (adapted from legacy `primer_core.py`, rewritten with full type annotations):**
+**Functions to implement:**
 
-| Function | Signature | Notes |
-|---|---|---|
-| `GENETIC_CODE` | `dict[str, str]` | Codon → amino acid (1-letter). Module-level constant. |
-| `AMINO_ACID_MAP` | `dict[str, str]` | 1-letter → 3-letter amino acid name. |
-| `STOP_CODONS` | `frozenset[str]` | `{"TAA", "TAG", "TGA"}` |
-| `aa_to_codons()` | `def aa_to_codons() -> dict[str, list[str]]` | Reverse codon table. Built once at import or as a cached property. |
-| `reverse_complement(seq: str) -> str` | | Handle upper/lower case. Translate table for speed. |
-| `translate_dna_to_protein(dna: str) -> str` | | Stop at first stop codon. Unknown codons → `'X'`. |
-| `get_three_letter_code(aa: str) -> str` | | 1-letter → 3-letter. |
-| `calculate_tm(seq: str) -> float` | | `primer3.calc_tm()`, returns `0.0` if primer3 broken. |
-| `calculate_gc_content(seq: str) -> float` | | GC %, 0–100, 1 decimal. |
-| `check_gc_content(seq: str) -> tuple[float, str, str]` | | Returns `(gc, status, warning)`. Status: `"optimal"`, `"acceptable"`, `"warning"`. |
-| `primer3_available() -> bool` | | Module-level flag, checked once at import. |
+| Function | Signature | Library | Notes |
+|---|---|---|---|
+| `reverse_complement(seq: str) -> str` | | `biopython` | `str(Seq(seq).reverse_complement())`. |
+| `translate_dna_to_protein(dna: str) -> str` | | `biopython` | `str(Seq(dna).translate(table=11))` — stops at first stop codon. |
+| `gc_content(seq: str) -> float` | | `biopython` | `Seq(seq).GC_content() * 100`, 1 decimal. |
+| `check_gc_content(seq: str) -> tuple[float, str, str]` | | (pure) | Returns `(gc, status, warning)`. Status: `"optimal"` (40–60 %), `"acceptable"` (60–70 %), `"warning"` otherwise. |
+| `calculate_tm(seq: str) -> float` | | `primer3-py` | `primer3.calc_tm(seq)`, returns `0.0` if primer3 broken or seq empty. |
+| `primer3_available() -> bool` | | `primer3-py` | Module-level flag, checked once at import. |
+| `aa_to_codons() -> dict[str, list[str]]` | | `biopython` | Reverse codon table built from `Bio.Data.IUPACData.unambiguous_dna_by_letter` or derived from `GENETIC_CODE`. |
+| `get_three_letter_code(aa: str) -> str` | | (pure) | 1-letter → 3-letter (small lookup table). |
+
+**Constants (from `biopython` where available):**
+
+- `GENETIC_CODE` — can be imported from `Bio.Data.IUPACData` or kept as a local constant.
+- `AMINO_ACID_MAP` — local constant (1-letter → 3-letter).
+- `STOP_CODONS: frozenset[str] = {"TAA", "TAG", "TGA"}` — local.
 
 **Implementation details:**
 
 - `_PRIMER3_OK: bool` — validated at import time by calling `primer3.calc_tm()` on a known sequence. If it fails or returns ≤ 10.0, set to `False`.
 - `calculate_tm()` returns `0.0` when `_PRIMER3_OK` is `False` or the sequence is empty.
-- Use `str.maketrans()` for `reverse_complement` for performance.
+- `reverse_complement` and `translate_dna_to_protein` delegate to `biopython` `Seq` methods — no bespoke implementation.
 - All functions are pure — no I/O, no globals mutated.
 
 **Acceptance criteria:**
 - [ ] `uv run ruff check src/primut/core/sequence.py` passes
 - [ ] `uv run mypy src/primut/core/sequence.py` passes
-- [ ] Unit tests cover: all 64 codons, reverse complement round-trip, GC content edge cases (all-A, all-GC, empty), Tm with/without primer3 (mock), translation with stop codon, unknown codon → `X`
+- [ ] Unit tests cover: reverse complement round-trip, GC content edge cases (all-A, all-GC, empty), Tm with/without primer3 (mock), translation with stop codon, `check_gc_content` boundary values (40 %, 60 %, 70 %)
 
 ### 1.4 `src/primut/core/mutation.py`
 
@@ -169,18 +176,18 @@ src/primut/
 
 ### 1.5 `src/primut/core/alignment.py`
 
-**Responsibility:** Needleman-Wunsch global alignment, mutation extraction from aligned protein sequences.
+**Responsibility:** Pairwise protein alignment and mutation extraction. **Delegates alignment to `biopython`'s `PairwiseAligner`; PriMut adds only the mutation-extraction wrapper.**
 
 **Functions:**
 
-| Function | Signature | Notes |
-|---|---|---|
-| `needleman_wunsch(seq1: str, seq2: str) -> tuple[str, str, int]` | | Global alignment. Score: match +2, mismatch −1, gap −2. Returns `(aligned1, aligned2, score)`. |
-| `find_mutations_from_alignment(ref: str, variant: str) -> tuple[list[str], float, int]` | | Align variant against ref. Returns `(mutations, identity, n_aligned)`. |
+| Function | Signature | Library | Notes |
+|---|---|---|---|
+| `align_proteins(ref: str, variant: str) -> tuple[str, str, float]` | | `biopython` | `PairwiseAligner("global")` with match=+1, mismatch=−0.5, gap=-1. Returns `(aligned_ref, aligned_variant, score)`. |
+| `find_mutations_from_alignment(ref: str, variant: str) -> tuple[list[str], float, int]` | | `biopython` | Align variant against ref. Returns `(mutations, identity, n_aligned)`. |
 
 **Implementation details:**
 
-- Standard DP with backtrace. Use `list[list[int]]` for the score matrix (sequences are short: proteins < 1000 aa).
+- Use `Bio.Align.PairwiseAligner` configured for global alignment with a simple scoring scheme (match +1, mismatch −0.5, gap open −1, gap extend −0.5). This is faster and more robust than a hand-rolled DP.
 - `find_mutations_from_alignment` walks the alignment; when both positions are non-gap and differ, record `f"{ref_aa}{ref_pos}{var_aa}"`.
 - Identity = matched / n_aligned.
 
@@ -188,7 +195,7 @@ src/primut/
 - [ ] Perfect match → no mutations, identity = 1.0
 - [ ] Single substitution → exactly one mutation
 - [ ] Indel → gaps in alignment, no spurious mutations at gap positions
-- [ ] Performance: < 1 s for 1000-aa sequences
+- [ ] Performance: < 0.5 s for 1000-aa sequences (biopython's compiled backend)
 
 ### 1.6 Package `__init__.py` public API
 
@@ -253,10 +260,12 @@ class PrimerGenerator:
     def generate_primers(self, dna: str, mutations: list[tuple[str, int, str]]) -> list[PrimerSet]: ...
 ```
 
-**Data structures (new `dataclass` instead of legacy `dict`):**
+**Data structures (`pydantic` dataclass instead of legacy `dict`):**
 
 ```python
-@dataclass(slots=True)
+from pydantic.dataclasses import dataclass
+
+@dataclass(frozen=True)
 class PrimerSet:
     """A forward/reverse primer pair for one mutation sub-group."""
     set_id: str
@@ -279,6 +288,8 @@ class PrimerSet:
     reverse_gc_status: str
     overlap_gc_content: float
     overlap_gc_status: str
+
+    # pydantic provides model_dump() / model_validate() / model_dump_json() for free
 ```
 
 **Design parameters (class constants / constructor parameters):**
@@ -321,16 +332,18 @@ class PrimerSet:
 - [ ] Tm balancing: both primers ≥ 68 °C, diff ≤ 3 °C (when primer3 available)
 - [ ] Multi-step: subsequent primers designed on already-mutated sequence
 - [ ] Forward primer = overlap + 3′ extension; reverse = RC(overlap) + RC(5′ extension)
-- [ ] `PrimerSet` dataclass is serialisable (for JSON export)
+- [ ] `PrimerSet` pydantic dataclass is validated at construction and serialisable via `model_dump()` / `model_dump_json()`
 
 ### 2.2 `src/primut/core/slice_design.py`
 
 **Responsibility:** SLiCE/Gibson assembly primer design.
 
-**Data structures:**
+**Data structures (`pydantic` dataclasses):**
 
 ```python
-@dataclass(slots=True)
+from pydantic.dataclasses import dataclass
+
+@dataclass(frozen=True)
 class SLiCEFragment:
     name: str
     start: int
@@ -338,7 +351,7 @@ class SLiCEFragment:
     sequence: str
     is_insert: bool = True
 
-@dataclass(slots=True)
+@dataclass(frozen=True)
 class SLiCEPrimer:
     name: str
     sequence: str
@@ -371,35 +384,63 @@ class SLiCEPrimerDesigner:
 
 ### 2.3 `src/primut/core/plasmid_annotate.py`
 
-**Responsibility:** Regex-based plasmid feature detection.
+**Responsibility:** Plasmid feature detection. **Restriction-site detection delegates to `biopython`'s `Bio.Restriction`; promoter/terminator/ori detection uses regex.**
 
 ```python
+from Bio.Restriction import RestrictionBatch
+from Bio import Seq
+
 class PlasmidAnnotator:
-    FEATURES: dict[str, list[tuple[str, str]]] = { ... }
+    """Annotate a plasmid sequence for restriction sites and regulatory features."""
+    # Non-restriction features (promoters, terminators, ori) detected by regex
+    REGEX_FEATURES: dict[str, list[tuple[str, str]]] = { ... }
+    # Common restriction enzymes to check (from Bio.Restriction)
+    RESTRICTION_ENZYMES: tuple[str, ...] = (
+        "EcoRI", "BamHI", "HindIII", "PstI", "SalI", "NheI", "NdeI", "BsaI", "AarI",
+    )
+
     @staticmethod
-    def annotate_sequence(sequence: str) -> list[dict[str, Any]]: ...
+    def annotate_sequence(sequence: str) -> list[dict[str, Any]]:
+        """Annotate a plasmid sequence. Returns features sorted by position."""
+        ...
 ```
 
+**Implementation details:**
+
+- Restriction sites: use `Bio.Restriction.RestrictionBatch(RESTRICTION_ENZYMES)` and call `batch.search(Seq(sequence))` to get positions.
+- Promoters (−35/−10), TATA box, and ori (ColE1/pBR322): regex-based detection (these are not in `Bio.Restriction`).
+- Results are merged and sorted by position.
+
 **Acceptance criteria:**
-- [ ] Detects EcoRI, BamHI, HindIII, PstI, SalI, NheI, NdeI, BsaI, AarI
-- [ ] Detects bacterial promoter (−35/−10), TATA box
-- [ ] Detects ColE1/pBR322 ori
+- [ ] Detects EcoRI, BamHI, HindIII, PstI, SalI, NheI, NdeI, BsaI, AarI (via `Bio.Restriction`)
+- [ ] Detects bacterial promoter (−35/−10), TATA box (regex)
+- [ ] Detects ColE1/pBR322 ori (regex)
 - [ ] Results sorted by position
 - [ ] Returns list of dicts: `type`, `start`, `end`, `description`, `sequence`
 
 ### 2.4 `src/primut/core/config.py`
 
-**Responsibility:** Persistent key-value configuration (replaces legacy `ConfigManager`).
+**Responsibility:** Persistent key-value configuration (replaces legacy `ConfigManager`). Uses `pydantic` for the config model.
 
 ```python
+from pydantic.dataclasses import dataclass
+
+@dataclass
+class Config:
+    """Application configuration, persisted as JSON."""
+    output_dir: str = str(Path.home() / "Mutagenesis")
+    appearance_mode: str = "dark"
+    color_theme: str = "blue"
+
 class ConfigManager:
     def __init__(self, config_dir: Path | None = None) -> None: ...
-    def get(self, key: str, default: Any | None = None) -> Any: ...
-    def set(self, key: str, value: Any) -> None: ...
+    def get_config(self) -> Config: ...       # Config.model_validate_json()
+    def save_config(self, config: Config) -> None: ...  # Config.model_dump_json()
 ```
 
 - Stores at `~/.primut/config.json` (or custom dir for testing).
-- Thread-safe: not required (single-user GUI), but atomic writes (write to temp, rename).
+- Atomic writes (write to temp, rename).
+- `pydantic` validates the config on load and serialises it on save.
 
 ### 2.5 Tests
 
@@ -488,47 +529,52 @@ class BuildOrderPlanner:
 
 ### 4.1 `src/primut/protocol_model.py`
 
-**Responsibility:** Pure, serialisable data model — the single source of truth for all output formats.
+**Responsibility:** Pure, serialisable data model — the single source of truth for all output formats. **All data structures are `pydantic` dataclasses, giving validation, type-safety, and JSON serialisation for free.**
 
-**Data classes (port from legacy `protocol_model.py`, add type annotations):**
+**Data classes (`pydantic` dataclasses):**
 
 ```python
-@dataclass(slots=True)
+from pydantic.dataclasses import dataclass
+
+@dataclass
 class Variant:
     label: str
-    mutations: list[str] = field(default_factory=list)
+    mutations: list[str] = []
     def sorted_mutations(self) -> list[str]: ...
     def mutations_str(self) -> str: ...
 
-@dataclass(slots=True)
+@dataclass
 class ExistingVariant:
     target_mutations: str
     existing_label: str
 
-@dataclass(slots=True)
+@dataclass
 class ProtocolStep:
     new_variant: str
     parent_variant: str
-    mutations_added: list[str] = field(default_factory=list)
+    mutations_added: list[str] = []
 
-@dataclass(slots=True)
+@dataclass
 class ProtocolRound:
     round_number: int
-    steps: list[ProtocolStep] = field(default_factory=list)
+    steps: list[ProtocolStep] = []
 
-@dataclass(slots=True)
+@dataclass
 class Protocol:
     title: str = "Site-Directed Mutagenesis Protocol"
     variant_prefix: str = ""
-    existing_variants: list[ExistingVariant] = field(default_factory=list)
-    final_variants: list[Variant] = field(default_factory=list)
-    rounds: list[ProtocolRound] = field(default_factory=list)
-    all_variants: list[Variant] = field(default_factory=list)
+    existing_variants: list[ExistingVariant] = []
+    final_variants: list[Variant] = []
+    rounds: list[ProtocolRound] = []
+    all_variants: list[Variant] = []
     generated_at: str | None = None
+    mode: str = "standard"  # "standard" or "colony_based"
     def is_empty(self) -> bool: ...
-    def to_dict(self) -> dict[str, Any]: ...
-    def to_json(self, indent: int = 2) -> str: ...
+    def to_dict(self) -> dict[str, Any]: ...       # pydantic model_dump()
+    def to_json(self, indent: int = 2) -> str: ... # pydantic model_dump_json()
 ```
+
+**Note:** `pydantic` dataclasses provide `model_dump()`, `model_validate()`, and `model_dump_json()` out of the box, so the legacy `to_dict()` / `to_json()` methods become thin wrappers (or can be replaced by the pydantic methods directly). The `mode` field is added for the colony-based protocol (Phase 7).
 
 **Helper functions:**
 
@@ -565,7 +611,7 @@ class Protocol:
 
 - Port from legacy `protocol.py`.
 - `export_protocol(protocol, output_dir, *, html=True, pdf=True, json=True) -> ExportResult`
-- `ExportResult` dataclass: `html_path`, `pdf_path`, `json_path`
+- `ExportResult` pydantic dataclass: `html_path`, `pdf_path`, `json_path`
 - Creates output directory if missing.
 - Raises `ValueError` if no formats enabled.
 
@@ -583,15 +629,15 @@ Port the existing `src/PriMut_old/tests/test_protocol.py` to `tests/test_protoco
 
 **Responsibility:** Primer CSV/TXT/JSON read/write, SLiCE primer CSV.
 
-**Functions (adapted from legacy `primer_io.py`, rewritten with `PrimerSet` dataclass):**
+**Functions (adapted from legacy `primer_io.py`, rewritten with `pydantic` `PrimerSet`):**
 
 | Function | Signature | Notes |
 |---|---|---|
 | `save_primer_csv(primers: list[PrimerSet], output_dir: Path, filename: str = "primer_list.csv") -> Path` | | Flat per-primer rows. |
-| `load_primer_csv(path: Path) -> list[dict[str, str]]` | | Read back. Try utf-8, fall back to latin-1. |
+| `load_primer_csv(path: Path) -> list[PrimerSet]` | | Read back into validated `PrimerSet` objects. Try utf-8, fall back to latin-1. |
 | `save_primer_txt(primers: list[PrimerSet], output_dir: Path, filename: str = "primer_list.txt") -> Path` | | Human-readable wide table. |
-| `save_primer_json(primers: list[PrimerSet], output_dir: Path, filename: str = "primer_list.json") -> Path` | | Dual-section: `primer_sets` + `primers`. |
-| `load_primer_json(path: Path) -> dict[str, list]` | | Read back. Handle old format. |
+| `save_primer_json(primers: list[PrimerSet], output_dir: Path, filename: str = "primer_list.json") -> Path` | | `PrimerSet.model_dump_json()` — dual-section: `primer_sets` + `primers`. |
+| `load_primer_json(path: Path) -> list[PrimerSet]` | | `PrimerSet.model_validate_json()` — read back into validated objects. |
 | `save_primer_temp_csv(rows: list[dict[str, str]], output_dir: Path) -> Path` | | Unsaved editor changes. |
 | `promote_temp_to_main(output_dir: Path) -> Path | None` | | Copy temp → main with backup. |
 | `active_primer_csv_path(output_dir: Path) -> Path | None` | | Return temp if exists, else main. |
@@ -629,11 +675,11 @@ Overlap Length, Overlap Tm, Overlap GC (%), Mutations
 
 ### 5.4 `src/primut/io/fasta.py`
 
-**Responsibility:** FASTA parser.
+**Responsibility:** FASTA parser. **Delegates to `biopython`'s `SeqIO.parse()`.**
 
-| Function | Signature | Notes |
-|---|---|---|
-| `parse_fasta(path: Path) -> list[tuple[str, str]]` | | Returns `[(header, sequence), ...]`. Try utf-8, fall back to latin-1. |
+| Function | Signature | Library | Notes |
+|---|---|---|---|
+| `parse_fasta(path: Path) -> list[tuple[str, str]]` | | `biopython` | `[(record.id, str(record.seq)) for record in SeqIO.parse(path, "fasta")]`. Try utf-8, fall back to latin-1. |
 
 ### 5.5 Tests
 
@@ -806,7 +852,7 @@ def _run_workflow(self) -> None:
 **Herma 10900 barcode label PDF generation.**
 
 - Port from legacy `LabelPrintingSystem` in `primer_windows.py`.
-- Uses `reportlab.pdfgen.canvas` — **wait**: the spec says "no reportlab" for the protocol PDF. But the label PDF is a separate output. **Decision:** Use the same pure-stdlib PDF writer as the protocol PDF, adapted for label positioning. This eliminates the `reportlab` dependency entirely.
+- Uses the **same pure-stdlib PDF writer** as the protocol PDF (adapted for label positioning), so `reportlab` is not a dependency.
 
 ```python
 class LabelPrintingSystem:
@@ -841,12 +887,13 @@ The spec (§7) describes an alternative protocol that uses bacterial colonies di
 
 **Implementation:**
 
-- Add a `protocol_mode: ProtocolMode` enum to the `Protocol` model:
+- Add a `mode` field to the `Protocol` pydantic dataclass (already added in Phase 4):
   ```python
-  class ProtocolMode(Enum):
+  class ProtocolMode(str, Enum):
       STANDARD = "standard"
       COLONY_BASED = "colony_based"
   ```
+- The `Protocol.mode` field accepts `ProtocolMode.STANDARD` or `ProtocolMode.COLONY_BASED`.
 - The protocol PDF/HTML renders different step descriptions based on the mode:
   - **Standard:** "Transform → Pick colonies → Inoculate overnight culture → Isolate plasmid → Use as template"
   - **Colony-based:** "Transform → Pick colonies → Use colony directly as PCR template (Q5 polymerase)"
@@ -922,31 +969,34 @@ def main() -> None:
 
 ---
 
-## Phase 9 — Packaging & CI/CD
+## Phase 9 — Packaging & CI/CD (PyCrucible + `uv`)
 
-**Goal:** Set up `uv`-based build, PyInstaller packaging, and GitHub Actions CI/CD.
+**Goal:** Set up `uv`-based build, PyCrucible standalone-executable packaging, and GitHub Actions CI/CD. The legacy PyInstaller-based approach is fully replaced.
 
 ### 9.1 Build configuration
 
 - [ ] Verify `uv build` produces a wheel + sdist
-- [ ] Add `pyinstaller` to `[dependency-groups] dev` (or a new `packaging` group)
-- [ ] Create `pyinstaller/` directory with:
-  - `primut.spec` — PyInstaller spec file
-  - `hooks/` — custom hooks if needed for `primer3-py` C extension
-- [ ] Add `[tool.uv]` build configuration if needed
+- [ ] Add `pycrucible` to `[dependency-groups] packaging` (or `dev`)
+- [ ] Verify `pyproject.toml` includes all runtime dependencies (`biopython`, `primer3-py`, `pydantic`, `customtkinter`)
+- [ ] Run `uv lock` to pin all resolved versions in `uv.lock`
+- [ ] No manual `.spec` file needed — PyCrucible reads `pyproject.toml` and `uv.lock` directly
 
-### 9.2 PyInstaller spec
+### 9.2 PyCrucible build
 
-```python
-# primut.spec
-a = Analysis(
-    ['src/primut/main.py'],
-    pathex=['src'],
-    binaries=[('primer3/*.so', 'primer3')],  # primer3-py C extension
-    datas=[],
-    hiddenimports=['primer3'],
-)
+PyCrucible (driven by `uv`) builds a reproducible, standalone executable that automatically collects the compiled extensions of `biopython`, `primer3-py`, and `pydantic`:
+
+```bash
+uv run pycrucible build                 # current platform
+uv run pycrucible build --os windows    # Windows
+uv run pycrucible build --os macos      # macOS
+uv run pycrucible build --os linux      # Linux
 ```
+
+- [ ] Verify the output executable runs on all three platforms
+- [ ] Verify `primer3-py`'s C extension is correctly bundled (Tm works in the standalone build)
+- [ ] Verify `biopython`'s compiled alignment backend is correctly bundled
+- [ ] Verify `pydantic`'s Rust core is correctly bundled
+- [ ] Verify `customtkinter` + `tkinter` are available in the standalone build
 
 ### 9.3 GitHub Actions CI/CD
 
@@ -956,17 +1006,40 @@ Update `.github/workflows/ci.yml`:
 - [ ] **Lint:** `ruff check` + `ruff format --check`
 - [ ] **Type check:** `mypy src/primut/`
 - [ ] **Test:** `uv run pytest` with coverage
-- [ ] **Build:** `uv build` on Python 3.13
-- [ ] **PyInstaller build (on push to main):**
+- [ ] **Wheel build:** `uv build` on Python 3.13
+- [ ] **PyCrucible build (on push to main):**
   - Windows, macOS, Linux jobs
-  - `uv run pyinstaller primut.spec`
+  - `uv run pycrucible build`
   - Upload artifacts
 - [ ] **PyPI publish** (on release tag): existing PSR workflow
+
+```yaml
+# .github/workflows/build.yml (new workflow for standalone executables)
+name: Build
+on:
+  push:
+    branches: [main]
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --no-python-downloads
+      - run: uv run pycrucible build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: primut-${{ matrix.os }}
+          path: dist/
+```
 
 ### 9.4 Docker
 
 The repo has `docker/` files. Verify they work with the new structure:
-- [ ] `docker/Dockerfile` — update if it references old paths
+- [ ] `docker/Dockerfile` — update to install `biopython`, `primer3-py`, `pydantic`, `customtkinter` via `uv sync`
 - [ ] `docker/docker-compose.dev-full.yaml` — verify dev setup
 
 ### 9.5 Tests
@@ -1045,15 +1118,15 @@ Phases 1–4 are the critical path. Phases 5–6 can partially overlap (I/O laye
 
 | Phase | Estimated effort | Dependencies |
 |---|---|---|
-| Phase 1: Scaffolding + core utilities | 2–3 days | None |
-| Phase 2: Primer design + SLiCE + annotator | 3–5 days | Phase 1 |
+| Phase 1: Scaffolding + core utilities (biopython, primer3-py, pydantic) | 2–3 days | None |
+| Phase 2: Primer design + SLiCE + annotator (biopython, primer3-py) | 3–5 days | Phase 1 |
 | Phase 3: Build order optimisation | 3–4 days | Phase 2 |
-| Phase 4: Protocol model + exporters | 2–3 days | Phase 3 (for integration) |
-| Phase 5: I/O layer | 2–3 days | Phase 4 |
-| Phase 6: GUI | 5–8 days | Phase 5 |
+| Phase 4: Protocol model (pydantic) + exporters | 2–3 days | Phase 3 (for integration) |
+| Phase 5: I/O layer (pydantic, biopython) | 2–3 days | Phase 4 |
+| Phase 6: GUI (customtkinter) | 5–8 days | Phase 5 |
 | Phase 7: Colony protocol + refinements | 1–2 days | Phase 6 |
 | Phase 8: CLI | 1–2 days | Phase 4 |
-| Phase 9: Packaging + CI/CD | 2–3 days | All |
+| Phase 9: PyCrucible packaging + CI/CD | 2–3 days | All |
 | Phase 10: Docs + cleanup | 1–2 days | All |
 | **Total** | **22–35 days** | |
 
@@ -1068,7 +1141,8 @@ Phases 1–4 are the critical path. Phases 5–6 can partially overlap (I/O laye
 | Legacy algorithm has subtle bugs | Incorrect primer design or build order | The 20-variant example (46 reactions) is a known-good test case. All legacy tests are ported and must pass. |
 | Pure-stdlib PDF writer has edge cases with long labels | PDF rendering issues | Thorough testing with long labels, special characters, non-Latin-1 text. |
 | GUI is hard to test in headless CI | Reduced test coverage | Focus test effort on core logic (Phases 1–5). GUI smoke tests with skip-if-no-display. |
-| `pyinstaller` + `primer3-py` C extension | Build fails | Custom PyInstaller hook for `primer3`. Test on all three OSes in CI. |
+| PyCrucible + compiled extensions (`biopython`, `primer3-py`, `pydantic`) | Standalone build fails or extensions missing | PyCrucible auto-collects dependencies from `uv.lock`. Test the standalone build on all three OSes in CI. |
+| `biopython` alignment performance for large FASTA files | Slow mutation extraction | `biopython`'s `PairwiseAligner` uses a compiled backend; sequences are short (proteins < 1000 aa). If needed, batch-process variants in parallel. |
 
 ---
 
@@ -1079,12 +1153,14 @@ The implementation is complete when:
 1. **All tests pass:** `uv run pytest` with ≥ 80% coverage
 2. **Linting passes:** `uv run ruff check .` and `uv run ruff format --check .`
 3. **Type checking passes:** `uv run mypy src/primut/`
-4. **Build works:** `uv build` produces a valid wheel
-5. **CLI works:** `uv run primut` with `primer`, `protocol`, and `export` subcommands
-6. **GUI works:** `uv run primut` launches the desktop application (on a system with a display)
-7. **20-variant example:** produces 46 reactions with the correct protocol
-8. **Output formats:** HTML (self-contained), PDF (valid, multi-page), JSON (parseable) are all consistent
-9. **Databank:** persistence, cross-project reuse, undo all work
-10. **Colony-based protocol:** renders correctly in HTML and PDF
-11. **CI/CD:** GitHub Actions builds and tests on all three OSes
-12. **Documentation:** README, usage, installation, architecture, and manual test checklist are complete
+4. **Wheel build works:** `uv build` produces a valid wheel
+5. **PyCrucible build works:** `uv run pycrucible build` produces a standalone executable that runs on all three OSes (Windows, macOS, Linux)
+6. **CLI works:** `uv run primut` with `primer`, `protocol`, and `export` subcommands
+7. **GUI works:** `uv run primut` launches the desktop application (on a system with a display)
+8. **20-variant example:** produces 46 reactions with the correct protocol
+9. **Output formats:** HTML (self-contained), PDF (valid, multi-page), JSON (parseable) are all consistent
+10. **Databank:** persistence, cross-project reuse, undo all work
+11. **Colony-based protocol:** renders correctly in HTML and PDF
+12. **Third-party libraries:** `biopython` (alignment, sequence I/O), `primer3-py` (Tm), `pydantic` (validated data models) are all correctly used and bundled
+13. **CI/CD:** GitHub Actions builds and tests on all three OSes; PyCrucible executables uploaded as artifacts
+14. **Documentation:** README, usage, installation, architecture, and manual test checklist are complete

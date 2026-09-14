@@ -5,7 +5,8 @@
 PriMut addresses a practical gap in the protein-engineering workflow: while several tools exist for individual primer design (SDM-Assist, HTP-OligoDesigner, Golden Mutagenesis, Mutation Maker), none provides support for the broader planning workflow of a multi-variant mutagenesis project — build-order optimisation, reuse of existing variants as templates, and tracking of which constructs have already been generated.
 
 - **License:** GPL-3.0 · **Author:** Konstantin Weigmann and Mark Doerr
-- **Runtime:** Python 3, `customtkinter` (GUI), `primer3-py` (Tm); PDF output via a pure-standard-library writer (no `reportlab`)
+- **Runtime:** Python 3.13, `customtkinter` (GUI), `primer3-py` (Tm), `biopython` (sequence/alignment), `pydantic` (validated data models); PDF output via a pure-standard-library writer (no `reportlab`)
+- **Build:** `uv` + PyCrucible for reproducible standalone executables (replaces the legacy PyInstaller-based approach)
 - **Repository:** https://github.com/xKosinus/PriMut
 
 ---
@@ -91,6 +92,55 @@ Forward and reverse extensions are added **one base at a time** until both prime
 
 ### 3.4 Multi-step builds
 When a variant requires multiple sequential primer sets, each subsequent primer is designed on the **already-mutated sequence** from the previous step (not the wild-type), ensuring no reverse mutation occurs throughout multi-step builds. Melting temperatures are calculated using the **nearest-neighbour method** via `primer3-py`.
+
+---
+
+## 3A. Third-Party Bioinformatics Library Strategy
+
+PriMut is **not** a from-scratch bioinformatics tool. It reuses well-established, battle-tested, and performance-optimised packages for the generic bioinformatics tasks and delegates to its own code only for the PriMut-specific logic (SDM primer design, build-order optimisation, protocol planning, and GUI). This keeps the core library small, correct, and maintainable while leveraging years of optimisation in the underlying C/Rust/Cython extensions.
+
+### 3A.1 Guiding principles
+
+1. **Reuse over reinvent.** Any bioinformatics task that is already solved well by a maintained package (sequence I/O, translation, reverse complement, GC content, pairwise alignment, mutation detection) is delegated to that package. PriMut adds no bespoke implementation of a generic task.
+2. **Performance-critical paths use compiled backends.** The packages below ship pre-compiled binary wheels (Cython / C / Rust) for CPython 3.13 on Linux, macOS, and Windows, so no compiler is required at install time and the hot paths (Tm calculation, alignment) run at native speed.
+3. **Minimal, pinned dependency tree.** Only a small number of runtime dependencies are used. Each is added to `pyproject.toml` with a lower bound, resolved by `uv`, and locked in `uv.lock` for reproducible builds.
+4. **Validated data models.** All data structures that cross a boundary (file I/O, JSON, the protocol model, primer sets) are **`pydantic` dataclasses**, so they are type-checked, validated at construction, and serialisable to/from JSON with a single call.
+5. **Packaging with PyCrucible + `uv`.** Standalone executables are built with the PyCrucible framework driven by `uv` (a single `pyproject.toml` is the source of truth). This replaces the legacy, hard-coded PyInstaller data/binary collection with a reproducible build that automatically resolves dependencies across all three platforms.
+
+### 3A.2 Recommended packages
+
+| Package | Role in PriMut | Why this package | Performance / build notes |
+|---|---|---|---|
+| **`biopython`** (≥ 1.84) | DNA↔protein translation, reverse complement, GC content, FASTA I/O, and pairwise **Needleman–Wunsch** alignment for mutation extraction | The de-facto standard for Python bioinformatics. `Bio.Seq`/`Bio.SeqRecord`, `Bio.Align.PairwiseAligner`, and `Bio.Restriction` are mature, extensively tested, and well documented. Pre-compiled wheels ship since 1.70. | Pure-Python + optional Cython-accelerated alignment. Wheels for cp310–cp315 on Linux/macOS/Windows. |
+| **`primer3-py`** (≥ 2.0) | Tm (nearest-neighbour), hairpin, GC, and primer design engine | The Python binding to the Primer3 C library. ~1000× faster than subprocess wrappers; `calc_tm` runs in ~5 µs. | C extension; manylinux / macOS / Windows wheels. |
+| **`pydantic`** (≥ 2.5, v2) | Validated dataclasses for `PrimerSet`, `SLiCEPrimer`, `Protocol`, `Variant`, `ProtocolStep`, `ExportResult`, and all I/O structures | Pydantic v2 (Rust `pydantic-core` backend) is fast, type-safe, and produces JSON Schema / `model_dump()` / `model_validate_json()` for free. `pydantic.dataclasses.dataclass` keeps the `dataclass` ergonomics while adding validation. | Rust core; wheels for all platforms. |
+| **`customtkinter`** (≥ 5.2) | GUI (desktop application) | Modern, themable Tkinter-based UI. Pure Python, no native deps. | `py3-none-any` wheel. |
+
+### 3A.3 Where each package is used
+
+| PriMut module | Library used | Functions delegated |
+|---|---|---|
+| `core/sequence.py` | `biopython` | `Seq.reverse_complement()`, `Seq.translate(table)`, `GC_content()`, `SeqIO` for FASTA |
+| `core/alignment.py` | `biopython` | `PairwiseAligner("global")` for Needleman–Wunsch; mutation extraction from the alignment |
+| `core/mutation.py` | (pure Python) | Mutation parsing, grouping, splitting — PriMut-specific logic |
+| `core/primer_design.py` | `primer3-py` | `calc_tm`, `calc_gc` for the iterative Tm-balancing loop |
+| `core/slice_design.py` | `primer3-py` | `calc_tm` for overlap / primer extension |
+| `core/plasmid_annotate.py` | `biopython` | `Bio.Restriction` for restriction-site detection (replaces the legacy regex list) |
+| `protocol_model.py` | `pydantic` | `Protocol`, `Variant`, `ProtocolStep`, `ProtocolRound`, `ExistingVariant` as `pydantic` dataclasses |
+| `core/primer_design.py` | `pydantic` | `PrimerSet` as a `pydantic` dataclass (validated + JSON-serialisable) |
+| `core/slice_design.py` | `pydantic` | `SLiCEFragment`, `SLiCEPrimer` as `pydantic` dataclasses |
+| `io/*.py` | `pydantic` + `biopython` | `model_validate_json` / `model_dump_json` for databank, WT store, primer JSON; `SeqIO` for FASTA |
+| `labels.py` | (pure stdlib) | Herma 10900 barcode PDF (same pure-stdlib PDF writer as the protocol) |
+| `gui/*` | `customtkinter` | All GUI pages and dialogs |
+
+### 3A.4 Packaging with PyCrucible
+
+The legacy build hard-coded PyInstaller data and binary collection, which is fragile and hard to keep in sync with the dependency tree. The new setup uses **PyCrucible** (driven by `uv`):
+
+- A single `pyproject.toml` is the source of truth for dependencies and build configuration.
+- `uv` resolves the full dependency tree (including the C/Rust/Cython extensions of `biopython`, `primer3-py`, and `pydantic`) and locks it in `uv.lock`.
+- PyCrucible provides a single command to build a reproducible, standalone executable for Windows, macOS, and Linux, automatically collecting the compiled extensions and their data files. No manual `.spec` file is required.
+- The GitHub Actions CI/CD pipeline uses the `uv` build system to produce the executables on every push to `main`, uploading them as artifacts.
 
 ---
 
@@ -198,17 +248,40 @@ but do not try to reuse them directly (very important !!!) — they are **not ma
 
 ## 9. Modern, `uv`-Based Build & Packaging
 
-The old version hard-coded PyInstaller data/binary collection. A modern setup replaces ad-hoc environment management with [`uv`](https://github.com/astral-sh/uv) + a `pyproject.toml`using the PyCrucible framework. This allows reproducible builds, automatic dependency resolution, and a single source of truth for the environment.:
-
-
+The legacy build hard-coded PyInstaller data and binary collection, which is fragile and hard to keep in sync with the dependency tree (especially for the C/Rust/Cython extensions of `biopython`, `primer3-py`, and `pydantic`). The new setup replaces this with [`uv`](https://github.com/astral-sh/uv) + a single `pyproject.toml` using the **PyCrucible** framework. This gives reproducible builds, automatic dependency resolution, and a single source of truth for the environment.
 
 ### 9.1 Build the standalone executable
-PyCrucible's `uv` provides a single command to build a reproducible, standalone executable for Windows, macOS, or Linux:
+PyCrucible (driven by `uv`) provides a single command to build a reproducible, standalone executable for Windows, macOS, or Linux. The compiled extensions of `biopython`, `primer3-py`, and `pydantic` are collected automatically — no manual PyInstaller `.spec` file is required:
 
+```bash
+uv run pycrucible build          # build for the current platform
+uv run pycrucible build --os windows   # cross-target (where supported)
+uv run pycrucible build --os macos
+uv run pycrucible build --os linux
+```
 
+The output is a self-contained executable (or app bundle) that includes the Python interpreter, all dependencies, and their native extensions. Users can run PriMut without installing Python or any dependencies.
 
-### 9.2 github actions CI/CD pipline for building the standalone executable
-The repository includes a GitHub Actions workflow that automatically builds the standalone executable for Windows, macOS, and Linux on every push to the `main` branch. The workflow uses the `uv` build system to ensure that the builds are reproducible and consistent across different environments. The resulting executables are uploaded as artifacts to the GitHub Actions run, allowing users to download and use the latest version of PriMut without needing to install Python or any dependencies.
+### 9.2 GitHub Actions CI/CD pipeline for building the standalone executable
+The repository includes a GitHub Actions workflow that automatically builds the standalone executable for Windows, macOS, and Linux on every push to the `main` branch. The workflow uses the `uv` + PyCrucible build system to ensure that the builds are reproducible and consistent across different environments. The resulting executables are uploaded as artifacts to the GitHub Actions run, allowing users to download and use the latest version of PriMut without needing to install Python or any dependencies.
 
+```yaml
+# .github/workflows/build.yml (abridged)
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --no-python-downloads
+      - run: uv run pycrucible build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: primut-${{ matrix.os }}
+          path: dist/
+```
 
 
