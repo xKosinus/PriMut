@@ -181,6 +181,56 @@ The database can be browsed directly within the GUI to:
 
 ---
 
+## 5A. GUI Design & Colour Themes
+
+The GUI is built with `customtkinter` and is designed to be **modern, fast, and accessible**.
+
+### 5A.1 Design principles
+
+1. **Modern, clean look.** The interface uses a flat, card-based layout with rounded corners, subtle shadows, and generous whitespace. The visual language follows the `customtkinter` design system (dark mode by default, light mode available).
+2. **Fast and responsive.** All GUI operations are non-blocking: long-running tasks (primer design, protocol planning, alignment) run in background threads and report progress via a status bar. The main thread never freezes.
+3. **Information hierarchy.** Each page has a clear visual hierarchy: a large title bar, secondary controls, and a primary content area. Important actions (e.g. "Run Complete Workflow") use accent-coloured buttons; destructive actions (e.g. "Delete Selection") use warning-coloured buttons.
+4. **Consistent navigation.** A persistent left sidebar provides one-click access to all pages. The current page is highlighted.
+
+### 5A.2 Configurable colour schemes
+
+The GUI supports **configurable colour schemes** that can be selected and persisted by the user:
+
+| Scheme | Description |
+|---|---|
+| **Dark (default)** | Dark background, light text. Reduces eye strain in low-light lab environments. |
+| **Light** | Light background, dark text. Suitable for bright environments. |
+| **High Contrast** | Maximum contrast between foreground and background. For users who need stronger visual separation. |
+| **Deuteranopia-safe** | Colour palette designed for red-green colourblind users (deuteranomaly / deuteranopia). Avoids red-green distinctions; uses blue/orange and pattern cues. |
+| **Protanopia-safe** | Colour palette designed for red-green colourblind users (protanomaly / protanopia). |
+| **Tritanopia-safe** | Colour palette designed for blue-yellow colourblind users (tritanomaly / tritanopia). |
+| **Achromatopsia-safe** | Monochrome + pattern scheme for users with very limited or no colour perception. Uses patterns, shapes, and text labels in addition to greyscale. |
+
+**How colourblind-safe schemes work:**
+
+- Each scheme replaces the default accent colours with a palette that is **perceptually distinguishable** for the specific type of colour vision deficiency. For example, the deuteranopia-safe scheme uses **blue and orange** instead of green and red for status indicators (success / warning / error).
+- **No information is conveyed by colour alone.** Every colour-coded element (GC content status, mutation status, modified variants) is also distinguished by **text labels**, **icons**, or **patterns**, so the interface is fully navigable by users who cannot perceive the colour differences.
+- The colourblind-safe palettes are validated against the **CVDsim** colour vision deficiency simulation (or equivalent) to confirm that adjacent colour pairs are distinguishable under the target CVD.
+
+### 5A.3 Colour usage in the GUI
+
+| Element | Default (dark) | Colourblind-safe (deuteranopia) |
+|---|---|---|
+| GC content **optimal** (40–60 %) | Green | Blue |
+| GC content **acceptable** (60–70 %) | Yellow / Amber | Orange |
+| GC content **warning** (< 40 % or > 70 %) | Red | Orange + strikethrough icon |
+| **Modified** variant (post-hoc edit) | Highlighted background | Dashed border + "MOD" badge |
+| **Repair** variant | Highlighted background | Dotted border + "REPAIR" badge |
+| **Warning** banner (primer3 unavailable) | Orange | Orange + icon |
+| **Error** text | Red | Orange + "⚠" icon |
+| **Success** status | Green | Blue + "✓" icon |
+
+### 5A.4 Persistence
+
+The selected colour scheme is stored in the `ConfigManager` (see §3A) and restored on application launch. The user can change the scheme at any time via a **Settings** dialog (appearance mode, colour theme, colourblind-safe palette).
+
+---
+
 ## 6. Documentation & Output
 
 PriMut generates several output files, all saved to a **user-defined directory** specified at the start of the session:

@@ -61,7 +61,8 @@ src/primut/
 ├── gui/
 │   ├── __init__.py
 │   ├── app.py               # MutagenesisApp: main window, navigation, config
-│   ├── widgets.py           # Shared widgets (ScrollableFrame, PlaceholderTextbox, etc.)
+│   ├── theme.py             # Colour schemes + colourblind-safe palettes  [pydantic]
+│   ├── widgets.py           # Shared widgets (ScrollableFrame, StatusIndicator, VariantBadge, etc.)
 │   ├── pages/
 │   │   ├── __init__.py
 │   │   ├── input_page.py    # User Input: DNA, mutations, parameters, workflow trigger
@@ -72,7 +73,8 @@ src/primut/
 │   │   ├── primer_page.py     # Primer list display + editor
 │   │   ├── mutation_extractor_page.py  # FASTA → mutation extraction
 │   │   ├── mutation_failure_page.py    # Mutation Eraser / repair protocol
-│   │   └── slice_page.py      # SLiCE Assembly Designer
+│   │   ├── slice_page.py      # SLiCE Assembly Designer
+│   │   └── settings_page.py   # Colour scheme + appearance configuration
 │   └── dialogs.py           # Toplevel dialogs (sequence manager, label picker, variant editor)
 │
 │  ── DATA ──
@@ -692,20 +694,99 @@ Overlap Length, Overlap Tm, Overlap GC (%), Mutations
 
 ## Phase 6 — GUI (customtkinter)
 
-**Goal:** Build the `customtkinter` desktop application. The GUI is a thin presentation layer — all business logic delegates to `core/` and `protocol/` modules.
+**Goal:** Build a **modern, fast, and accessible** `customtkinter` desktop application with **configurable colour schemes** including **colourblind-safe palettes**. The GUI is a thin presentation layer — all business logic delegates to `core/` and `protocol/` modules.
 
-### 6.1 `src/primut/gui/widgets.py`
+### 6.0 GUI design principles
 
-**Shared widgets (ported from legacy `primer_gui.py`):**
+The GUI follows these design principles (see spec §5A):
+
+1. **Modern, clean look.** Flat, card-based layout with rounded corners, subtle shadows, and generous whitespace. Dark mode by default, light mode available.
+2. **Fast and responsive.** All long-running tasks (primer design, protocol planning, alignment) run in **background threads** (`threading.Thread`). The main thread never freezes. A status bar at the bottom shows progress and completion messages.
+3. **Information hierarchy.** Each page: large title bar → secondary controls → primary content area. Accent-coloured buttons for primary actions; warning-coloured buttons for destructive actions.
+4. **Consistent navigation.** Persistent left sidebar with one-click access to all pages. Current page highlighted.
+5. **Colourblind accessibility.** No information is conveyed by colour alone. Every colour-coded element is also distinguished by **text labels**, **icons**, or **patterns**. Configurable colourblind-safe palettes (deuteranopia, protanopia, tritanopia, achromatopsia).
+
+### 6.1 `src/primut/gui/theme.py`
+
+**Colour theme management.** A dedicated module for colour schemes and colourblind-safe palettes.
+
+```python
+from pydantic.dataclasses import dataclass
+from enum import Enum
+
+class ColorScheme(str, Enum):
+    DARK = "dark"
+    LIGHT = "light"
+    HIGH_CONTRAST = "high_contrast"
+    DEUTERANOPIA_SAFE = "deuteranopia_safe"
+    PROTANOPIA_SAFE = "protanopia_safe"
+    TRITANOPIA_SAFE = "tritanopia_safe"
+    ACHROMATOPIA_SAFE = "achromatopsia_safe"
+
+@dataclass(frozen=True)
+class ColorPalette:
+    """A complete colour palette for one scheme."""
+    name: ColorScheme
+    bg: str                  # background
+    bg_secondary: str        # card / panel background
+    fg: str                  # primary text
+    fg_secondary: str        # secondary / muted text
+    accent: str              # primary action buttons
+    accent_hover: str
+    success: str             # GC optimal, success status
+    warning: str             # GC acceptable, warnings
+    error: str               # GC warning, errors
+    modified: str            # modified variant highlight
+    repair: str              # repair variant highlight
+    border: str
+    border_focused: str
+    # ... (additional colours as needed)
+
+#: The built-in palettes. Colourblind-safe palettes are validated against
+#: CVDsim to ensure adjacent colours are distinguishable under the target CVD.
+PALETTES: dict[ColorScheme, ColorPalette] = { ... }
+
+def get_palette(scheme: ColorScheme) -> ColorPalette: ...
+def apply_palette(scheme: ColorScheme) -> None:
+    """Apply the scheme to customtkinter (set_appearance_mode + set_default_color_theme)."""
+    ...
+def colorblind_safe(scheme: ColorScheme) -> bool:
+    """Return True if the scheme is a colourblind-safe palette."""
+    ...
+```
+
+**Colourblind-safe palette design:**
+
+| Scheme | `success` | `warning` | `error` | Distinction strategy |
+|---|---|---|---|---|
+| Dark (default) | `#16a34a` (green) | `#f59e0b` (amber) | `#dc2626` (red) | Standard |
+| Deuteranopia-safe | `#2563eb` (blue) | `#f59e0b` (orange) | `#7c2d12` (dark orange) | Blue/orange, no red-green |
+| Protanopia-safe | `#2563eb` (blue) | `#f59e0b` (orange) | `#7c2d12` (dark orange) | Blue/orange, no red-green |
+| Tritanopia-safe | `#16a34a` (green) | `#f59e0b` (amber) | `#dc2626` (red) | Green/amber/red, no blue-yellow |
+| Achromatopsia-safe | `#4a4a4a` (dark grey) | `#8a8a8a` (mid grey) | `#1a1a1a` (black) | Greyscale + patterns + text labels |
+
+**Acceptance criteria:**
+- [ ] All 7 schemes are defined and can be applied at runtime
+- [ ] Colourblind-safe palettes pass CVDsim validation (adjacent colours distinguishable under the target CVD)
+- [ ] Switching schemes at runtime updates all widgets without a restart
+- [ ] The selected scheme is persisted in `ConfigManager` and restored on launch
+- [ ] No information is conveyed by colour alone: GC status, modified/repair variants, and warnings all have text/icon/pattern cues
+
+### 6.2 `src/primut/gui/widgets.py`
+
+**Shared widgets (ported from legacy `primer_gui.py`, updated for theming):**
 
 | Widget | Description |
 |---|---|
 | `ScrollableFrameWithWheel` | `CTkScrollableFrame` with mouse-wheel support (Windows + Linux). |
 | `PlaceholderTextbox` | `CTkTextbox` with placeholder text. |
 | `GithubButton` | Button that opens a GitHub URL in the browser. |
-| `Primer3WarningBanner` | Orange banner shown when `primer3_available()` is `False`. |
+| `Primer3WarningBanner` | Warning banner shown when `primer3_available()` is `False`. Uses the theme's `warning` colour + a "⚠" icon (not colour alone). |
+| `StatusIndicator` | Coloured dot + text label for GC content status. Text label is always visible (e.g. "Optimal", "Acceptable", "Warning"), so colour is redundant. |
+| `VariantBadge` | Badge for modified ("MOD") or repair ("REPAIR") variants. Uses border style (dashed / dotted) + text label, not colour alone. |
+| `StatusBar` | Bottom status bar showing progress messages and completion status. |
 
-### 6.2 `src/primut/gui/app.py`
+### 6.3 `src/primut/gui/app.py`
 
 **Main application window:**
 
@@ -719,19 +800,53 @@ class MutagenesisApp(ctk.CTk):
     def mark_variants_modified(self, updated_ids: set, new_repair_ids: set) -> None: ...
     def is_variant_modified(self, variant_id: str) -> bool: ...
     def is_variant_repair(self, variant_id: str) -> bool: ...
+    def apply_color_scheme(self, scheme: ColorScheme) -> None: ...
+    def _run_in_background(self, func: Callable, *args, **kwargs) -> None: ...
 ```
 
 **Navigation:**
-- Left sidebar with buttons: User Input, Variant Databank, Wildtype Protein, Variant Proteins, Protocol Results, Primer, Mutation Extractor, Mutation Eraser, SLiCE Designer
+- Left sidebar with buttons: User Input, Variant Databank, Wildtype Protein, Variant Proteins, Protocol Results, Primer, Mutation Extractor, Mutation Eraser, SLiCE Designer, Settings
 - Right container with stacked page frames (shown via `tkraise`)
+- Bottom status bar
 
 **State:**
 - `output_dir: ctk.StringVar` — persisted via `ConfigManager`
 - `undo_stack: list` — for databank undo
-- `modified_variants: set[str]`, `repair_variants: set[str]` — for highlighting
+- `modified_variants: set[str]`, `repair_variants: set[str]` — for highlighting (border style + badge, not colour alone)
 - `config_manager: ConfigManager`
+- `color_scheme: ColorScheme` — current scheme, persisted in `ConfigManager`
 
-### 6.3 `src/primut/gui/pages/input_page.py`
+**Background task execution:**
+
+```python
+def _run_in_background(self, func: Callable, *args, **kwargs) -> None:
+    """Run a function in a background thread, updating the status bar."""
+    self._status_bar.set("Working...")
+    self.update_idletasks()  # force UI update before blocking work
+
+    def _worker():
+        try:
+            result = func(*args, **kwargs)
+            self.after(0, lambda: self._on_task_done(result))
+        except Exception as e:
+            self.after(0, lambda: self._on_task_error(e))
+
+    threading.Thread(target=_worker, daemon=True).start()
+```
+
+### 6.4 Settings page (`src/primut/gui/pages/settings_page.py`)
+
+**Colour scheme configuration.** A new page (or dialog) for configuring appearance:
+
+- Appearance mode: Dark / Light (radio buttons)
+- Colour theme: Default / High Contrast (radio buttons)
+- Colourblind-safe palette: Off / Deuteranopia / Protanopia / Tritanopia / Achromatopsia (radio buttons)
+- "Apply" button (applies the scheme immediately)
+- "Reset to defaults" button
+
+The selected scheme is saved to `ConfigManager` on change.
+
+### 6.5 `src/primut/gui/pages/input_page.py`
 
 **User Input page:**
 
@@ -758,16 +873,16 @@ def _run_workflow(self) -> None:
     # 9. Refresh DatabankPage
 ```
 
-### 6.4 `src/primut/gui/pages/databank_page.py`
+### 6.6 `src/primut/gui/pages/databank_page.py`
 
 **Variant Databank page:**
 
 - Scrollable variant list with checkboxes
 - Search & filter: text search (AND/OR), mutation count range
 - Actions: Select All, Deselect All, Delete Selection, Undo Delete, Print Labels, Refresh, View Proteins, Add Variants, Edit Variants
-- Modified/repair variant highlighting
+- Modified/repair variant highlighting (border style + badge text, not colour alone — see spec §5A.3)
 
-### 6.5 `src/primut/gui/pages/wt_protein_page.py`
+### 6.7 `src/primut/gui/pages/wt_protein_page.py`
 
 **Wildtype Protein page:**
 
@@ -776,7 +891,7 @@ def _run_workflow(self) -> None:
 - Copy to clipboard
 - DNA/coding/protein length labels
 
-### 6.6 `src/primut/gui/pages/variant_protein_page.py`
+### 6.8 `src/primut/gui/pages/variant_protein_page.py`
 
 **Variant Protein page:**
 
@@ -785,7 +900,7 @@ def _run_workflow(self) -> None:
 - FASTA-style display
 - Copy all to clipboard
 
-### 6.7 `src/primut/gui/pages/protocol_page.py`
+### 6.9 `src/primut/gui/pages/protocol_page.py`
 
 **Protocol Results page:**
 
@@ -794,17 +909,17 @@ def _run_workflow(self) -> None:
 - Final variants overview
 - All produced variants
 
-### 6.8 `src/primut/gui/pages/primer_page.py`
+### 6.10 `src/primut/gui/pages/primer_page.py`
 
 **Primer List page:**
 
 - Table: Primer Name, Sequence (with mutation highlighting), Tm, GC%, Overlap Tm, Overlap GC%
-- GC% colour coding (green/yellow/red)
+- GC% colour coding using the active theme palette (see spec §5A.3) + text label ("Optimal" / "Acceptable" / "Warning")
 - Copy Name + Sequence to clipboard
 - Refresh, Edit Primers, Save Changes buttons
 - Primer3 warning column if `primer3_available()` is False
 
-### 6.9 `src/primut/gui/pages/mutation_extractor_page.py`
+### 6.11 `src/primut/gui/pages/mutation_extractor_page.py`
 
 **Mutation Extractor page:**
 
@@ -814,7 +929,7 @@ def _run_workflow(self) -> None:
 - Extract Mutations button → `find_mutations_from_alignment`
 - Transferred to Input page mutations text box
 
-### 6.10 `src/primut/gui/pages/mutation_failure_page.py`
+### 6.12 `src/primut/gui/pages/mutation_failure_page.py`
 
 **Mutation Failure Handler (Mutation Eraser) page:**
 
@@ -824,7 +939,7 @@ def _run_workflow(self) -> None:
 - Process Failed Mutations → create repair variants + repair protocol
 - Undo Last Processing
 
-### 6.11 `src/primut/gui/pages/slice_page.py`
+### 6.13 `src/primut/gui/pages/slice_page.py`
 
 **SLiCE Assembly Designer page:**
 
@@ -834,7 +949,7 @@ def _run_workflow(self) -> None:
 - Design Primers, Validate Assembly, Export CSV, Clear All
 - Results text box
 
-### 6.12 `src/primut/gui/dialogs.py`
+### 6.14 `src/primut/gui/dialogs.py`
 
 **Toplevel dialogs:**
 
@@ -847,7 +962,7 @@ def _run_workflow(self) -> None:
 | `LabelSelectionDialog` | Herma 10900 label position picker |
 | `ValidationWarningDialog` | Show validation warnings |
 
-### 6.13 `src/primut/labels.py`
+### 6.15 `src/primut/labels.py`
 
 **Herma 10900 barcode label PDF generation.**
 
@@ -861,17 +976,19 @@ class LabelPrintingSystem:
     def generate_labels_pdf(self, variants: list[str], start_row: int, start_col: int, output_path: Path) -> None: ...
 ```
 
-### 6.14 GUI testing strategy
+### 6.16 GUI testing strategy
 
 The GUI is difficult to unit-test. Strategy:
 
 - [ ] **Core logic tests** (Phases 1–5) cover all business logic — the GUI is thin.
+- [ ] **Theme tests**: `tests/test_theme.py` — verify all 7 colour schemes are defined, that colourblind-safe palettes pass CVDsim validation (adjacent colours distinguishable under the target CVD), and that switching schemes at runtime does not raise exceptions.
 - [ ] **GUI smoke tests**: `tests/test_gui_smoke.py` — instantiate each page class with a mock controller, verify no exceptions. Skip if `customtkinter`/`tkinter` not available (headless CI).
 - [ ] **Manual test checklist** in `docs/development/PriMut_manual_test_checklist.md`.
 - [ ] GUI is excluded from `mypy` strict mode (or `# type: ignore` on tkinter types) since `customtkinter` lacks full type stubs.
 
-### 6.15 Tests
+### 6.17 Tests
 
+- `tests/test_theme.py` — colour scheme and colourblind-safe palette tests
 - `tests/test_gui_smoke.py` — headless smoke tests (skip if no display)
 - Manual test checklist document
 
