@@ -14,7 +14,7 @@ The plan is organised into **ten phases**, each with concrete tasks, deliverable
 
 | Decision | Rationale |
 |---|---|
-| **Strict layering: core → protocol → io → gui** | The core (sequence math, primer design, build-order optimisation) is pure Python with no I/O and no GUI. It delegates generic bioinformatics tasks to `biopython` and Tm to `primer3-py`. The protocol layer is a serialisable `pydantic` data model + exporters. The I/O layer handles file persistence. The GUI layer is thin presentation. |
+| **Strict layering: core → protocol → io → gui** | The core (sequence math, primer design, build-order optimisation) is pure Python with no I/O and no GUI. It delegates generic bioinformatics tasks to `biopython` and Tm to `primer3-py`. The protocol layer is a serialisable `pydantic` data model + exporters. The I/O layer handles persistence: **SQLite** for the variant databank + WT store (stdlib `sqlite3`), file-based CSV/TXT/JSON for primers. The GUI layer is thin presentation. |
 | **Protocol model is the single source of truth** | HTML, PDF, and JSON are all rendered from the same `Protocol` pydantic dataclass. This guarantees cross-format consistency. |
 | **Reuse established bioinformatics packages** | `biopython` for sequence I/O, translation, reverse complement, GC content, and pairwise alignment. `primer3-py` for Tm. PriMut adds no bespoke implementation of a generic task. This keeps the core small, correct, and fast (compiled backends). |
 | **`pydantic` dataclasses for all boundary data structures** | `PrimerSet`, `SLiCEPrimer`, `Protocol`, `Variant`, `ProtocolStep`, `ExportResult`, and all I/O structures are `pydantic` dataclasses — validated at construction, type-safe, and serialisable to/from JSON with `model_dump()` / `model_validate_json()`. |
@@ -50,8 +50,9 @@ src/primut/
 ├── io/
 │   ├── __init__.py
 │   ├── primer_io.py         # Primer CSV/TXT/JSON read/write, SLiCE CSV  [pydantic]
-│   ├── databank_io.py       # Variant databank JSON persistence + undo  [pydantic]
-│   ├── wt_io.py             # Wildtype sequence store JSON persistence  [pydantic]
+│   ├── db.py                # SQLite database: schema, connection, CRUD  [sqlite3]
+│   ├── databank_io.py       # Variant databank: SQLite queries + undo  [sqlite3 + pydantic]
+│   ├── wt_io.py             # Wildtype sequence store: SQLite queries + undo  [sqlite3 + pydantic]
 │   └── fasta.py             # FASTA parser  [biopython SeqIO]
 │
 │  ── LABELS ──
@@ -473,7 +474,7 @@ class BuildOrderPlanner:
         max_mutations_per_step: int,         # 1 or 2
         variant_prefix: str,
         primer_sets: list[PrimerSet],        # primer sets from PrimerGenerator
-        existing_databank: dict[str, str] | None = None,  # label → mutation string
+        existing_databank: dict[str, str] | None = None,  # label → mutation string (loaded from SQLite)
         skip_databank: bool = False,
     ) -> None: ...
 
@@ -625,11 +626,11 @@ Port the existing `src/PriMut_old/tests/test_protocol.py` to `tests/test_protoco
 
 ## Phase 5 — I/O Layer
 
-**Goal:** Implement file persistence for primers, variant databank, wildtype sequences, and FASTA parsing.
+**Goal:** Implement persistence for primers (file-based CSV/TXT/JSON), variant databank + wildtype sequences (SQLite via stdlib `sqlite3`), and FASTA parsing. No new runtime dependencies are added in this phase — `sqlite3` is part of the Python standard library.
 
 ### 5.1 `src/primut/io/primer_io.py`
 
-**Responsibility:** Primer CSV/TXT/JSON read/write, SLiCE primer CSV.
+**Responsibility:** Primer CSV/TXT/JSON read/write, SLiCE primer CSV. (File-based — primers are per-project, not persisted across projects.)
 
 **Functions (adapted from legacy `primer_io.py`, rewritten with `pydantic` `PrimerSet`):**
 
@@ -654,28 +655,91 @@ Primer Name, Primer Sequence, Length, Tm (C), GC Content (%),
 Overlap Length, Overlap Tm, Overlap GC (%), Mutations
 ```
 
-### 5.2 `src/primut/io/databank_io.py`
+### 5.2 `src/primut/io/db.py`
 
-**Responsibility:** Variant databank JSON persistence with undo support.
+**Responsibility:** SQLite database layer. **Uses Python's stdlib `sqlite3` — no extra dependency.** Manages the connection, schema, and low-level CRUD operations.
+
+**Schema** (from spec §5.0):
+
+```python
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS variants (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    label       TEXT    NOT NULL UNIQUE,
+    mutations   TEXT    NOT NULL DEFAULT '',
+    dna         TEXT,
+    wt_label    TEXT,
+    created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+    modified_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_variants_label ON variants(label);
+CREATE INDEX IF NOT EXISTS idx_variants_mutations ON variants(mutations);
+
+CREATE TABLE IF NOT EXISTS wildtype_sequences (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT    NOT NULL UNIQUE,
+    dna         TEXT    NOT NULL,
+    protein     TEXT,
+    created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+    modified_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_wt_name ON wildtype_sequences(name);
+"""
+
+class Database:
+    """SQLite database wrapper for PriMut's variant databank and WT store."""
+    def __init__(self, db_path: Path) -> None: ...
+    def init_schema(self) -> None: ...
+    def close(self) -> None: ...
+    # Low-level CRUD (used by databank_io and wt_io)
+    def insert_variant(self, label: str, mutations: str, dna: str | None, wt_label: str | None) -> int: ...
+    def update_variant(self, label: str, mutations: str | None, dna: str | None) -> None: ...
+    def delete_variant(self, label: str) -> None: ...
+    def get_variant(self, label: str) -> dict[str, Any] | None: ...
+    def insert_wt(self, name: str, dna: str, protein: str | None) -> int: ...
+    def update_wt(self, name: str, dna: str | None, protein: str | None) -> None: ...
+    def delete_wt(self, name: str) -> None: ...
+    def get_wt(self, name: str) -> dict[str, Any] | None: ...
+```
+
+**Implementation details:**
+- `Database` is a thin wrapper around `sqlite3.Connection`. Each instance owns one connection.
+- `init_schema()` runs the `SCHEMA` DDL on first use (idempotent: `IF NOT EXISTS`).
+- All methods use parameterised queries (`?` placeholders) — no SQL injection.
+- The database file is `primut.db` in the user's output directory (or a project-specific location).
+- WAL mode (`PRAGMA journal_mode=WAL`) is enabled for better concurrent read performance.
+- The `Database` instance is created once at app startup and shared via the `ConfigManager` / app state.
+
+### 5.3 `src/primut/io/databank_io.py`
+
+**Responsibility:** Variant databank queries and undo support, built on the `Database` class.
 
 | Function | Signature | Notes |
 |---|---|---|
-| `load_databank(protocols_dir: Path) -> dict[str, str]` | | `label → mutation_string`. Returns `{}` if missing/malformed. |
-| `save_databank(databank: dict[str, str], protocols_dir: Path) -> Path` | | Write JSON. |
-| `save_databank_undo(databank: dict[str, str], protocols_dir: Path, undo_stack: list) -> None` | | Push current state onto undo stack, then save. |
-| `undo_databank(protocols_dir: Path, undo_stack: list) -> bool` | | Pop and restore. |
+| `load_databank(db: Database) -> dict[str, str]` | | `label → mutation_string`. SQL: `SELECT label, mutations FROM variants`. |
+| `save_databank(db: Database, databank: dict[str, str]) -> None` | | Insert/update all variants. |
+| `add_variant(db: Database, label: str, mutations: str, dna: str \| None = None, wt_label: str \| None = None) -> None` | | Single insert. |
+| `update_variant(db: Database, label: str, mutations: str) -> None` | | Single update. |
+| `delete_variants(db: Database, labels: list[str]) -> None` | | Batch delete. |
+| `search_variants(db: Database, query: str, *, mutation_count: int \| None = None) -> list[dict[str, Any]]` | | SQL search: `LIKE` on label/mutations + optional `INSTR`-based count filter. |
+| `save_databank_undo(db: Database, undo_stack: list) -> None` | | Push current state onto undo stack, then save. |
+| `undo_databank(db: Database, undo_stack: list) -> bool` | | Pop and restore. |
 
-### 5.3 `src/primut/io/wt_io.py`
+### 5.4 `src/primut/io/wt_io.py`
 
-**Responsibility:** Wildtype sequence store JSON persistence with undo.
+**Responsibility:** Wildtype sequence store queries and undo support, built on the `Database` class.
 
 | Function | Signature | Notes |
 |---|---|---|
-| `load_wt_sequences(output_dir: Path) -> dict[str, str]` | | `name → DNA_sequence`. |
-| `save_wt_sequences(sequences: dict[str, str], output_dir: Path) -> Path` | | Write JSON. |
-| `save_wt_sequences_undo(sequences, output_dir, undo_stack) -> None` | | Push + save. |
+| `load_wt_sequences(db: Database) -> dict[str, str]` | | `name → DNA_sequence`. SQL: `SELECT name, dna FROM wildtype_sequences`. |
+| `save_wt_sequences(db: Database, sequences: dict[str, str]) -> None` | | Insert/update all sequences. |
+| `add_wt_sequence(db: Database, name: str, dna: str, protein: str \| None = None) -> None` | | Single insert. |
+| `update_wt_sequence(db: Database, name: str, dna: str) -> None` | | Single update. |
+| `delete_wt_sequence(db: Database, name: str) -> None` | | Single delete. |
+| `save_wt_sequences_undo(db: Database, undo_stack: list) -> None` | | Push + save. |
+| `undo_wt_sequences(db: Database, undo_stack: list) -> bool` | | Pop and restore. |
 
-### 5.4 `src/primut/io/fasta.py`
+### 5.5 `src/primut/io/fasta.py`
 
 **Responsibility:** FASTA parser. **Delegates to `biopython`'s `SeqIO.parse()`.**
 
@@ -683,12 +747,25 @@ Overlap Length, Overlap Tm, Overlap GC (%), Mutations
 |---|---|---|---|
 | `parse_fasta(path: Path) -> list[tuple[str, str]]` | | `biopython` | `[(record.id, str(record.seq)) for record in SeqIO.parse(path, "fasta")]`. Try utf-8, fall back to latin-1. |
 
-### 5.5 Tests
+### 5.6 Legacy JSON → SQLite migration
+
+**Responsibility:** One-time migration from the legacy JSON databank to SQLite.
+
+| Function | Signature | Notes |
+|---|---|---|
+| `migrate_from_json(db: Database, protocols_dir: Path) -> int` | | If `primut.db` doesn't exist but `variant_databank.json` does, read the JSON and insert all entries into SQLite. Returns the number of migrated entries. Keeps the JSON file as a backup (renamed to `variant_databank.json.bak`). |
+
+- Called automatically at app startup if the DB is empty and a legacy JSON exists.
+- The user is notified via a status message: "Migrated N variants from legacy JSON format."
+
+### 5.7 Tests
 
 - `tests/test_primer_io.py`
+- `tests/test_db.py` — SQLite schema, CRUD, WAL mode
 - `tests/test_databank_io.py`
 - `tests/test_wt_io.py`
 - `tests/test_fasta.py`
+- `tests/test_migration.py` — legacy JSON → SQLite migration
 
 ---
 
@@ -795,8 +872,8 @@ class MutagenesisApp(ctk.CTk):
     def __init__(self) -> None: ...
     def _build_layout(self) -> None: ...
     def show_frame(self, page_class: type) -> None: ...
-    def get_databank(self) -> dict[str, str]: ...
-    def save_databank(self, databank: dict[str, str]) -> None: ...
+    def get_databank(self) -> dict[str, str]: ...   # from SQLite
+    def save_databank(self, databank: dict[str, str]) -> None: ...  # to SQLite
     def mark_variants_modified(self, updated_ids: set, new_repair_ids: set) -> None: ...
     def is_variant_modified(self, variant_id: str) -> bool: ...
     def is_variant_repair(self, variant_id: str) -> bool: ...
@@ -811,7 +888,8 @@ class MutagenesisApp(ctk.CTk):
 
 **State:**
 - `output_dir: ctk.StringVar` — persisted via `ConfigManager`
-- `undo_stack: list` — for databank undo
+- `db: Database` — SQLite database instance (created at startup, shared across pages)
+- `undo_stack: list` — for databank/WT undo (in-memory, not persisted)
 - `modified_variants: set[str]`, `repair_variants: set[str]` — for highlighting (border style + badge, not colour alone)
 - `config_manager: ConfigManager`
 - `color_scheme: ColorScheme` — current scheme, persisted in `ConfigManager`
@@ -877,9 +955,9 @@ def _run_workflow(self) -> None:
 
 **Variant Databank page:**
 
-- Scrollable variant list with checkboxes
-- Search & filter: text search (AND/OR), mutation count range
-- Actions: Select All, Deselect All, Delete Selection, Undo Delete, Print Labels, Refresh, View Proteins, Add Variants, Edit Variants
+- Scrollable variant list with checkboxes (loaded from SQLite via `search_variants()`)
+- Search & filter: text search (SQL `LIKE`, AND/OR), mutation count range
+- Actions: Select All, Deselect All, Delete Selection (SQL `DELETE`), Undo Delete (in-memory stack), Print Labels, Refresh (SQL `SELECT`), View Proteins, Add Variants (SQL `INSERT`), Edit Variants (SQL `UPDATE`)
 - Modified/repair variant highlighting (border style + badge text, not colour alone — see spec §5A.3)
 
 ### 6.7 `src/primut/gui/pages/wt_protein_page.py`
@@ -1260,6 +1338,8 @@ Phases 1–4 are the critical path. Phases 5–6 can partially overlap (I/O laye
 | GUI is hard to test in headless CI | Reduced test coverage | Focus test effort on core logic (Phases 1–5). GUI smoke tests with skip-if-no-display. |
 | PyCrucible + compiled extensions (`biopython`, `primer3-py`, `pydantic`) | Standalone build fails or extensions missing | PyCrucible auto-collects dependencies from `uv.lock`. Test the standalone build on all three OSes in CI. |
 | `biopython` alignment performance for large FASTA files | Slow mutation extraction | `biopython`'s `PairwiseAligner` uses a compiled backend; sequences are short (proteins < 1000 aa). If needed, batch-process variants in parallel. |
+| SQLite database corruption or concurrent access | Data loss | WAL mode enabled; single-writer pattern (GUI is single-user); transactions for all writes. |
+| Migration from legacy JSON databank to SQLite | Users lose existing variants | Provide a one-time import: if `primut.db` doesn't exist but `variant_databank.json` does, migrate all entries into SQLite and keep the JSON as a backup. |
 
 ---
 
@@ -1276,7 +1356,7 @@ The implementation is complete when:
 7. **GUI works:** `uv run primut` launches the desktop application (on a system with a display)
 8. **20-variant example:** produces 46 reactions with the correct protocol
 9. **Output formats:** HTML (self-contained), PDF (valid, multi-page), JSON (parseable) are all consistent
-10. **Databank:** persistence, cross-project reuse, undo all work
+10. **Databank:** SQLite persistence, cross-project reuse, search, and undo all work
 11. **Colony-based protocol:** renders correctly in HTML and PDF
 12. **Third-party libraries:** `biopython` (alignment, sequence I/O), `primer3-py` (Tm), `pydantic` (validated data models) are all correctly used and bundled
 13. **CI/CD:** GitHub Actions builds and tests on all three OSes; PyCrucible executables uploaded as artifacts
