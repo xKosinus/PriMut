@@ -1,0 +1,1 @@
+"""CustomTkinter GUI for PriMut."""

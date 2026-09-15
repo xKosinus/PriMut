@@ -1,0 +1,127 @@
+"""Tests for the PriMut CLI (primut.main)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from primut.main import build_parser, main
+
+
+@pytest.fixture
+def template(tmp_path: Path) -> str:
+    """A valid template written to a FASTA file."""
+    flank = "AGCTAGCTAGCTAGCTAGCTAGCTAGCTAG"
+    cds = "ATGAAGCTTCTACGAGTTGAG"
+    seq = flank + cds + flank
+    path = tmp_path / "wt.fasta"
+    path.write_text(f">wt\n{seq}\n", encoding="utf-8")
+    return str(path)
+
+
+class TestParser:
+    def test_build_parser(self) -> None:
+        parser = build_parser()
+        assert parser is not None
+
+    def test_no_command_returns_1(self) -> None:
+        assert main([]) == 1
+
+
+class TestPrimerCommand:
+    def test_primer(self, template: str, tmp_path: Path, capsys: object) -> None:
+        out = tmp_path / "out"
+        code = main(["primer", "--template", template, "--mutations", "K2N", "--output-dir", str(out)])
+        assert code == 0
+        assert (out / "primer_sets.json").exists()
+        assert (out / "primer_sets.csv").exists()
+
+    def test_primer_with_string_template(self, tmp_path: Path) -> None:
+        flank = "AGCTAGCTAGCTAGCTAGCTAGCTAGCTAG"
+        cds = "ATGAAGCTTCTACGAGTTGAG"
+        seq = flank + cds + flank
+        out = tmp_path / "out2"
+        code = main(["primer", "--template", seq, "--mutations", "K2N", "--output-dir", str(out)])
+        assert code == 0
+
+
+class TestProtocolCommand:
+    def test_protocol(self, template: str, tmp_path: Path) -> None:
+        variants = tmp_path / "variants.txt"
+        variants.write_text("K2N\nK2N,L3A\n", encoding="utf-8")
+        out = tmp_path / "proto"
+        code = main(
+            [
+                "protocol",
+                "--template",
+                template,
+                "--variants",
+                str(variants),
+                "--prefix",
+                "3FCR-4M-",
+                "--skip-databank",
+                "--output-dir",
+                str(out),
+            ]
+        )
+        assert code == 0
+        assert (out / "mutagenesis_protocol.html").exists()
+        assert (out / "mutagenesis_protocol.pdf").exists()
+        assert (out / "protocol_data.json").exists()
+
+    def test_protocol_empty_variants(self, template: str, tmp_path: Path) -> None:
+        variants = tmp_path / "empty.txt"
+        variants.write_text("", encoding="utf-8")
+        code = main(
+            [
+                "protocol",
+                "--template",
+                template,
+                "--variants",
+                str(variants),
+                "--prefix",
+                "P-",
+                "--output-dir",
+                str(tmp_path / "o"),
+            ]
+        )
+        assert code == 1
+
+    def test_protocol_colony(self, template: str, tmp_path: Path) -> None:
+        variants = tmp_path / "v.txt"
+        variants.write_text("K2N\n", encoding="utf-8")
+        out = tmp_path / "colony"
+        code = main(
+            [
+                "protocol",
+                "--template",
+                template,
+                "--variants",
+                str(variants),
+                "--prefix",
+                "P-",
+                "--skip-databank",
+                "--colony-based",
+                "--output-dir",
+                str(out),
+            ]
+        )
+        assert code == 0
+        import json
+
+        data = json.loads((out / "protocol_data.json").read_text(encoding="utf-8"))
+        assert data["mode"] == "colony_based"
+
+
+class TestExportCommand:
+    def test_export(self, tmp_path: Path) -> None:
+        from primut.protocol_model import Protocol
+
+        protocol = Protocol()
+        protocol_path = tmp_path / "proto.json"
+        protocol_path.write_text(protocol.to_json(), encoding="utf-8")
+        out = tmp_path / "exported"
+        code = main(["export", "--input", str(protocol_path), "--output-dir", str(out)])
+        assert code == 0
+        assert (out / "mutagenesis_protocol.html").exists()

@@ -29,11 +29,21 @@ classifiers = [
 ]
 
 dependencies = [
+  "biopython>=1.84",
+  "primer3-py>=2.0",
+  "pydantic>=2.5",
+  "sqlmodel>=0.0.21",
+  "customtkinter>=5.2",
 ]
-urls."Bug Tracker" = "https://github.com/markdoerr//issues"
-urls.Changelog = "https://github.com/markdoerr//blob/main/CHANGELOG.md"
-urls.documentation = "https://.readthedocs.io"
-urls.repository = "https://github.com/markdoerr/"
+
+[project.scripts]
+primut = "primut.main:main"
+
+[project.urls]
+"Bug Tracker" = "https://github.com/markdoerr/primut/issues"
+Changelog = "https://github.com/markdoerr/primut/blob/main/CHANGELOG.md"
+documentation = "https://primut.readthedocs.io"
+repository = "https://github.com/markdoerr/primut"
 
 [dependency-groups]
 dev = [
@@ -94,6 +104,8 @@ lint.per-file-ignores."tests/**/*" = [
   "D103",
   "D104",
   "S101",
+  "S108",
+  "RUF059",
 ]
 lint.isort.known-first-party = [ "primut", "tests" ]
 
@@ -101,16 +113,14 @@ lint.isort.known-first-party = [ "primut", "tests" ]
 addopts = """\
     -v
     -Wdefault
-    --cov=src/primut
-    --cov-report=term-missing
-    --cov-report=term
-    --cov-report=xml
     --cov=primut
-    --cov-report=term
+    --cov-report=term-missing
     --cov-report=xml
     """
 
 pythonpath = [ "src" ]
+testpaths = [ "tests" ]
+norecursedirs = [ "src/PriMut_old", "*.egg-info", ".git", "build", "dist" ]
 
 [tool.coverage.run]
 branch = true
@@ -162,6 +172,7 @@ no_implicit_optional = true
 show_error_codes = true
 warn_unreachable = true
 warn_unused_ignores = true
+ignore_missing_imports = true
 exclude = [
   'docs/.*',
   'setup.py',

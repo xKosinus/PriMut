@@ -1,0 +1,34 @@
+"""
+PriMut GUI pages.
+
+Each page is a ``customtkinter`` frame that takes ``(parent, app)`` in its
+constructor, where ``app`` is the main :class:`~primut.gui.app.MutagenesisApp`.
+The pages are thin: all business logic lives in the ``primut.core`` and
+``primut.io`` modules.
+"""
+
+from __future__ import annotations
+
+from primut.gui.pages.databank_page import DatabankPage
+from primut.gui.pages.input_page import InputPage
+from primut.gui.pages.mutation_extractor_page import MutationExtractorPage
+from primut.gui.pages.mutation_failure_page import MutationFailurePage
+from primut.gui.pages.primer_page import PrimerPage
+from primut.gui.pages.protocol_page import ProtocolPage
+from primut.gui.pages.settings_page import SettingsPage
+from primut.gui.pages.slice_page import SlicePage
+from primut.gui.pages.variant_protein_page import VariantProteinPage
+from primut.gui.pages.wt_protein_page import WtProteinPage
+
+__all__ = [
+    "DatabankPage",
+    "InputPage",
+    "MutationExtractorPage",
+    "MutationFailurePage",
+    "PrimerPage",
+    "ProtocolPage",
+    "SettingsPage",
+    "SlicePage",
+    "VariantProteinPage",
+    "WtProteinPage",
+]
