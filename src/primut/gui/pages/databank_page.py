@@ -1,104 +1,131 @@
-"""Variant Databank page: browse, search, edit, and manage saved variants."""
+"""Variant Databank page: browse, search, edit, and manage saved variants (Qt)."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import customtkinter as ctk
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
-from primut.gui.widgets import ScrollableFrameWithWheel, VariantBadge
+from primut.gui.widgets import ScrollableFrame, StatusBadge
 
 if TYPE_CHECKING:
     from primut.gui.app import MutagenesisApp
 
 
-class DatabankPage(ScrollableFrameWithWheel):
+class DatabankPage(ScrollableFrame):
     """List, search, filter, and manage the variant databank."""
 
-    def __init__(self, master: ctk.CTk, app: MutagenesisApp) -> None:
+    def __init__(self, parent: QWidget, app: MutagenesisApp) -> None:
         """
         Create the databank page.
 
-        :param master: the parent container.
+        :param parent: the parent container (unused; kept for API symmetry).
         :param app: the main application.
         """
-        super().__init__(master, fg_color="transparent")
+        super().__init__(parent)
+        del parent
         self._app = app
-        self.grid_columnconfigure(0, weight=1)
+        self._rows: list[QWidget] = []
+        self._selection: dict[str, bool] = {}
+        self._build()
+        self._refresh()
 
-        heading = ctk.CTkLabel(self, text="Variant Databank", font=ctk.CTkFont(size=18, weight="bold"))
-        heading.grid(row=0, column=0, sticky="w", pady=(0, 10))
+    def _build(self) -> None:
+        """Build the databank widgets."""
+        layout = self.layout()
+        palette = self._app.active_palette
 
-        # Search / filter
-        search = ctk.CTkFrame(self, fg_color="transparent")
-        search.grid(row=1, column=0, sticky="ew", pady=4)
-        search.grid_columnconfigure(0, weight=1)
-        self._search_var = ctk.StringVar(value="")
-        ctk.CTkEntry(search, placeholder_text="Search label…", textvariable=self._search_var).grid(
-            row=0, column=0, sticky="ew", padx=4
-        )
-        ctk.CTkButton(search, text="Search", width=90, command=self._refresh).grid(row=0, column=1, padx=4)
-        self._count_var = ctk.IntVar(value=-1)
-        ctk.CTkOptionMenu(search, values=["all", "1", "2", "3+"], variable=self._count_var, width=70).grid(
-            row=0, column=2, padx=4
-        )
+        heading = QLabel("Variant Databank")
+        heading.setStyleSheet(f"color: {palette.fg}; font-size: 18px; font-weight: bold;")
+        layout.addWidget(heading, alignment=Qt.AlignmentFlag.AlignLeft)
+
+        # Search row
+        search = QWidget()
+        search_layout = QHBoxLayout(search)
+        search_layout.setContentsMargins(0, 0, 0, 0)
+        self._search_edit = QLineEdit()
+        self._search_edit.setPlaceholderText("Search label…")
+        self._search_edit.returnPressed.connect(self._refresh)
+        search_button = QPushButton("Search")
+        search_button.clicked.connect(self._refresh)
+        self._count_combo = QComboBox()
+        self._count_combo.addItems(["all", "1", "2", "3+"])
+        self._count_combo.currentIndexChanged.connect(self._refresh)
+        search_layout.addWidget(self._search_edit, 1)
+        search_layout.addWidget(search_button)
+        search_layout.addWidget(self._count_combo)
+        layout.addWidget(search)
 
         # Actions
-        actions = ctk.CTkFrame(self, fg_color="transparent")
-        actions.grid(row=2, column=0, sticky="ew", pady=4)
-        for index, (text, command) in enumerate(
-            [
-                ("Select All", self._select_all),
-                ("Deselect All", self._deselect_all),
-                ("Delete Selection", self._delete_selection),
-                ("Undo Delete", self._undo_delete),
-                ("Print Labels", self._print_labels),
-                ("Refresh", self._refresh),
-                ("Add Variants", self._add_variants),
-                ("Edit Variants", self._edit_variants),
-            ]
-        ):
-            ctk.CTkButton(actions, text=text, width=120, command=command).grid(
-                row=index // 4, column=index % 4, padx=4, pady=2
-            )
+        actions = QWidget()
+        actions_layout = QHBoxLayout(actions)
+        actions_layout.setContentsMargins(0, 0, 0, 0)
+        for text, command in [
+            ("Select All", self._select_all),
+            ("Deselect All", self._deselect_all),
+            ("Delete Selection", self._delete_selection),
+            ("Undo Delete", self._undo_delete),
+            ("Print Labels", self._print_labels),
+            ("Add Variants", self._add_variants),
+            ("Edit Variants", self._edit_variants),
+        ]:
+            button = QPushButton(text)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(command)
+            actions_layout.addWidget(button)
+        actions_layout.addStretch(1)
+        layout.addWidget(actions)
 
-        # Variant list
-        self._list_frame = ctk.CTkFrame(self, fg_color="transparent")
-        self._list_frame.grid(row=3, column=0, sticky="nsew")
-        self.grid_rowconfigure(3, weight=1)
-        self._rows: list[ctk.CTkFrame] = []
-        self._selection: dict[str, bool] = {}
-
-        self._refresh()
+        # Variant list container
+        self._list_frame = QFrame()
+        self._list_layout = QVBoxLayout(self._list_frame)
+        self._list_layout.setContentsMargins(0, 0, 0, 0)
+        self._list_layout.setSpacing(2)
+        layout.addWidget(self._list_frame)
 
     def _refresh(self) -> None:
         """Re-query the databank and rebuild the list."""
         for row in self._rows:
-            row.destroy()
+            row.setParent(None)
         self._rows = []
         self._selection = {}
-        query = self._search_var.get().strip()
+        query = self._search_edit.text().strip()
         from primut.io import databank_io
 
         variants = databank_io.search_variants(self._app.engine, query)
         for variant in variants:
-            row = ctk.CTkFrame(self._list_frame, fg_color="transparent")
-            row.grid_columnconfigure(1, weight=1)
-            checked = ctk.BooleanVar(value=False)
-            ctk.CTkCheckBox(
-                row, text="", variable=checked, command=lambda v=variant.label, c=checked: self._toggle(v, c.get())
-            ).grid(row=0, column=0, padx=4)
-            ctk.CTkLabel(row, text=variant.label, anchor="w").grid(row=0, column=1, sticky="w", padx=4)
-            ctk.CTkLabel(row, text=variant.mutations or "(none)", anchor="w").grid(row=0, column=2, sticky="w", padx=4)
-            badge = VariantBadge(row, self._app.palette)
+            row = QWidget()
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(4, 2, 4, 2)
+            check = QCheckBox()
+            check.toggled.connect(lambda _c, v=variant.label: self._toggle(v, _c))
+            label_widget = QLabel(variant.label)
+            label_widget.setStyleSheet(f"color: {self._app.active_palette.fg};")
+            mut_label = QLabel(variant.mutations or "(none)")
+            mut_label.setStyleSheet(f"color: {self._app.active_palette.fg_secondary};")
+            badge = StatusBadge(self._app.active_palette)
             if self._app.is_variant_repair(variant.label):
                 badge.set_kind("repair")
             elif self._app.is_variant_modified(variant.label):
                 badge.set_kind("modified")
-            badge.grid(row=0, column=3, padx=4)
-            self._list_frame.grid_rowconfigure(len(self._rows), weight=1)
-            row.grid(row=len(self._rows), column=0, sticky="ew", pady=1)
+            row_layout.addWidget(check)
+            row_layout.addWidget(label_widget, 1)
+            row_layout.addWidget(mut_label)
+            row_layout.addWidget(badge)
+            self._list_layout.addWidget(row)
             self._rows.append(row)
+        self.update()
 
     def _toggle(self, label: str, checked: bool) -> None:
         """Update the selection state for a variant."""
@@ -112,7 +139,7 @@ class DatabankPage(ScrollableFrameWithWheel):
         """Select all listed variants."""
         from primut.io import databank_io
 
-        for variant in databank_io.search_variants(self._app.engine, self._search_var.get().strip()):
+        for variant in databank_io.search_variants(self._app.engine, self._search_edit.text().strip()):
             self._selection[variant.label] = True
         self._refresh()
 

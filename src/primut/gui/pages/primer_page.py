@@ -1,56 +1,67 @@
-"""Primer List page: display designed primer sets with GC-status indicators."""
+"""Primer List page: display designed primer sets with GC-status indicators (Qt)."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING
 
-import customtkinter as ctk
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
 
-from primut.gui.widgets import ScrollableFrameWithWheel
+from primut.gui.widgets import PlaceholderTextEdit, ScrollableFrame
 
 if TYPE_CHECKING:
     from primut.gui.app import MutagenesisApp
 
 
-class PrimerPage(ScrollableFrameWithWheel):
+class PrimerPage(ScrollableFrame):
     """List the designed primer sets with GC-content status."""
 
-    def __init__(self, master: ctk.CTk, app: MutagenesisApp) -> None:
+    def __init__(self, parent: QWidget, app: MutagenesisApp) -> None:
         """
         Create the primer page.
 
-        :param master: the parent container.
+        :param parent: the parent container (unused; kept for API symmetry).
         :param app: the main application.
         """
-        super().__init__(master, fg_color="transparent")
+        super().__init__(parent)
+        del parent
         self._app = app
-        self.grid_columnconfigure(0, weight=1)
+        layout = self.layout()
+        palette = app.active_palette
 
-        heading = ctk.CTkLabel(self, text="Primer List", font=ctk.CTkFont(size=18, weight="bold"))
-        heading.grid(row=0, column=0, sticky="w", pady=(0, 10))
+        heading = QLabel("Primer List")
+        heading.setStyleSheet(f"color: {palette.fg}; font-size: 18px; font-weight: bold;")
+        layout.addWidget(heading, alignment=Qt.AlignmentFlag.AlignLeft)
 
-        controls = ctk.CTkFrame(self, fg_color="transparent")
-        controls.grid(row=1, column=0, sticky="ew", pady=4)
-        ctk.CTkButton(controls, text="Refresh", command=self._refresh).grid(row=0, column=0, padx=4)
-        ctk.CTkButton(controls, text="Copy Selection", command=self._copy).grid(row=0, column=1, padx=4)
-        ctk.CTkButton(controls, text="Save Changes", command=self._save).grid(row=0, column=2, padx=4)
+        controls = QWidget()
+        ctrl = QHBoxLayout(controls)
+        ctrl.setContentsMargins(0, 0, 0, 0)
+        refresh = QPushButton("Refresh")
+        refresh.clicked.connect(self._refresh)
+        copy = QPushButton("Copy Selection")
+        copy.clicked.connect(self._copy)
+        save = QPushButton("Save Changes")
+        save.clicked.connect(self._save)
+        ctrl.addWidget(refresh)
+        ctrl.addWidget(copy)
+        ctrl.addWidget(save)
+        ctrl.addStretch(1)
+        layout.addWidget(controls)
 
-        self._list = ctk.CTkTextbox(self, height=320, wrap="none")
-        self._list.grid(row=2, column=0, sticky="nsew")
-        self.grid_rowconfigure(2, weight=1)
+        self._list = PlaceholderTextEdit(placeholder="No primer sets yet.")
+        layout.addWidget(self._list)
 
         self._refresh()
 
     def _refresh(self) -> None:
         """Rebuild the primer list from the last design (or placeholder)."""
-        from pathlib import Path
-
         from primut.io.primer_io import PRIMER_JSON_FILENAME
 
-        primer_path = Path(self._app.output_dir.get() or ".") / PRIMER_JSON_FILENAME
+        out_dir = self._app._output_dir()
+        primer_path = Path(out_dir or ".") / PRIMER_JSON_FILENAME
         if not primer_path.exists():
-            self._list.delete("1.0", "end")
-            self._list.insert("1.0", "No primer sets yet. Run the workflow on the User Input page.")
+            self._list.set_content("No primer sets yet. Run the workflow on the User Input page.")
             return
         from primut.io.primer_io import primer_sets_from_json
 
@@ -66,14 +77,16 @@ class PrimerPage(ScrollableFrameWithWheel):
             )
             lines.append(f"{'':20} Fwd: {ps.forward_primer}")
             lines.append(f"{'':20} Rev: {ps.reverse_primer}")
-        self._list.delete("1.0", "end")
-        self._list.insert("1.0", "\n".join(lines))
+        self._list.set_content("\n".join(lines))
 
     def _copy(self) -> None:
         """Copy the displayed text to the clipboard."""
-        self.clipboard_clear()
-        self.clipboard_append(self._list.get("1.0", "end").strip())
+        from PySide6.QtWidgets import QApplication
+
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(self._list.get_content())
 
     def _save(self) -> None:
         """No-op placeholder for saving primer edits."""
-        pass
+        return None

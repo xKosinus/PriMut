@@ -8,21 +8,29 @@ for a given task. It is the first page shown on startup.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
-import customtkinter as ctk
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from primut.core import graph_svg
-from primut.gui.widgets import ScrollableFrameWithWheel, SvgImageWidget
+from primut.gui.widgets import ScrollableFrame, SvgImageWidget
 
 if TYPE_CHECKING:
     from primut.gui.app import MutagenesisApp
 
 
-class SelectionPage(ScrollableFrameWithWheel):
+class SelectionPage(ScrollableFrame):
     """The home / task-selection page shown at application start."""
 
-    #: (title, description, target page class name, diagram function or ``None``).
+    #: (title, description, target page class name).
     TASKS: tuple[tuple[str, str, str], ...] = (
         (
             "User Input",
@@ -64,79 +72,82 @@ class SelectionPage(ScrollableFrameWithWheel):
         ),
     )
 
-    def __init__(self, master: ctk.CTk, app: MutagenesisApp) -> None:
+    def __init__(self, parent: QWidget, app: MutagenesisApp) -> None:
         """
         Create the selection page.
 
-        :param master: the parent container.
+        :param parent: the parent container (unused; kept for API symmetry).
         :param app: the main application.
         """
-        super().__init__(master, fg_color="transparent")
+        super().__init__(parent)
+        del parent
         self._app = app
-        self.grid_columnconfigure(0, weight=1)
-        palette = getattr(app, "palette", None)
+        layout = self.layout()
+        palette = app.active_palette
+        # A structurally-typed view of the palette for the SVG diagram functions.
+        svg_palette = cast("graph_svg.PaletteProtocol", palette)
 
-        heading = ctk.CTkLabel(self, text="Welcome to PriMut", font=ctk.CTkFont(size=22, weight="bold"))
-        heading.grid(row=0, column=0, sticky="w", pady=(4, 4))
-        intro = ctk.CTkLabel(
-            self,
-            text="Plan site-directed mutagenesis experiments: design primers, plan a "
+        heading = QLabel("Welcome to PriMut")
+        heading.setStyleSheet(f"color: {palette.fg}; font-size: 22px; font-weight: bold;")
+        layout.addWidget(heading, alignment=Qt.AlignmentFlag.AlignLeft)
+
+        intro = QLabel(
+            "Plan site-directed mutagenesis experiments: design primers, plan a "
             "mutation build order that reuses intermediates, and export a printable protocol. "
-            "Pick a task below to get started.",
-            wraplength=720,
-            anchor="w",
-            justify="left",
+            "Pick a task below to get started."
         )
-        intro.grid(row=1, column=0, sticky="ew", pady=(0, 12))
+        intro.setWordWrap(True)
+        intro.setStyleSheet(f"color: {palette.fg};")
+        layout.addWidget(intro, alignment=Qt.AlignmentFlag.AlignLeft)
 
         # Three diagram cards in a row (primer design, build order, SLiCE).
-        self._diagram_row = ctk.CTkFrame(self, fg_color="transparent")
-        self._diagram_row.grid(row=2, column=0, sticky="ew", pady=(4, 8))
-        for i in range(3):
-            self._diagram_row.grid_columnconfigure(i, weight=1)
+        diagram_row = QWidget()
+        row_layout = QHBoxLayout(diagram_row)
+        row_layout.setContentsMargins(0, 0, 0, 0)
+        row_layout.setSpacing(8)
         diagram_specs = [
             ("Primer design", graph_svg.primer_design_svg),
             ("Build order", graph_svg.build_order_svg),
             ("SLiCE assembly", graph_svg.slice_svg),
         ]
-        self._diagram_widgets: list[SvgImageWidget] = []
-        for i, (caption, fn) in enumerate(diagram_specs):
-            card = ctk.CTkFrame(self._diagram_row)
-            card.grid(row=0, column=i, sticky="nsew", padx=6, pady=4)
-            cap_label = ctk.CTkLabel(card, text=caption, font=ctk.CTkFont(size=12, weight="bold"))
-            cap_label.grid(row=0, column=0, sticky="w", padx=8, pady=(6, 2))
-            widget = SvgImageWidget(card, width=440, height=240)
-            widget.grid(row=1, column=0, sticky="nsew", padx=6, pady=4)
-            self._diagram_widgets.append(widget)
-            # Rasterise the diagram eagerly (falls back to a caption if no
-            # rasteriser is installed).
-            if palette is not None:
-                widget.refresh(fn(palette))
+        for caption, fn in diagram_specs:
+            card = QFrame()
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(8, 6, 8, 6)
+            cap_label = QLabel(caption)
+            cap_label.setStyleSheet(f"color: {palette.fg}; font-size: 12px; font-weight: bold;")
+            card_layout.addWidget(cap_label)
+            widget = SvgImageWidget(fn(svg_palette), width=340, height=210)
+            card_layout.addWidget(widget, alignment=Qt.AlignmentFlag.AlignHCenter)
+            row_layout.addWidget(card, 1)
+        layout.addWidget(diagram_row)
 
         # Task cards.
-        row = 3
         for title, description, target in self.TASKS:
-            card = ctk.CTkFrame(self)
-            card.grid(row=row, column=0, sticky="ew", padx=4, pady=4)
-            card.grid_columnconfigure(0, weight=1)
-            ctk.CTkLabel(card, text=title, font=ctk.CTkFont(size=15, weight="bold")).grid(
-                row=0, column=0, sticky="w", padx=12, pady=(8, 0)
-            )
-            ctk.CTkLabel(card, text=description, wraplength=860, anchor="w", justify="left").grid(
-                row=1, column=0, sticky="ew", padx=12, pady=(0, 6)
-            )
-            ctk.CTkButton(card, text=f"Open {title}  →", width=160, command=lambda t=target: self._go(t)).grid(
-                row=2, column=0, sticky="w", padx=12, pady=(0, 10)
-            )
-            row += 1
+            card = QFrame()
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(12, 8, 12, 8)
+            card_layout.setSpacing(6)
+            title_label = QLabel(title)
+            title_label.setStyleSheet(f"color: {palette.fg}; font-size: 15px; font-weight: bold;")
+            card_layout.addWidget(title_label)
+            desc_label = QLabel(description)
+            desc_label.setWordWrap(True)
+            desc_label.setStyleSheet(f"color: {palette.fg};")
+            card_layout.addWidget(desc_label)
+            button = QPushButton(f"Open {title}  →")
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(lambda _checked=False, t=target: self._go(t))
+            card_layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
+            layout.addWidget(card)
 
-        footer = ctk.CTkLabel(
-            self,
-            text="Colourblind-safe colour schemes are available under Settings. No information "
-            "in the diagrams or the interface is conveyed by colour alone.",
-            anchor="w",
+        footer = QLabel(
+            "Colourblind-safe colour schemes are available under Settings. No information "
+            "in the diagrams or the interface is conveyed by colour alone."
         )
-        footer.grid(row=row, column=0, sticky="ew", padx=12, pady=(8, 12))
+        footer.setWordWrap(True)
+        footer.setStyleSheet(f"color: {palette.fg_secondary}; font-size: 11px;")
+        layout.addWidget(footer, alignment=Qt.AlignmentFlag.AlignLeft)
 
     def _go(self, page_name: str) -> None:
         """
@@ -144,6 +155,4 @@ class SelectionPage(ScrollableFrameWithWheel):
 
         :param page_name: the page class name to show.
         """
-        show = getattr(self._app, "show_frame", None)
-        if show is not None:
-            show(page_name)
+        self._app.show_frame(page_name)

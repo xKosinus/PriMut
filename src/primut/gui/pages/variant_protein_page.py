@@ -1,46 +1,56 @@
-"""Variant Protein page: display protein sequences for databank variants."""
+"""Variant Protein page: display protein sequences for databank variants (Qt)."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import customtkinter as ctk
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QWidget
 
-from primut.gui.widgets import ScrollableFrameWithWheel
+from primut.gui.widgets import PlaceholderTextEdit, ScrollableFrame
 
 if TYPE_CHECKING:
     from primut.gui.app import MutagenesisApp
 
 
-class VariantProteinPage(ScrollableFrameWithWheel):
+class VariantProteinPage(ScrollableFrame):
     """Display protein sequences for selected/all databank variants."""
 
-    def __init__(self, master: ctk.CTk, app: MutagenesisApp) -> None:
+    def __init__(self, parent: QWidget, app: MutagenesisApp) -> None:
         """
         Create the variant protein page.
 
-        :param master: the parent container.
+        :param parent: the parent container (unused; kept for API symmetry).
         :param app: the main application.
         """
-        super().__init__(master, fg_color="transparent")
+        super().__init__(parent)
+        del parent
         self._app = app
-        self.grid_columnconfigure(0, weight=1)
+        layout = self.layout()
+        palette = app.active_palette
 
-        heading = ctk.CTkLabel(self, text="Variant Proteins", font=ctk.CTkFont(size=18, weight="bold"))
-        heading.grid(row=0, column=0, sticky="w", pady=(0, 10))
+        heading = QLabel("Variant Proteins")
+        heading.setStyleSheet(f"color: {palette.fg}; font-size: 18px; font-weight: bold;")
+        layout.addWidget(heading, alignment=Qt.AlignmentFlag.AlignLeft)
 
-        controls = ctk.CTkFrame(self, fg_color="transparent")
-        controls.grid(row=1, column=0, sticky="ew", pady=4)
-        self._scope_var = ctk.StringVar(value="all")
-        ctk.CTkOptionMenu(
-            controls, values=["all", "modified only"], variable=self._scope_var, command=self._refresh
-        ).grid(row=0, column=0, padx=4)
-        ctk.CTkButton(controls, text="Refresh", command=self._refresh).grid(row=0, column=1, padx=4)
-        ctk.CTkButton(controls, text="Copy all", command=self._copy_all).grid(row=0, column=2, padx=4)
+        controls = QWidget()
+        ctrl = QHBoxLayout(controls)
+        ctrl.setContentsMargins(0, 0, 0, 0)
+        self._scope_combo = QComboBox()
+        self._scope_combo.addItems(["all", "modified only"])
+        self._scope_combo.currentIndexChanged.connect(self._refresh)
+        refresh = QPushButton("Refresh")
+        refresh.clicked.connect(self._refresh)
+        copy_all = QPushButton("Copy all")
+        copy_all.clicked.connect(self._copy_all)
+        ctrl.addWidget(self._scope_combo)
+        ctrl.addWidget(refresh)
+        ctrl.addWidget(copy_all)
+        ctrl.addStretch(1)
+        layout.addWidget(controls)
 
-        self._display = ctk.CTkTextbox(self, height=260, wrap="none")
-        self._display.grid(row=2, column=0, sticky="nsew")
-        self.grid_rowconfigure(2, weight=1)
+        self._display = PlaceholderTextEdit(placeholder="No variants found.")
+        layout.addWidget(self._display)
 
         self._refresh()
 
@@ -49,15 +59,17 @@ class VariantProteinPage(ScrollableFrameWithWheel):
         from primut.io import databank_io
 
         variants = databank_io.search_variants(self._app.engine, "")
-        if self._scope_var.get() == "modified only":
+        if self._scope_combo.currentText() == "modified only":
             variants = [v for v in variants if self._app.is_variant_modified(v.label)]
         lines: list[str] = []
         for variant in variants:
             lines.append(f"> {variant.label}  ({variant.mutations or '(none)'})")
-        self._display.delete("1.0", "end")
-        self._display.insert("1.0", "\n".join(lines) if lines else "No variants found.")
+        self._display.set_content("\n".join(lines) if lines else "No variants found.")
 
     def _copy_all(self) -> None:
         """Copy the displayed text to the clipboard."""
-        self.clipboard_clear()
-        self.clipboard_append(self._display.get("1.0", "end").strip())
+        from PySide6.QtWidgets import QApplication
+
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(self._display.get_content())

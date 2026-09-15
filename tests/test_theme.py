@@ -72,11 +72,19 @@ class TestColorblindSafePalettes:
 
 class TestApplyPalette:
     def test_apply_does_not_raise(self) -> None:
-        # apply_palette is a no-op when customtkinter is unavailable; it must
-        # never raise for any scheme.
+        # apply_palette is a no-op when given a non-Qt object; it must never
+        # raise for any scheme.
         for scheme in get_all_schemes():
-            apply_palette(scheme)
+            apply_palette(object(), scheme)
 
     def test_apply_dark_and_light(self) -> None:
-        apply_palette(ColorScheme.DARK)
-        apply_palette(ColorScheme.LIGHT)
+        apply_palette(object(), ColorScheme.DARK)
+        apply_palette(object(), ColorScheme.LIGHT)
+
+    def test_build_qss_contains_palette_colours(self) -> None:
+        from primut.gui.theme import build_qss, get_palette
+
+        palette = get_palette(ColorScheme.DARK)
+        qss = build_qss(palette)
+        assert palette.accent in qss
+        assert palette.bg in qss

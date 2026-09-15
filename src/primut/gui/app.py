@@ -1,17 +1,29 @@
 """
-Main PriMut application window.
+Main PriMut application window (PySide6 / Qt 6).
 
-A customtkinter application with a left navigation sidebar, a stacked page
-container, a bottom status bar, and a SQLModel-backed databank shared across
-pages. Colour schemes are applied at runtime and persisted in the config.
+A ``QMainWindow`` with a left navigation sidebar, a ``QStackedWidget`` page
+container, and a bottom status bar. A SQLModel-backed databank is shared across
+pages. Colour schemes are applied at runtime via ``QPalette`` + QSS and
+persisted in the config. Background work runs on ``QThread``s and reports
+through Qt signals, so the main thread never blocks.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import importlib
 from typing import Any
 
-import customtkinter as ctk
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QFrame,
+    QLabel,
+    QMainWindow,
+    QPushButton,
+    QStackedWidget,
+    QStatusBar,
+    QVBoxLayout,
+    QWidget,
+)
 from sqlalchemy.engine import Engine
 
 from primut.core.config import ConfigManager
@@ -21,12 +33,11 @@ from primut.gui.theme import (
     get_palette,
     scheme_display_name,
 )
-from primut.gui.widgets import StatusBar
 from primut.io import databank_io
 from primut.io.db import get_engine
 
 
-class MutagenesisApp(ctk.CTk):
+class MutagenesisApp(QMainWindow):
     """The main PriMut application window."""
 
     #: (display name, page class name) for the sidebar navigation.
@@ -47,72 +58,81 @@ class MutagenesisApp(ctk.CTk):
     def __init__(self) -> None:
         """Create and build the application window."""
         super().__init__()
-        self.title("PriMut — Site-Directed Mutagenesis Planner")
-        self.geometry("1100x720")
-        self.minsize(900, 600)
+        self.setWindowTitle("PriMut — Site-Directed Mutagenesis Planner")
+        self.resize(1100, 720)
+        self.setMinimumSize(900, 600)
 
         self.config_manager = ConfigManager()
         self.engine: Engine = get_engine()
+        self.output_dir: str = "."
         self.undo_stack: list[Any] = []
         self.modified_variants: set[str] = set()
         self.repair_variants: set[str] = set()
-        self.output_dir = ctk.StringVar(self, value=self.config_manager.get_config().output_dir)
 
         config = self.config_manager.get_config()
         scheme_name = config.color_scheme or ColorScheme.DARK.value
         self.color_scheme: ColorScheme = ColorScheme(scheme_name)
-        self.palette = get_palette(self.color_scheme)
-        apply_palette(self.color_scheme)
-        self.configure(fg_color=self.palette.bg)
+        self.active_palette = get_palette(self.color_scheme)
+        apply_palette(self, self.color_scheme)
 
         self._build_layout()
-        self._show_initial_page()
+        self.show_frame("SelectionPage")
 
     def _build_layout(self) -> None:
         """Build the sidebar, page container, and status bar."""
-        self.grid_columnconfigure(1, weight=1)
-        self.grid_rowconfigure(0, weight=1)
+        central = QWidget()
+        self.setCentralWidget(central)
+        root = QVBoxLayout(central)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        body = QWidget()
+        body_layout = QVBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(0)
 
         # Sidebar
-        self._sidebar = ctk.CTkFrame(self, fg_color=self.palette.bg_secondary, width=200)
-        self._sidebar.grid(row=0, column=0, sticky="nsw")
-        self._sidebar.grid_propagate(False)
-        title = ctk.CTkLabel(
-            self._sidebar, text="PriMut", font=ctk.CTkFont(size=20, weight="bold"), text_color=self.palette.fg
-        )
-        title.pack(pady=(14, 4))
-        subtitle = ctk.CTkLabel(
-            self._sidebar, text="SDM Planner", font=ctk.CTkFont(size=11), text_color=self.palette.fg_secondary
-        )
-        subtitle.pack(pady=(0, 16))
+        self._sidebar = QFrame()
+        self._sidebar.setFixedWidth(210)
+        self._sidebar.setObjectName("Sidebar")
+        self._sidebar.setStyleSheet(f"QFrame#Sidebar {{ background: {self.active_palette.bg_secondary}; }}")
+        side_layout = QVBoxLayout(self._sidebar)
+        side_layout.setContentsMargins(12, 16, 12, 16)
+        side_layout.setSpacing(4)
 
-        self._nav_buttons: dict[str, ctk.CTkButton] = {}
+        title = QLabel("PriMut")
+        title.setStyleSheet(f"color: {self.active_palette.fg}; font-size: 20px; font-weight: bold;")
+        subtitle = QLabel("SDM Planner")
+        subtitle.setStyleSheet(f"color: {self.active_palette.fg_secondary}; font-size: 11px;")
+        side_layout.addWidget(title)
+        side_layout.addWidget(subtitle)
+        side_layout.addSpacing(12)
+
+        self._nav_buttons: dict[str, QPushButton] = {}
         for label, page_name in self.NAVIGATION:
-            button = ctk.CTkButton(
-                self._sidebar,
-                text=label,
-                anchor="w",
-                fg_color="transparent",
-                hover_color=self.palette.accent,
-                text_color=self.palette.fg,
-                command=lambda name=page_name: self.show_frame(name),
-            )
-            button.pack(fill="x", padx=10, pady=2)
+            button = QPushButton(label)
+            button.setProperty("role", "nav")
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(lambda _checked=False, name=page_name: self.show_frame(name))
+            side_layout.addWidget(button)
             self._nav_buttons[page_name] = button
+        side_layout.addStretch(1)
 
         # Page container
-        self._container = ctk.CTkFrame(self, fg_color="transparent")
-        self._container.grid(row=0, column=1, sticky="nsew")
-        self._container.grid_columnconfigure(0, weight=1)
-        self._container.grid_rowconfigure(0, weight=1)
+        self._stack = QStackedWidget()
+        for _label, page_name in self.NAVIGATION:
+            self._stack.addWidget(self._instantiate_page(page_name))
+
+        body_layout.addWidget(self._sidebar, 0)
+        body_layout.addWidget(self._stack, 1)
+        root.addWidget(body, 1)
 
         # Status bar
-        self._status_bar = StatusBar(self, self.palette)
-        self._status_bar.grid(row=1, column=0, columnspan=2, sticky="ew")
-
-    def _show_initial_page(self) -> None:
-        """Show the selection (home) page on startup."""
-        self.show_frame("SelectionPage")
+        self._status_bar = QStatusBar()
+        self._status_bar.setStyleSheet(
+            f"QStatusBar {{ background: {self.active_palette.bg_secondary}; color: {self.active_palette.fg}; }}"
+        )
+        self.setStatusBar(self._status_bar)
 
     def show_frame(self, page_class_name: str) -> None:
         """
@@ -120,33 +140,32 @@ class MutagenesisApp(ctk.CTk):
 
         :param page_class_name: the page class name (e.g. ``"InputPage"``).
         """
-        page = self._get_or_create_page(page_class_name)
-        page.tkraise()
+        self._stack.setCurrentIndex(self._page_index(page_class_name))
         for name, button in self._nav_buttons.items():
-            if name == page_class_name:
-                button.configure(fg_color=self.palette.accent)
-            else:
-                button.configure(fg_color="transparent")
-        self._status_bar.set(f"{page_class_name}")
+            button.setStyleSheet(self._nav_button_style(name == page_class_name))
+        self._status_bar.showMessage(page_class_name)
 
-    def _get_or_create_page(self, page_class_name: str) -> ctk.CTkFrame:
-        """Lazily create and cache a page widget."""
-        if not hasattr(self, "_pages"):
-            self._pages: dict[str, ctk.CTkFrame] = {}
-        if page_class_name in self._pages:
-            return self._pages[page_class_name]
-        page = self._instantiate_page(page_class_name)
-        page.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
-        self._pages[page_class_name] = page
-        return page
+    def _page_index(self, page_class_name: str) -> int:
+        """Return the stack index for a page class name."""
+        for i in range(self._stack.count()):
+            widget = self._stack.widget(i)
+            if widget is not None and type(widget).__name__ == page_class_name:
+                return i
+        raise ValueError(f"unknown page: {page_class_name}")
 
-    def _instantiate_page(self, page_class_name: str) -> ctk.CTkFrame:
+    def _nav_button_style(self, selected: bool) -> str:
+        """Return the stylesheet for a nav button."""
+        bg = self.active_palette.accent if selected else "transparent"
+        return (
+            f"QPushButton[role='nav'] {{ background: {bg}; border: none; text-align: left; "
+            f"padding: 8px; color: {self.active_palette.fg}; border-radius: 6px; }}"
+        )
+
+    def _instantiate_page(self, page_class_name: str) -> QWidget:
         """Import and instantiate a page class."""
-        import importlib
-
         module = importlib.import_module("primut.gui.pages")
         page_class = getattr(module, page_class_name)
-        return page_class(self._container, self)
+        return page_class(self, self)
 
     # ------------------------------------------------------------------
     # Databank access (shared SQLModel engine)
@@ -175,7 +194,7 @@ class MutagenesisApp(ctk.CTk):
         Record modified and repair variant ids for highlighting.
 
         :param updated_ids: the set of modified variant labels.
-        :param new_repair_ids: the set of repair variant labels.
+        :param new_repair_ids: the set of the repair variant labels.
         """
         self.modified_variants |= updated_ids
         self.repair_variants |= new_repair_ids
@@ -209,13 +228,42 @@ class MutagenesisApp(ctk.CTk):
         :param scheme: the colour scheme to apply.
         """
         self.color_scheme = scheme
-        self.palette = get_palette(scheme)
-        apply_palette(scheme)
-        self.configure(fg_color=self.palette.bg)
+        self.active_palette = get_palette(scheme)
+        apply_palette(self, scheme)
+        # Re-style the sidebar + status bar with the new palette.
+        self._sidebar.setStyleSheet(f"QFrame#Sidebar {{ background: {self.active_palette.bg_secondary}; }}")
+        self._status_bar.setStyleSheet(
+            f"QStatusBar {{ background: {self.active_palette.bg_secondary}; color: {self.active_palette.fg}; }}"
+        )
+        for name, button in self._nav_buttons.items():
+            button.setStyleSheet(self._nav_button_style(name == self._current_page_name()))
         # Persist to the config.
         config = self.config_manager.get_config()
         config.color_scheme = scheme.value
         self.config_manager.save_config(config)
+
+    def _current_page_name(self) -> str:
+        """Return the class name of the currently shown page."""
+        widget = self._stack.currentWidget()
+        return type(widget).__name__ if widget is not None else ""
+
+    def _output_dir(self) -> str:
+        """Return the current output directory."""
+        return self.output_dir
+
+    def _page(self, page_class_name: str) -> QWidget:
+        """
+        Return the page widget for a page class name.
+
+        :param page_class_name: the page class name (e.g. ``"InputPage"``).
+        :return: the page widget.
+        :raises ValueError: if the page is not found.
+        """
+        index = self._page_index(page_class_name)
+        widget = self._stack.widget(index)
+        if widget is None:
+            raise ValueError(f"page not found at index {index}: {page_class_name}")
+        return widget
 
     def get_scheme_display_name(self) -> str:
         """Return the display name of the current scheme."""
@@ -225,18 +273,11 @@ class MutagenesisApp(ctk.CTk):
     # Background task execution
     # ------------------------------------------------------------------
 
-    def _run_in_background(
-        self,
-        func: Callable[..., Any],
-        on_done: Callable[[Any], None],
-        on_error: Callable[[Exception], None],
-        *args: Any,
-        **kwargs: Any,
-    ) -> None:
+    def _run_in_background(self, func: Any, on_done: Any, on_error: Any, *args: Any, **kwargs: Any) -> None:
         """
-        Run ``func`` in a background thread, updating the status bar.
+        Run ``func`` in a background ``QThread``.
 
-        :param func: the callable to run.
+        :param func: the callable to run in the worker thread.
         :param on_done: callback receiving the result.
         :param on_error: callback receiving the exception.
         :param args: positional arguments for ``func``.
@@ -244,14 +285,14 @@ class MutagenesisApp(ctk.CTk):
         """
         from primut.gui.widgets import run_in_background
 
-        self._status_bar.set("Working…")
-        self.update_idletasks()
+        self._status_bar.showMessage("Working…")
+        self.update()
         run_in_background(self, func, on_done, on_error, *args, **kwargs)
 
-    def _on_task_done(self, result: Any) -> None:
+    def _on_task_done(self, _result: Any) -> None:
         """Handle a successful background task."""
-        self._status_bar.set("Done")
+        self._status_bar.showMessage("Done")
 
     def _on_task_error(self, error: Exception) -> None:
         """Handle a failed background task."""
-        self._status_bar.set(f"Error: {error}")
+        self._status_bar.showMessage(f"Error: {error}")

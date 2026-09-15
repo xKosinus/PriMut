@@ -1,7 +1,7 @@
 """
 PriMut entry point (GUI by default, CLI with ``--cli``).
 
-Running ``primut`` (or ``python -m primut``) launches the ``customtkinter``
+Running ``primut`` (or ``python -m primut``) launches the ``PySide6`` (Qt 6)
 desktop application. Running ``primut --cli`` (or ``primut --cli <command>``)
 runs the headless command-line interface for designing primers, planning
 mutagenesis protocols, and exporting protocols — without the GUI.
@@ -28,15 +28,12 @@ from primut.protocol_model import Protocol, from_dict
 
 def launch_gui() -> int:
     """
-    Start the PriMut desktop GUI.
+    Start the PriMut desktop GUI (PySide6 / Qt 6).
 
     A pre-flight display probe runs *before* the window is created
-    (``check_display``). This matters because some ``libX11``-on-``libxcb`` /
-    X.Org combinations reject the font-allocation X requests that
-    ``tkinter.Label``/``Button``/``Entry`` make, and the failure is a C-level
-    ``abort()`` (``xcb_xlib_unknown_seq_number``) that Python cannot catch.
-    Probing first (in a subprocess) lets the launcher print precise, actionable
-    guidance instead of letting the process core-dump deep inside the app.
+    (``check_display``). If no usable display is available the launcher prints
+    an actionable message and returns a non-zero exit code instead of failing
+    deep inside Qt.
 
     :return: the process exit code (0 on a clean window close, 1 if unusable).
     """
@@ -45,15 +42,18 @@ def launch_gui() -> int:
     if check_display() != 0:
         return 1
     try:
+        from PySide6.QtWidgets import QApplication
+
         from primut.gui.app import MutagenesisApp
 
-        app = MutagenesisApp()
+        qapp = QApplication.instance() or QApplication([])
+        window = MutagenesisApp()
+        window.show()
     except Exception as error:
         print(f"Could not open the PriMut GUI: {error}", file=sys.stderr)
         print("If you are running headless, use `primut --cli` for the command line.", file=sys.stderr)
         return 1
-    app.mainloop()
-    return 0
+    return qapp.exec()
 
 
 def _load_template(template: str) -> str:

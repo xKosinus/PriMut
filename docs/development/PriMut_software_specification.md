@@ -5,7 +5,7 @@
 PriMut addresses a practical gap in the protein-engineering workflow: while several tools exist for individual primer design (SDM-Assist, HTP-OligoDesigner, Golden Mutagenesis, Mutation Maker), none provides support for the broader planning workflow of a multi-variant mutagenesis project — build-order optimisation, reuse of existing variants as templates, and tracking of which constructs have already been generated.
 
 - **License:** GPL-3.0 · **Author:** Konstantin Weigmann and Mark Doerr
-- **Runtime:** Python 3.13, `customtkinter` (GUI), `primer3-py` (Tm), `biopython` (sequence/alignment), `pydantic` (validated data models), `SQLModel` (SQLite ORM); PDF output via a pure-standard-library writer (no `reportlab`)
+- **Runtime:** Python 3.13, `PySide6` (Qt 6 GUI), `primer3-py` (Tm), `biopython` (sequence/alignment), `pydantic` (validated data models), `SQLModel` (SQLite ORM); PDF output via a pure-standard-library writer (no `reportlab`)
 - **Build:** `uv` + PyCrucible for reproducible standalone executables (replaces the legacy PyInstaller-based approach)
 - **Repository:** https://github.com/xKosinus/PriMut
 
@@ -115,7 +115,7 @@ PriMut is **not** a from-scratch bioinformatics tool. It reuses well-established
 | **`primer3-py`** (≥ 2.0) | Tm (nearest-neighbour), hairpin, GC, and primer design engine | The Python binding to the Primer3 C library. ~1000× faster than subprocess wrappers; `calc_tm` runs in ~5 µs. | C extension; manylinux / macOS / Windows wheels. |
 | **`pydantic`** (≥ 2.5, v2) | Validated dataclasses for `PrimerSet`, `SLiCEPrimer`, `Protocol`, `Variant`, `ProtocolStep`, `ExportResult`, and all I/O structures | Pydantic v2 (Rust `pydantic-core` backend) is fast, type-safe, and produces JSON Schema / `model_dump()` / `model_validate_json()` for free. `pydantic.dataclasses.dataclass` keeps the `dataclass` ergonomics while adding validation. | Rust core; wheels for all platforms. |
 | **`SQLModel`** (≥ 0.0.21) | ORM for the variant databank + wildtype sequence store (SQLite) | SQLModel is a thin layer over **Pydantic** + **SQLAlchemy** from the FastAPI team: a single class is simultaneously a table schema, a SQLAlchemy model, and a Pydantic model — no code duplication, full type safety, and the same validated-model ergonomics used elsewhere in PriMut. | Pure-Python `py3-none-any` wheel (bundles Pydantic + SQLAlchemy); pulls in the `sqlite3` stdlib for the DB backend. |
-| **`customtkinter`** (≥ 5.2) | GUI (desktop application) | Modern, themable Tkinter-based UI. Pure Python, no native deps. | `py3-none-any` wheel. |
+| **`PySide6`** (≥ 6.6) | GUI (desktop application) | The official Qt for Python bindings. Modern, themable, cross-platform (Windows/macOS/Linux) event-driven UI with native SVG rendering and `QThread` background workers. | Platform-specific wheel. |
 
 ### 3A.3 Where each package is used
 
@@ -132,7 +132,7 @@ PriMut is **not** a from-scratch bioinformatics tool. It reuses well-established
 | `core/slice_design.py` | `pydantic` | `SLiCEFragment`, `SLiCEPrimer` as `pydantic` dataclasses |
 | `io/*.py` | `pydantic` + `biopython` + `SQLModel` | `model_validate_json` / `model_dump_json` for primer JSON; `SeqIO` for FASTA; `SQLModel` ORM (over SQLite) for the variant databank + WT store |
 | `labels.py` | (pure stdlib) | Herma 10900 barcode PDF (same pure-stdlib PDF writer as the protocol) |
-| `gui/*` | `customtkinter` | All GUI pages and dialogs |
+| `gui/*` | `PySide6` (Qt 6) | All GUI pages and dialogs |
 
 ### 3A.4 Packaging with PyCrucible
 
@@ -224,12 +224,14 @@ Since SQLModel/SQLite transactions are not suitable for a multi-step undo histor
 
 ## 5A. GUI Design & Colour Themes
 
-The GUI is built with `customtkinter` and is designed to be **modern, fast, and accessible**.
+The GUI is built with `PySide6` (the official Qt 6 bindings for Python) and is designed to be **modern, fast, reactive, and accessible**, and to run on all major desktop platforms (Windows, macOS, Linux).
 
 ### 5A.1 Design principles
 
-1. **Modern, clean look.** The interface uses a flat, card-based layout with rounded corners, subtle shadows, and generous whitespace. The visual language follows the `customtkinter` design system (dark mode by default, light mode available).
-2. **Fast and responsive.** All GUI operations are non-blocking: long-running tasks (primer design, protocol planning, alignment) run in background threads and report progress via a status bar. The main thread never freezes.
+1. **Modern, clean look.** The interface uses a flat, card-based layout with rounded corners and generous whitespace, styled through a Qt `QPalette` plus a Qt stylesheet (QSS). Dark mode is the default; a light mode and a high-contrast mode are available, and the scheme is applied at runtime and persisted.
+2. **Fast, reactive, and non-blocking.** All GUI operations are non-blocking: long-running tasks (primer design, protocol planning, alignment) run in `QThread` background workers and report results back to the GUI thread through Qt signals, so the event loop is never blocked and the UI stays responsive. Qt's native event-driven model keeps the interface reactive on all platforms.
+3. **Information hierarchy.** Each page has a clear visual hierarchy: a large title bar, secondary controls, and a primary content area. Important actions (e.g. "Run Complete Workflow") use accent-coloured buttons; destructive actions (e.g. "Delete Selection") use warning-coloured buttons.
+4. **Consistent navigation.** A persistent left sidebar (a `QStackedWidget` page container) provides one-click access to all pages. The current page is highlighted.
 3. **Information hierarchy.** Each page has a clear visual hierarchy: a large title bar, secondary controls, and a primary content area. Important actions (e.g. "Run Complete Workflow") use accent-coloured buttons; destructive actions (e.g. "Delete Selection") use warning-coloured buttons.
 4. **Consistent navigation.** A persistent left sidebar provides one-click access to all pages. The current page is highlighted.
 
@@ -237,14 +239,14 @@ The GUI is built with `customtkinter` and is designed to be **modern, fast, and 
 
 The GUI is the primary way to run PriMut. The single entry point dispatches on a `--cli` flag:
 
-- **`primut`** (no flag, also `python -m primut`) opens the desktop window and calls `mainloop()`. **On startup the application shows a selection (home) page** before any task, so a new user sees what the tool can do before entering data.
+- **`primut`** (no flag, also `python -m primut`) opens the desktop `QMainWindow` and runs the Qt event loop (`QApplication.exec()`). **On startup the application shows a selection (home) page** before any task, so a new user sees what the tool can do before entering data.
 - **`primut --cli`** runs the headless command-line interface (the `primer` / `protocol` / `export` / `check-display` subcommands) for scripted use.
 
-Before the window is created, PriMut runs a **pre-flight display probe** (`primut/gui/tkinit.py::check_display`): it confirms a display is present and that Tk can render a font-using widget on it. The probe runs in a **subprocess**, because on the affected systems the failing render is a C-level `abort()` that would otherwise kill the caller.
+Before the window is created, PriMut runs a **pre-flight display probe** (`primut/gui/tkinit.py::check_display`): it confirms a display is present and that Qt can open a window on it (falling back to Qt's `offscreen` platform so a headless Qt still reports success). If no usable display is available, the launcher degrades to a clear message and a non-zero exit code instead of failing deep inside Qt.
 
-> **Note on `xcb_xlib_unknown_seq_number` (deep analysis):** This abort is **not** a PriMut bug and **not** a threading bug. It reproduces with a pure, single-threaded `tkinter` process (no customtkinter, no extra threads) the moment a `tkinter.Label`/`Button`/`Entry` is rendered — i.e. when Tk issues its X font/image allocation requests. Calling `XInitThreads` changes the message to *"You called XInitThreads, this is not your fault"*, which is the X library confirming the client did the right thing. The root cause is a known incompatibility in certain **`libX11`-on-`libxcb` + X.Org** combinations (e.g. Ubuntu `libx11-6` 1.7.5 + `libxcb` 1.14 against X.Org 1.21): the XCB-backed Xlib trips the `xcb_xlib_unknown_seq_number` assertion in `append_pending_request`. The failure is a C-level `abort()`, **uncatchable from Python**. On a normal desktop X/Wayland session (or a Tk build whose libX11 is not XCB-backed) the GUI works normally.
+> **Why PySide6:** the GUI is built on Qt 6 rather than a Tk-based toolkit. Qt is the official, fully-supported, cross-platform (Windows/macOS/Linux) choice for modern Python desktop apps: it has a mature event-driven model, native SVG rendering (`QSvgRenderer`), first-class multithreading (`QThread` + signals), a `QPalette`/QSS theming system, and — crucially for CI — an `offscreen` platform plugin that lets the entire GUI be constructed and tested headlessly. Qt also manages its own threading and display lifecycle, so the GUI does not depend on a particular X server build.
 
-**Diagnosing:** `primut --cli check-display` runs the probe and reports, with precise guidance, whether the current display can run the GUI. If it reports the display cannot render text widgets, the launcher prints the same guidance and exits `1` cleanly (no core dump) instead of aborting.
+**Diagnosing:** `primut --cli check-display` runs the probe and reports, with guidance, whether the current display can run the GUI.
 
 - A welcome heading and a short overview of the workflow (design primers → plan a mutation build order → export a printable protocol).
 - **Graphical visualisations of the design and assembly strategies**, drawn as inline SVG diagrams: a single-target overlap-extension (Q5 SDM) primer pair, a build order that reuses a shared intermediate variant across several targets, and a SLiCE assembly (linear fragments joined by overlapping primers, plus a circular plasmid ring). The diagrams are generated by a pure, GUI-free SVG module and always pair a shape, a line style, and a text label — never colour alone — so they remain legible under the colourblind-safe palettes.

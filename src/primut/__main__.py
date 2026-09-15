@@ -2,8 +2,8 @@
 Entry point for ``python -m primut``.
 
 Matches the ``primut`` console script: running the package launches the
-``customtkinter`` desktop application, while ``python -m primut --cli ...`` runs
-the headless command-line interface.
+``PySide6`` (Qt 6) desktop application, while ``python -m primut --cli ...``
+runs the headless command-line interface.
 """
 
 from __future__ import annotations

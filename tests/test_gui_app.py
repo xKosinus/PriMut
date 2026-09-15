@@ -1,0 +1,84 @@
+"""
+GUI integration tests (Qt, offscreen platform).
+
+These tests instantiate the full ``MutagenesisApp`` on Qt's ``offscreen``
+platform so they run headless. They verify the Qt wiring: window creation,
+navigation, palette application, and the SVG diagram rendering.
+"""
+
+from __future__ import annotations
+
+import pytest
+from PySide6.QtWidgets import QApplication
+
+from primut.gui.app import MutagenesisApp
+from primut.gui.theme import ColorScheme
+
+
+@pytest.fixture
+def qapp() -> QApplication:
+    """Create (or reuse) a single offscreen QApplication for the tests."""
+    app = QApplication.instance() or QApplication([])
+    return app
+
+
+@pytest.fixture
+def app_instance(qapp: QApplication, tmp_path) -> MutagenesisApp:
+    """Create a MutagenesisApp with an isolated temp config and database."""
+    from primut.core.config import ConfigManager
+    from primut.io.db import get_engine
+
+    window = MutagenesisApp()
+    # Isolate the config and database into a temp directory.
+    window.config_manager = ConfigManager(tmp_path / "config")
+    window.engine = get_engine(tmp_path / "primut.db")
+    yield window
+    window.close()
+    window.deleteLater()
+
+
+def test_app_creates_window(qapp, app_instance) -> None:
+    """The application window is a valid Qt widget with a title."""
+    assert app_instance.windowTitle()
+    # The central widget and stack were built during construction.
+    assert app_instance.centralWidget() is not None
+    assert app_instance._stack.count() == len(MutagenesisApp.NAVIGATION)
+
+
+def test_navigation_switches_pages(app_instance) -> None:
+    """show_frame switches the visible page and updates the nav buttons."""
+    app_instance.show_frame("InputPage")
+    assert app_instance._current_page_name() == "InputPage"
+    app_instance.show_frame("SelectionPage")
+    assert app_instance._current_page_name() == "SelectionPage"
+
+
+def test_all_pages_instantiated(app_instance) -> None:
+    """Every navigation page is instantiated and present in the stack."""
+    from primut.gui.app import MutagenesisApp as App
+
+    for _label, page_name in App.NAVIGATION:
+        index = app_instance._page_index(page_name)
+        assert index >= 0
+        assert type(app_instance._stack.widget(index)).__name__ == page_name
+
+
+def test_apply_color_scheme_persists(app_instance) -> None:
+    """Applying a scheme updates the palette and the config."""
+    app_instance.apply_color_scheme(ColorScheme.LIGHT)
+    assert app_instance.color_scheme == ColorScheme.LIGHT
+    config = app_instance.config_manager.get_config()
+    assert config.color_scheme == ColorScheme.LIGHT.value
+
+
+def test_svg_widget_renders(qapp) -> None:
+    """The SvgImageWidget rasterises an SVG into a pixmap."""
+    from primut.core import graph_svg
+    from primut.gui.theme import get_palette
+    from primut.gui.widgets import SvgImageWidget
+
+    palette = get_palette(ColorScheme.DARK)
+    svg = graph_svg.primer_design_svg(palette)
+    widget = SvgImageWidget(svg, width=300, height=150)
+    assert widget.pixmap() is not None
+    assert widget.pixmap().width() == 300

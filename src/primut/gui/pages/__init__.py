@@ -1,7 +1,7 @@
 """
 PriMut GUI pages.
 
-Each page is a ``customtkinter`` frame that takes ``(parent, app)`` in its
+Each page is a ``PySide6`` (Qt 6) widget that takes ``(parent, app)`` in its
 constructor, where ``app`` is the main :class:`~primut.gui.app.MutagenesisApp`.
 The pages are thin: all business logic lives in the ``primut.core`` and
 ``primut.io`` modules.

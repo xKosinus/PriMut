@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,11 @@ from sqlalchemy.engine import Engine
 
 from primut.core.sequence import GENETIC_CODE
 from primut.io.db import get_engine
+
+
+def pytest_configure() -> None:
+    """Force Qt onto the offscreen platform so GUI tests run headless."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
 def _make_template(flank: str = "AGCTAGCTAGCTAGCTAGCTAGCTAGCTAG") -> str:

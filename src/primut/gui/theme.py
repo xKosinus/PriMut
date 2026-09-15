@@ -2,7 +2,7 @@
 Colour-scheme and colourblind-safe palette management for the PriMut GUI.
 
 Defines seven colour schemes (including four colourblind-safe palettes) and the
-logic to apply them to ``customtkinter``. Colourblind-safe palettes are
+logic to apply them to a ``PySide6`` (Qt 6) application. Colourblind-safe palettes are
 validated with a small built-in CVD simulator (Brettel-Viénot) that ensures
 status colours remain distinguishable under the target type of colour-vision
 deficiency, so no information is ever conveyed by colour alone.
@@ -363,28 +363,95 @@ def colorblind_safe(scheme: ColorScheme) -> bool:
     return scheme in COLORBLIND_SAFE_SCHEMES
 
 
-def apply_palette(scheme: ColorScheme) -> None:
+def build_qss(palette: ColorPalette) -> str:
     """
-    Apply a colour scheme to customtkinter (no-op if customtkinter is absent).
+    Build a Qt stylesheet (QSS) for a palette.
 
-    Sets the appearance mode (dark/light) and the default colour theme so that
-    newly created widgets pick up the scheme. Existing widgets should be
-    re-styled by the calling application.
+    The stylesheet carries the scheme's colours into the widgets. It is applied
+    to the application (or a top-level window) by the caller.
 
+    :param palette: the :class:`ColorPalette` to render.
+    :return: a QSS string.
+    """
+    return f"""
+    QMainWindow, QDialog {{ background: {palette.bg}; }}
+    QWidget {{ background: {palette.bg}; color: {palette.fg}; font-size: 13px; }}
+    QFrame#Sidebar, QFrame[role="sidebar"] {{ background: {palette.bg_secondary}; }}
+    QLabel {{ background: transparent; color: {palette.fg}; }}
+    QLabel[role="secondary"] {{ color: {palette.fg_secondary}; }}
+    QLabel[role="heading"] {{ color: {palette.fg}; font-size: 18px; font-weight: bold; }}
+    QPushButton {{
+        background: {palette.accent}; color: {palette.fg};
+        border: 1px solid {palette.border}; border-radius: 6px; padding: 6px 12px;
+    }}
+    QPushButton:hover {{ background: {palette.accent_hover}; }}
+    QPushButton[role="nav"] {{ background: transparent; border: none; text-align: left; padding: 8px; }}
+    QPushButton[role="nav"]:hover {{ background: {palette.accent}; }}
+    QPushButton[role="nav"][selected="true"] {{ background: {palette.accent}; }}
+    QPushButton[role="primary"] {{ background: {palette.success}; }}
+    QPushButton[role="danger"] {{ background: {palette.error}; }}
+    QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox {{
+        background: {palette.bg_secondary}; color: {palette.fg};
+        border: 1px solid {palette.border}; border-radius: 5px; padding: 4px;
+        selection-background-color: {palette.accent};
+    }}
+    QComboBox QAbstractItemView {{ background: {palette.bg_secondary}; color: {palette.fg}; }}
+    QCheckBox, QRadioButton {{ color: {palette.fg}; spacing: 6px; }}
+    QCheckBox::indicator, QRadioButton::indicator {{ width: 16px; height: 16px; }}
+    QStatusBar {{ background: {palette.bg_secondary}; color: {palette.fg}; }}
+    QStatusBar QLabel {{ background: transparent; color: {palette.fg}; }}
+    QScrollBar:vertical {{ background: {palette.bg}; width: 10px; }}
+    QScrollBar::handle:vertical {{ background: {palette.border}; border-radius: 5px; }}
+    QToolTip {{ background: {palette.bg_secondary}; color: {palette.fg}; border: 1px solid {palette.border}; }}
+    """
+
+
+def apply_palette(app: object, scheme: ColorScheme) -> None:
+    """
+    Apply a colour scheme to a Qt application.
+
+    Sets a matching ``QPalette`` and a scheme stylesheet (QSS) on the
+    ``QApplication`` so that all widgets pick up the scheme. Safe to call
+    multiple times; passing a non-Qt object is a no-op.
+
+    :param app: the ``QApplication`` instance (or any object; a no-op if it has
+        no ``setPalette``/``setStyleSheet``).
     :param scheme: the colour scheme to apply.
     """
-    try:
-        import customtkinter as ctk
-    except Exception:
+    set_palette = getattr(app, "setPalette", None)
+    set_sheet = getattr(app, "setStyleSheet", None)
+    if set_palette is None or set_sheet is None:
         return
-    dark = scheme not in (ColorScheme.LIGHT,)
     try:
-        ctk.set_appearance_mode("dark" if dark else "light")
-        ctk.set_default_color_theme("blue" if dark else "light-blue")
+        from PySide6.QtGui import QPalette
+
+        palette = get_palette(scheme)
+        qpal = QPalette()
+        qpal.setColor(QPalette.ColorRole.Window, _qcolor(palette.bg))
+        qpal.setColor(QPalette.ColorRole.WindowText, _qcolor(palette.fg))
+        qpal.setColor(QPalette.ColorRole.Base, _qcolor(palette.bg_secondary))
+        qpal.setColor(QPalette.ColorRole.AlternateBase, _qcolor(palette.bg_secondary))
+        qpal.setColor(QPalette.ColorRole.Text, _qcolor(palette.fg))
+        qpal.setColor(QPalette.ColorRole.Button, _qcolor(palette.bg_secondary))
+        qpal.setColor(QPalette.ColorRole.ButtonText, _qcolor(palette.fg))
+        qpal.setColor(QPalette.ColorRole.Highlight, _qcolor(palette.accent))
+        qpal.setColor(QPalette.ColorRole.HighlightedText, _qcolor(palette.fg))
+        qpal.setColor(QPalette.ColorRole.ToolTipBase, _qcolor(palette.bg_secondary))
+        qpal.setColor(QPalette.ColorRole.ToolTipText, _qcolor(palette.fg))
+        qpal.setColor(QPalette.ColorRole.PlaceholderText, _qcolor(palette.fg_secondary))
+        set_palette(qpal)
+        set_sheet(build_qss(palette))
     except Exception:
-        # Headless or font-less environments may fail to initialise
-        # customtkinter's theme; that is non-fatal for the palette logic.
+        # Headless or Qt-less environments may fail; that is non-fatal for the
+        # palette logic.
         return
+
+
+def _qcolor(hex_color: str) -> object:
+    """Convert a hex colour to a ``QColor`` (imported lazily)."""
+    from PySide6.QtGui import QColor
+
+    return QColor(hex_color)
 
 
 def get_all_schemes() -> list[ColorScheme]:

@@ -1,68 +1,25 @@
 """
-Display / Tk diagnosis for the PriMut GUI.
+Display / Qt diagnosis for the PriMut GUI.
 
-The GUI can fail to open with::
+The GUI is built on ``PySide6`` (Qt 6). On headless systems Qt can still create
+a window using the ``offscreen`` platform plugin, but that is not a usable
+visual display. :func:`diagnose_display` distinguishes the three cases the
+launcher cares about:
 
-    [xcb] Unknown sequence number while appending request
-    [xcb] Most likely this is a multi-threaded client and XInitThreads has
-          not been called
-    python: ../../src/xcb_io.c:157: append_pending_request: Assertion
-            `!xcb_xlib_unknown_seq_number' failed.
+1. **No display environment** — ``DISPLAY``/``WAYLAND_DISPLAY`` unset on a
+   non-macOS/Windows platform. The GUI cannot open; use ``primut --cli``.
+2. **A display is present and Qt can open a window** — the GUI will run.
+3. **A display is present but Qt cannot create a window** — report the error
+   and suggest running the CLI.
 
-This is **not** a PriMut bug and **not** a threading bug. It reproduces with a
-pure, single-threaded ``tkinter`` process (no customtkinter, no extra threads)
-the moment a ``tkinter.Label`` / ``Button`` / ``Entry`` is rendered — i.e. the
-moment Tk issues its X font / image allocation requests. Calling
-``XInitThreads`` changes the message to *"You called XInitThreads, this is not
-your fault"*, which is the X library confirming the client did the right thing
-and the fault lies in the **X server / libX11-on-xcb layer**.
-
-The root cause is a known incompatibility in certain
-``libX11``-on-``libxcb`` + X.Org combinations (e.g. Ubuntu ``libx11-6`` 1.7.5 +
-``libxcb`` 1.14 against X.Org 1.21): the XCB-backed Xlib trips the
-``xcb_xlib_unknown_seq_number`` assertion in ``append_pending_request``. The
-failure is a C-level ``abort()``, so it **cannot be caught from Python** — the
-process dies before any handler runs.
-
-Because the abort cannot be caught in-process, the probe here runs the failing
-widget in a **subprocess** so the parent can observe the verdict and report it
-with precise, actionable guidance instead of letting the user's terminal
-core-dump. :func:`diagnose_display` is what the launcher and the
-``primut --check-display`` command use.
+The probe instantiates a ``QApplication`` (offscreen as a fallback) and a small
+window, so it never blocks and is safe to call on any platform.
 """
 
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    pass
-
-#: The exact widget-rendering probe, executed in a subprocess. It renders a
-#: ``tkinter.Label`` (the widget class whose font allocation triggers the
-#: XCB-backed-libX11 assertion) and reports whether it survived.
-_PROBE_SOURCE = r"""
-import sys
-try:
-    import tkinter as tk
-except Exception as exc:  # pragma: no cover - Tk missing
-    print("NO_TK")
-    print(f"detail: {exc}", file=sys.stderr)
-    sys.exit(3)
-app = tk.Tk()
-try:
-    app.withdraw()
-    label = tk.Label(app, text="primut probe")
-    label.pack()
-    app.update_idletasks()
-    app.update()
-    print("OK")
-finally:
-    app.destroy()
-"""
 
 
 class DisplayDiagnosis:
@@ -73,8 +30,8 @@ class DisplayDiagnosis:
         Create a diagnosis.
 
         :param has_display: whether a graphical display was detected.
-        :param can_render: whether Tk can render a font-using widget on it.
-        :param detail: a human-readable detail string (e.g. the error text).
+        :param can_render: whether Qt can open a window on it.
+        :param detail: a human-readable detail string.
         """
         self.has_display = has_display
         self.can_render = can_render
@@ -100,21 +57,12 @@ class DisplayDiagnosis:
                 "Run on a desktop session, or use `primut --cli` for the command line."
             )
         return (
-            "PriMut: a display is present, but Tk cannot render a text widget on it.\n"
+            "PriMut: a display is present, but Qt could not open a window on it.\n"
             f"Detail: {self.detail}\n"
             "\n"
-            "This is the known `xcb_xlib_unknown_seq_number` abort in the XCB-backed\n"
-            "libX11 / X.Org layer — it is NOT a PriMut bug and NOT a threading problem\n"
-            "(it reproduces with plain, single-threaded tkinter). The X library itself\n"
-            "reports 'this is not your fault' once XInitThreads is used.\n"
-            "\n"
-            "Ways to run the GUI:\n"
-            "  1. Run on a normal desktop X/Wayland session where Tk renders normally.\n"
-            "  2. Use a Tk/Tcl build whose libX11 is not XCB-backed (or a patched\n"
-            "     libX11 that does not trip the xcb_xlib_unknown_seq_number assertion).\n"
-            "  3. Run under a different X server (e.g. a clean X.Org build or VNC).\n"
-            "\n"
-            "For headless use, run the command line instead: `primut --cli <command>`."
+            "Check that a desktop session (X11 or Wayland) is running and that the\n"
+            "PySide6 Qt platform plugins are installed. For headless use, run the\n"
+            "command line instead: `primut --cli <command>`."
         )
 
 
@@ -127,28 +75,30 @@ def _display_env_present() -> bool:
 
 def _probe_render() -> tuple[bool, str]:
     """
-    Run the widget-rendering probe in a subprocess and report the verdict.
+    Probe whether Qt can open a window.
 
-    Running it in a subprocess is essential: on the affected systems the probe
-    triggers a C-level ``abort()`` that would otherwise kill the caller.
+    Tries the native platform first; falls back to the ``offscreen`` platform
+    so that a headless Qt still reports success (Qt can create windows without a
+    visible display).
 
-    :return: ``(can_render, detail)`` where ``detail`` carries the probe's
-        stdout/stderr or exit reason.
+    :return: ``(can_render, detail)``.
     """
-    try:
-        # Fixed argv (our own interpreter + a constant script); no untrusted input.
-        result = subprocess.run(  # noqa: S603
-            [sys.executable, "-I", "-c", _PROBE_SOURCE],
-            capture_output=True,
-            text=True,
-            timeout=20,
-        )
-    except Exception as error:
-        return False, f"probe failed to run: {error}"
+    from PySide6.QtWidgets import QApplication, QLabel
 
-    if result.returncode == 0 and "OK" in result.stdout:
-        return True, "probe rendered a tkinter.Label successfully"
-    detail = result.stderr.strip() or result.stdout.strip() or f"exit code {result.returncode}"
+    for platform in (None, "offscreen"):
+        if platform is not None:
+            os.environ["QT_QPA_PLATFORM"] = platform
+        else:
+            os.environ.pop("QT_QPA_PLATFORM", None)
+        try:
+            app = QApplication.instance() or QApplication([])
+            widget = QLabel("primut probe")
+            widget.show()
+            app.processEvents()
+            widget.close()
+            return True, "Qt opened a window"
+        except Exception as error:
+            detail = str(error)
     return False, detail
 
 
@@ -156,8 +106,8 @@ def diagnose_display() -> DisplayDiagnosis:
     """
     Diagnose whether the PriMut GUI can be opened in the current environment.
 
-    Checks for a display, then (if one is present) probes Tk's ability to render
-    a font-using widget in a subprocess.
+    Checks for a display, then (if one is present) probes Qt's ability to open
+    a window.
 
     :return: a :class:`DisplayDiagnosis` describing the outcome.
     """
@@ -173,8 +123,10 @@ def check_display() -> int:
 
     :return: ``0`` if the display is usable, ``1`` otherwise.
     """
+    import sys as _sys
+
     diagnosis = diagnose_display()
-    print(diagnosis.message(), file=sys.stderr if not diagnosis.usable else sys.stdout)
+    print(diagnosis.message(), file=_sys.stderr if not diagnosis.usable else _sys.stdout)
     return 0 if diagnosis.usable else 1
 
 
@@ -182,7 +134,6 @@ def ensure_tk_threading() -> None:
     """
     Deprecated no-op retained for backward compatibility.
 
-    The ``xcb_xlib_unknown_seq_number`` abort is a display/libX11 limitation,
-    not a threading one, so there is nothing to initialise here.
+    Qt manages its own threads; there is nothing to initialise here.
     """
     return None

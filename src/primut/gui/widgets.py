@@ -1,306 +1,175 @@
 """
-Shared custom widgets for the PriMut GUI.
+Shared Qt widgets and helpers for the PriMut GUI.
 
-All widgets are ``customtkinter``-based. Every widget that conveys status
-information pairs colour with a text label or pattern cue, so no information is
-ever carried by colour alone (see the specification §5A.3).
+All widgets are ``PySide6`` (Qt 6) based. Every widget that conveys status
+information pairs colour with a text label, badge, or border/pattern cue, so no
+information is ever carried by colour alone (see the specification §5A.3).
+Background work runs in a ``QThread`` and posts results back to the GUI thread
+via Qt signals, so the main thread never blocks and is always safe.
 """
 
 from __future__ import annotations
 
-import threading
-import webbrowser
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-import customtkinter as ctk
-
-from primut.core.sequence import primer3_available
+from PySide6.QtCore import QObject, QRectF, Qt, QThread, Signal
+from PySide6.QtGui import QPainter, QPixmap
+from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtWidgets import (
+    QFrame,
+    QLabel,
+    QPlainTextEdit,
+    QScrollArea,
+    QSizePolicy,
+    QVBoxLayout,
+)
 
 if TYPE_CHECKING:
     from primut.gui.theme import ColorPalette
 
-_GC_STATUS_TEXT: dict[str, str] = {
-    "optimal": "Optimal",
-    "acceptable": "Acceptable",
-    "warning": "Warning",
-}
 
+class Worker(QObject):
+    """
+    A Qt worker that runs a callable on a ``QThread``.
 
-class ScrollableFrameWithWheel(ctk.CTkScrollableFrame):
-    """A scrollable frame that also forwards mouse-wheel events."""
+    It exposes three signals: ``started``, ``finished(object)``, and
+    ``failed(object)``. The callable is executed in the worker thread; any
+    exception is captured and delivered via ``failed``.
+    """
 
-    def __init__(self, master: ctk.CTk, **kwargs: Any) -> None:
+    started = Signal()
+    finished = Signal(object)
+    failed = Signal(object)
+
+    def __init__(self, func: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
         """
-        Create the scrollable frame.
+        Create a worker.
 
-        :param master: the parent widget.
-        :param kwargs: additional customtkinter options.
+        :param func: the callable to run in the worker thread.
+        :param args: positional arguments for ``func``.
+        :param kwargs: keyword arguments for ``func``.
         """
-        super().__init__(master, **kwargs)
-        self.bind_all("<MouseWheel>", self._on_mousewheel)
-        self.bind_all("<Button-4>", self._on_mousewheel_linux)
-        self.bind_all("<Button-5>", self._on_mousewheel_linux)
+        super().__init__()
+        self._func = func
+        self._args = args
+        self._kwargs = kwargs
 
-    def _on_mousewheel(self, event: Any) -> None:
-        """Handle Windows/macOS mouse-wheel scrolling."""
-        if self.winfo_containing(event.x_root) is self:
-            self.get_canvas().yview_scroll(int(-1 * (event.delta / 120)), "units")
-
-    def _on_mousewheel_linux(self, event: Any) -> None:
-        """Handle Linux mouse-wheel scrolling."""
-        if self.winfo_containing(event.x_root) is self:
-            if event.num == 4:
-                self.get_canvas().yview_scroll(-1, "units")
-            elif event.num == 5:
-                self.get_canvas().yview_scroll(1, "units")
+    def run(self) -> None:
+        """Run the callable (invoked by the ``QThread``)."""
+        self.started.emit()
+        try:
+            result = self._func(*self._args, **self._kwargs)
+        except Exception as error:
+            self.failed.emit(error)
+        else:
+            self.finished.emit(result)
 
 
-class PlaceholderTextbox(ctk.CTkTextbox):
-    """A text box that shows placeholder text when empty and unfocused."""
+def run_in_background(
+    parent: Any,
+    func: Callable[..., Any],
+    on_done: Callable[[Any], None],
+    on_error: Callable[[Exception], None],
+    *args: Any,
+    **kwargs: Any,
+) -> tuple[Worker, QThread]:
+    """
+    Run ``func`` in a background ``QThread``.
 
-    def __init__(self, master: ctk.CTk, placeholder: str = "", **kwargs: Any) -> None:
+    Results are dispatched back to the GUI thread through Qt signals, so the
+    callbacks are always safe to call Qt from. The thread is started
+    immediately; the caller should keep the returned ``Worker`` and ``QThread``
+    alive (e.g. store them) until completion.
+
+    :param parent: the parent widget (unused; kept for API symmetry).
+    :param func: the callable to run in the worker thread.
+    :param on_done: callback receiving the result.
+    :param on_error: callback receiving the exception.
+    :param args: positional arguments for ``func``.
+    :param kwargs: keyword arguments for ``func``.
+    :return: the ``(worker, thread)`` pair (both kept alive by the caller).
+    """
+    del parent
+    worker = Worker(func, *args, **kwargs)
+    thread = QThread()
+    worker.moveToThread(thread)
+    thread.started.connect(worker.run)
+    worker.finished.connect(on_done)
+    worker.failed.connect(on_error)
+    worker.finished.connect(thread.quit)
+    worker.failed.connect(thread.quit)
+    thread.start()
+    return worker, thread
+
+
+class ScrollableFrame(QScrollArea):
+    """A scroll area with a single child widget that expands to fit."""
+
+    def __init__(self, parent: Any = None) -> None:
         """
-        Create the text box.
+        Create the scroll area.
 
-        :param master: the parent widget.
-        :param placeholder: the placeholder text.
-        :param kwargs: additional customtkinter options.
+        :param parent: the parent widget.
         """
-        super().__init__(master, **kwargs)
+        super().__init__(parent)
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self._inner = QFrame()
+        self._inner_layout = QVBoxLayout(self._inner)
+        self._inner_layout.setContentsMargins(0, 0, 0, 0)
+        self._inner_layout.setSpacing(6)
+        self.setWidget(self._inner)
+
+    def layout(self) -> QVBoxLayout:
+        """Return the inner vertical layout to add widgets to."""
+        return self._inner_layout
+
+
+class PlaceholderTextEdit(QPlainTextEdit):
+    """A plain-text edit that shows placeholder text when empty."""
+
+    def __init__(self, placeholder: str = "", parent: Any = None) -> None:
+        """
+        Create the text edit.
+
+        :param placeholder: the placeholder text shown when empty.
+        :param parent: the parent widget.
+        """
+        super().__init__(parent)
         self._placeholder = placeholder
-        self._showing_placeholder = False
-        if placeholder:
-            self._show_placeholder()
-            self.bind("<FocusIn>", self._on_focus_in)
-            self.bind("<FocusOut>", self._on_focus_out)
-
-    def _show_placeholder(self) -> None:
-        """Render the placeholder text."""
-        self.delete("1.0", "end")
-        self.insert("1.0", self._placeholder)
-        self._showing_placeholder = True
-
-    def _on_focus_in(self, _event: Any = None) -> None:
-        """Clear the placeholder on focus."""
-        if self._showing_placeholder:
-            self.delete("1.0", "end")
-            self._showing_placeholder = False
-
-    def _on_focus_out(self, _event: Any = None) -> None:
-        """Restore the placeholder when empty and unfocused."""
-        if not self.get("1.0", "end").strip():
-            self._show_placeholder()
+        self.setPlaceholderText(placeholder)
 
     def get_content(self) -> str:
-        """Return the text content, ignoring the placeholder."""
-        if self._showing_placeholder:
-            return ""
-        return self.get("1.0", "end").strip()
+        """Return the text content (empty string for placeholder)."""
+        return self.toPlainText().strip()
 
     def set_content(self, text: str) -> None:
         """
-        Set the text content (clearing the placeholder if empty).
+        Set the text content.
 
         :param text: the text to set.
         """
-        self.delete("1.0", "end")
-        if text:
-            self.insert("1.0", text)
-            self._showing_placeholder = False
-        else:
-            self._show_placeholder()
+        self.setPlainText(text)
 
 
-class GithubButton(ctk.CTkButton):
-    """A button that opens a GitHub URL in the default browser."""
-
-    def __init__(self, master: ctk.CTk, url: str, text: str = "GitHub", **kwargs: Any) -> None:
-        """
-        Create the button.
-
-        :param master: the parent widget.
-        :param url: the URL to open.
-        :param text: the button label.
-        :param kwargs: additional customtkinter options.
-        """
-        super().__init__(master, text=text, command=lambda: webbrowser.open(url), **kwargs)
-
-
-class SvgImageWidget(ctk.CTkFrame):
-    """
-    A frame that renders an SVG document as an embedded image.
-
-    Tk has no native SVG support, so the SVG is rasterised on the first call to
-    :meth:`refresh` and held as a long-lived ``PhotoImage`` (a strong reference is
-    kept so the garbage collector does not destroy the underlying Tk image). When
-    no rasteriser is available the widget falls back to a small caption so the
-    page still explains the diagram in words.
-    """
-
-    def __init__(self, master: ctk.CTk, width: int = 460, height: int = 250, **kwargs: Any) -> None:
-        """
-        Create the SVG image widget.
-
-        :param master: the parent widget.
-        :param width: the display width in pixels.
-        :param height: the display height in pixels.
-        :param kwargs: additional customtkinter options.
-        """
-        super().__init__(master, **kwargs)
-        self._width = width
-        self._height = height
-        self._photo: Any = None
-        self._svg: str = ""
-        self._label = ctk.CTkLabel(
-            self,
-            text="Diagram not available in this environment.",
-            fg_color="transparent",
-            wraplength=max(160, width - 40),
-            anchor="w",
-        )
-        self._label.grid(row=0, column=0, padx=6, pady=6, sticky="nsew")
-        self.grid_propagate(False)
-        self.configure(width=width, height=height)
-
-    def refresh(self, svg: str) -> None:
-        """
-        Rasterise and display the given SVG document.
-
-        :param svg: the complete SVG document as a string.
-        """
-        self._svg = svg
-        image = self._rasterise(svg)
-        if image is None:
-            self._label.grid()
-            self._label.configure(text="Diagram (see caption). Rasteriser unavailable.")
-            return
-        self._photo = image
-        self._label.grid_remove()
-        if not hasattr(self, "_image_label"):
-            self._image_label = ctk.CTkLabel(self, text="", fg_color="transparent")
-            self._image_label.grid(row=0, column=0, padx=4, pady=4, sticky="nsew")
-        self._image_label.configure(image=image, text="")
-
-    def _rasterise(self, svg: str) -> Any:
-        """
-        Convert an SVG document to a Tk ``PhotoImage``, or ``None`` on failure.
-
-        :param svg: the SVG document to rasterise.
-        :return: a ``PhotoImage`` (kept alive) or ``None`` if no rasteriser exists.
-        """
-        try:
-            import io
-
-            from PIL import Image, ImageTk
-
-            cairosvg = self._import_cairosvg()
-            if cairosvg is None:
-                return None
-            png_data = cairosvg.svg2png(bytestring=svg.encode("utf-8"), output_width=self._width)
-            image = Image.open(io.BytesIO(png_data))
-            return ImageTk.PhotoImage(image)
-        except Exception:
-            return None
-
-    @staticmethod
-    def _import_cairosvg() -> Any:
-        """Return the ``cairosvg`` module, or ``None`` if it is not installed."""
-        try:
-            import cairosvg
-
-            return cairosvg
-        except Exception:
-            return None
-
-
-class Primer3WarningBanner(ctk.CTkFrame):
-    """
-    A warning banner shown when ``primer3-py`` is not working.
-
-    Uses a "⚠" icon and explicit text, not colour alone.
-    """
-
-    def __init__(self, master: ctk.CTk, palette: ColorPalette, **kwargs: Any) -> None:
-        """
-        Create the banner (only shown when primer3 is unavailable).
-
-        :param master: the parent widget.
-        :param palette: the active colour palette.
-        :param kwargs: additional customtkinter options.
-        """
-        super().__init__(master, fg_color=palette.warning, **kwargs)
-        if not primer3_available():
-            self._build(palette)
-        else:
-            self.grid_remove()
-
-    def _build(self, palette: ColorPalette) -> None:
-        """Populate the banner with the warning message."""
-        label = ctk.CTkLabel(
-            self,
-            text="⚠  primer3 is not working correctly on this system — Tm values are invalid. "
-            "Run: uv pip install --force-reinstall primer3-py",
-            fg_color="transparent",
-            text_color=palette.fg,
-            anchor="w",
-        )
-        label.pack(fill="x", padx=8, pady=4)
-
-
-class StatusIndicator(ctk.CTkFrame):
-    """
-    A coloured dot plus text label for GC-content status.
-
-    The text label is always visible, so colour is redundant.
-    """
-
-    def __init__(self, master: ctk.CTk, palette: ColorPalette, **kwargs: Any) -> None:
-        """
-        Create the status indicator.
-
-        :param master: the parent widget.
-        :param palette: the active colour palette.
-        :param kwargs: additional customtkinter options.
-        """
-        super().__init__(master, **kwargs)
-        self._palette = palette
-        self._dot = ctk.CTkLabel(self, text="●", text_color=palette.fg, fg_color="transparent")
-        self._label = ctk.CTkLabel(self, text="", text_color=palette.fg, fg_color="transparent")
-        self._dot.pack(side="left", padx=(6, 2))
-        self._label.pack(side="left")
-
-    def set_status(self, status: str) -> None:
-        """
-        Update the indicator to a GC status.
-
-        :param status: one of ``optimal``, ``acceptable``, ``warning``.
-        """
-        color = {
-            "optimal": self._palette.success,
-            "acceptable": self._palette.warning,
-            "warning": self._palette.error,
-        }.get(status, self._palette.fg_secondary)
-        self._dot.configure(text_color=color)
-        self._label.configure(text=_GC_STATUS_TEXT.get(status, status))
-
-
-class VariantBadge(ctk.CTkLabel):
+class StatusBadge(QLabel):
     """
     A badge for modified ("MOD") or repair ("REPAIR") variants.
 
     Uses border style + text label, not colour alone.
     """
 
-    def __init__(self, master: ctk.CTk, palette: ColorPalette, **kwargs: Any) -> None:
+    def __init__(self, palette: ColorPalette, parent: Any = None) -> None:
         """
         Create the badge.
 
-        :param master: the parent widget.
         :param palette: the active colour palette.
-        :param kwargs: additional customtkinter options.
+        :param parent: the parent widget.
         """
-        super().__init__(master, text="", fg_color="transparent", text_color=palette.fg, **kwargs)
+        super().__init__(parent)
         self._palette = palette
+        self.set_kind("")
 
     def set_kind(self, kind: str) -> None:
         """
@@ -309,59 +178,58 @@ class VariantBadge(ctk.CTkLabel):
         :param kind: one of ``modified``, ``repair``, or ``""`` for none.
         """
         if kind == "modified":
-            self.configure(text="MOD", fg_color=self._palette.modified, corner_radius=4, width=44)
+            self.setText("MOD")
+            self.setStyleSheet(
+                f"QLabel {{ background: {self._palette.modified}; color: {self._palette.fg}; "
+                f"border-radius: 4px; padding: 1px 6px; border: 1px solid {self._palette.modified}; }}"
+            )
         elif kind == "repair":
-            self.configure(text="REPAIR", fg_color=self._palette.repair, corner_radius=4, width=56)
+            self.setText("REPAIR")
+            self.setStyleSheet(
+                f"QLabel {{ background: {self._palette.repair}; color: {self._palette.fg}; "
+                f"border-radius: 4px; padding: 1px 6px; border: 1px dashed {self._palette.repair}; }}"
+            )
         else:
-            self.configure(text="", fg_color="transparent", width=0)
+            self.setText("")
+            self.setStyleSheet("QLabel { background: transparent; }")
 
 
-class StatusBar(ctk.CTkFrame):
-    """A bottom status bar for progress messages and completion status."""
-
-    def __init__(self, master: ctk.CTk, palette: ColorPalette, **kwargs: Any) -> None:
-        """
-        Create the status bar.
-
-        :param master: the parent widget.
-        :param palette: the active colour palette.
-        :param kwargs: additional customtkinter options.
-        """
-        super().__init__(master, fg_color=palette.bg_secondary, **kwargs)
-        self._label = ctk.CTkLabel(self, text="", fg_color="transparent", text_color=palette.fg, anchor="w")
-        self._label.pack(fill="x", padx=8, pady=2)
-
-    def set(self, message: str) -> None:
-        """
-        Update the status message.
-
-        :param message: the message to display.
-        """
-        self._label.configure(text=message)
-
-    def get(self) -> str:
-        """Return the current status message."""
-        return self._label.cget("text")
-
-
-def run_in_background(widget: ctk.CTk, func: Any, on_done: Any, on_error: Any, *args: Any, **kwargs: Any) -> None:
+class SvgImageWidget(QLabel):
     """
-    Run ``func`` in a background thread, dispatching results back to the GUI.
+    A label that renders an SVG document as an embedded image.
 
-    :param widget: the customtkinter widget (for ``after`` dispatch).
-    :param func: the callable to run in the worker thread.
-    :param on_done: callback receiving the result.
-    :param on_error: callback receiving the exception.
-    :param args: positional arguments for ``func``.
-    :param kwargs: keyword arguments for ``func``.
+    Uses Qt's native SVG support (``QtSvg``/``QSvgRenderer``) to rasterise the
+    SVG into a ``QPixmap``. This is a first-class Qt feature, so it works
+    reliably across all platforms (no external rasteriser required).
     """
 
-    def _worker() -> None:
-        try:
-            result = func(*args, **kwargs)
-            widget.after(0, lambda: on_done(result))
-        except Exception as error:
-            captured = error
-            widget.after(0, lambda: on_error(captured))
+    def __init__(self, svg: str = "", width: int = 460, height: int = 250, parent: Any = None) -> None:
+        """
+        Create the SVG image widget.
 
-    threading.Thread(target=_worker, daemon=True).start()
+        :param svg: the initial SVG document (may be empty).
+        :param width: the display width in pixels.
+        :param height: the display height in pixels.
+        :param parent: the parent widget.
+        """
+        super().__init__(parent)
+        self._width = width
+        self._height = height
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        if svg:
+            self.set_svg(svg)
+
+    def set_svg(self, svg: str) -> None:
+        """
+        Rasterise and display the given SVG document.
+
+        :param svg: the complete SVG document as a string.
+        """
+        renderer = QSvgRenderer(svg.encode("utf-8"))
+        pixmap = QPixmap(self._width, self._height)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        renderer.render(painter, QRectF(0, 0, self._width, self._height))
+        painter.end()
+        self.setPixmap(pixmap)

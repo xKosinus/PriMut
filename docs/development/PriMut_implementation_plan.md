@@ -1,6 +1,6 @@
 # PriMut — Detailed Implementation Plan
 
-**Status:** Draft · **Target:** Python 3.13 · **Runtime:** `customtkinter` GUI + `biopython` (sequence/alignment) + `primer3-py` (Tm) + `pydantic` (validated data models) + `SQLModel` (SQLite ORM) + pure-stdlib PDF writer · **Build:** `uv` + PyCrucible
+**Status:** Draft · **Target:** Python 3.13 · **Runtime:** `PySide6` (Qt 6) GUI + `biopython` (sequence/alignment) + `primer3-py` (Tm) + `pydantic` (validated data models) + `SQLModel` (SQLite ORM) + pure-stdlib PDF writer · **Build:** `uv` + PyCrucible
 
 ---
 
@@ -8,7 +8,7 @@
 
 This plan translates the PriMut software specification into a concrete, phased implementation roadmap for the new `src/primut/` package. The legacy code in `src/PriMut_old/` is treated as a **reference implementation only** — it must not be imported or copied directly. The new architecture is designed for testability, type-safety, and clean separation of concerns.
 
-The plan is organised into **ten phases**, each with concrete tasks, deliverables, and acceptance criteria. Phases 1–4 produce a fully functional CLI-level core library with no GUI dependency. Phases 5–6 build the `customtkinter` desktop application on top of that core. Phases 7–8 add the colony-based protocol and the CLI. Phase 9 covers PyCrucible packaging and CI/CD. Phase 10 covers documentation and cleanup.
+The plan is organised into **ten phases**, each with concrete tasks, deliverables, and acceptance criteria. Phases 1–4 produce a fully functional CLI-level core library with no GUI dependency. Phases 5–6 build the `PySide6` (Qt 6) desktop application on top of that core. Phases 7–8 add the colony-based protocol and the CLI. Phase 9 covers PyCrucible packaging and CI/CD. Phase 10 covers documentation and cleanup.
 
 ### Key architectural decisions
 
@@ -59,7 +59,7 @@ src/primut/
 │  ── LABELS ──
 ├── labels.py                # Herma 10900 barcode label PDF generation  [pure stdlib]
 │
-│  ── GUI (customtkinter) ──
+│  ── GUI (PySide6 / Qt 6) ──
 ├── gui/
 │   ├── __init__.py
 │   ├── app.py               # MutagenesisApp: main window, navigation, config
@@ -107,7 +107,7 @@ src/primut/
 - [ ] Add `primer3-py>=2.0` to `[project] dependencies`
 - [ ] Add `pydantic>=2.5` to `[project] dependencies`
 - [ ] Add `sqlmodel>=0.0.21` to `[project] dependencies` (pulls in `pydantic` + `sqlalchemy` automatically)
-- [ ] Add `customtkinter>=5.2` to `[project] dependencies` (GUI is a core feature, not optional)
+- [ ] Add `PySide6>=6.6` to `[project] dependencies` (GUI is a core feature, not optional)
 - [ ] Add `pycrucible` to `[dependency-groups] dev` (or a new `packaging` group)
 - [ ] Verify `requires-python = "==3.13.*"` is correct (matches spec: Python 3.13)
 - [ ] Verify `[build-system]` uses `uv_build` (already configured)
@@ -771,16 +771,16 @@ def get_session(engine: Engine) -> Iterator[Session]:
 
 ---
 
-## Phase 6 — GUI (customtkinter)
+## Phase 6 — GUI (PySide6 / Qt 6)
 
-**Goal:** Build a **modern, fast, and accessible** `customtkinter` desktop application with **configurable colour schemes** including **colourblind-safe palettes**. The GUI is a thin presentation layer — all business logic delegates to `core/` and `protocol/` modules.
+**Goal:** Build a **modern, fast, reactive, and accessible** `PySide6` (Qt 6) desktop application — cross-platform on Windows, macOS, and Linux — with **configurable colour schemes** including **colourblind-safe palettes**. The GUI is a thin presentation layer — all business logic delegates to `core/` and `protocol/` modules.
 
 ### 6.0 GUI design principles
 
 The GUI follows these design principles (see spec §5A):
 
-1. **Modern, clean look.** Flat, card-based layout with rounded corners, subtle shadows, and generous whitespace. Dark mode by default, light mode available.
-2. **Fast and responsive.** All long-running tasks (primer design, protocol planning, alignment) run in **background threads** (`threading.Thread`). The main thread never freezes. A status bar at the bottom shows progress and completion messages.
+1. **Modern, clean look.** Flat, card-based layout with rounded corners and generous whitespace, styled via a Qt `QPalette` + Qt stylesheet (QSS). Dark mode by default; light and high-contrast modes available, applied at runtime and persisted.
+2. **Fast, reactive, and non-blocking.** All long-running tasks (primer design, protocol planning, alignment) run in **`QThread` background workers** and report results back to the GUI thread through **Qt signals**, so the event loop is never blocked and the UI stays reactive on every platform. A status bar at the bottom shows progress and completion messages.
 3. **Information hierarchy.** Each page: large title bar → secondary controls → primary content area. Accent-coloured buttons for primary actions; warning-coloured buttons for destructive actions.
 4. **Consistent navigation.** Persistent left sidebar with one-click access to all pages. Current page highlighted.
 5. **Colourblind accessibility.** No information is conveyed by colour alone. Every colour-coded element is also distinguished by **text labels**, **icons**, or **patterns**. Configurable colourblind-safe palettes (deuteranopia, protanopia, tritanopia, achromatopsia).
@@ -826,8 +826,11 @@ class ColorPalette:
 PALETTES: dict[ColorScheme, ColorPalette] = { ... }
 
 def get_palette(scheme: ColorScheme) -> ColorPalette: ...
-def apply_palette(scheme: ColorScheme) -> None:
-    """Apply the scheme to customtkinter (set_appearance_mode + set_default_color_theme)."""
+def build_qss(palette: ColorPalette) -> str:
+    """Build a Qt stylesheet (QSS) carrying the palette's colours into the widgets."""
+    ...
+def apply_palette(app: object, scheme: ColorScheme) -> None:
+    """Apply the scheme to a QApplication (QPalette + QSS). No-op for non-Qt objects."""
     ...
 def colorblind_safe(scheme: ColorScheme) -> bool:
     """Return True if the scheme is a colourblind-safe palette."""
@@ -853,49 +856,47 @@ def colorblind_safe(scheme: ColorScheme) -> bool:
 
 ### 6.2 `src/primut/gui/widgets.py`
 
-**Shared widgets (ported from legacy `primer_gui.py`, updated for theming):**
+**Shared Qt widgets (ported from the legacy GUI, updated for theming):**
 
 | Widget | Description |
 |---|---|
-| `ScrollableFrameWithWheel` | `CTkScrollableFrame` with mouse-wheel support (Windows + Linux). |
-| `PlaceholderTextbox` | `CTkTextbox` with placeholder text. |
-| `GithubButton` | Button that opens a GitHub URL in the browser. |
-| `Primer3WarningBanner` | Warning banner shown when `primer3_available()` is `False`. Uses the theme's `warning` colour + a "⚠" icon (not colour alone). |
-| `StatusIndicator` | Coloured dot + text label for GC content status. Text label is always visible (e.g. "Optimal", "Acceptable", "Warning"), so colour is redundant. |
-| `VariantBadge` | Badge for modified ("MOD") or repair ("REPAIR") variants. Uses border style (dashed / dotted) + text label, not colour alone. |
-| `StatusBar` | Bottom status bar showing progress messages and completion status. |
+| `Worker` / `run_in_background` | A `QThread` worker that runs a callable off the GUI thread and emits `started`/`finished(object)`/`failed(object)` signals back to the main thread. |
+| `ScrollableFrame` | A `QScrollArea` wrapper with a resizable inner widget + vertical layout for pages. |
+| `PlaceholderTextEdit` | A `QPlainTextEdit` with placeholder text and `get_content()`/`set_content()` accessors. |
+| `StatusBadge` | Badge for modified ("MOD") or repair ("REPAIR") variants. Uses border style (solid / dashed) + text label, not colour alone. |
+| `SvgImageWidget` | A `QLabel` that rasterises an SVG document into a `QPixmap` via Qt's native `QSvgRenderer` (no external rasteriser required). |
 
 ### 6.3 `src/primut/gui/app.py`
 
 **Main application window:**
 
 ```python
-class MutagenesisApp(ctk.CTk):
+class MutagenesisApp(QMainWindow):
     def __init__(self) -> None: ...
-    def _build_layout(self) -> None: ...
-    def show_frame(self, page_class: type) -> None: ...
+    def _build_layout(self) -> None: ...          # sidebar + QStackedWidget + QStatusBar
+    def show_frame(self, page_class_name: str) -> None: ...
     def get_databank(self) -> dict[str, str]: ...   # from the SQLModel databank
     def save_databank(self, databank: dict[str, str]) -> None: ...  # to the SQLModel databank
     def mark_variants_modified(self, updated_ids: set, new_repair_ids: set) -> None: ...
     def is_variant_modified(self, variant_id: str) -> bool: ...
     def is_variant_repair(self, variant_id: str) -> bool: ...
-    def apply_color_scheme(self, scheme: ColorScheme) -> None: ...
-    def _run_in_background(self, func: Callable, *args, **kwargs) -> None: ...
+    def apply_color_scheme(self, scheme: ColorScheme) -> None: ...  # QPalette + QSS at runtime
+    def _run_in_background(self, func: Callable, on_done, on_error, *args, **kwargs) -> None: ...  # QThread
 ```
 
 **Navigation:**
-- Left sidebar with buttons: Home, User Input, Variant Databank, Wildtype Protein, Variant Proteins, Protocol Results, Primer, Mutation Extractor, Mutation Eraser, SLiCE Designer, Settings
-- Right container with stacked page frames (shown via `tkraise`)
-- Bottom status bar
+- Left sidebar (`QFrame`) with nav buttons: Home, User Input, Variant Databank, Wildtype Protein, Variant Proteins, Protocol Results, Primer, Mutation Extractor, Mutation Eraser, SLiCE Designer, Settings
+- Right container is a `QStackedWidget`; `show_frame(name)` switches the visible page and highlights the nav button.
+- Bottom `QStatusBar` shows progress messages.
 
 **Startup & dispatch:** The desktop GUI is the primary launch surface. The single entry point (the `primut` console script and `python -m primut`) dispatches on a `--cli` flag:
 
-- `primut` (no flag) → **launches the GUI**: `check_display()` (pre-flight probe) then `MutagenesisApp()` + `mainloop()`, starting on the **selection (home) page**.
-- `primut --cli` → **the headless CLI** (`primer` / `protocol` / `export` subcommands), for scripted use.
+- `primut` (no flag) → **launches the GUI**: `check_display()` (pre-flight probe) then a `QApplication` + `MutagenesisApp()`, and runs the Qt event loop (`QApplication.exec()`), starting on the **selection (home) page**.
+- `primut --cli` → **the headless CLI** (`primer` / `protocol` / `export` / `check-display` subcommands), for scripted use.
 
-A **pre-flight display probe** (`check_display` / `diagnose_display` in `primut/gui/tkinit.py`) runs before the window is created: it confirms a display is present and that Tk can render a font-using widget. The probe runs the failing render in a **subprocess** so that, on affected systems, the C-level `abort()` is contained and the parent can report a verdict with actionable guidance.
+A **pre-flight display probe** (`check_display` / `diagnose_display` in `primut/gui/tkinit.py`) runs before the window is created: it confirms a display is present and that Qt can open a window on it (falling back to Qt's `offscreen` platform so a headless Qt still reports success). If no usable display is available, the launcher degrades to a clear message and a non-zero exit code.
 
-> **Why a probe (deep analysis):** the `xcb_xlib_unknown_seq_number` abort is *not* a threading problem. It reproduces with a pure, single-threaded `tkinter` process (no customtkinter, no extra threads) the moment a `tkinter.Label`/`Button`/`Entry` renders (Tk's X font/image allocation). Calling `XInitThreads` changes the message to *"You called XInitThreads, this is not your fault"* — the X library confirming the client did the right thing. The root cause is a known incompatibility in certain **`libX11`-on-`libxcb` + X.Org** combinations (Ubuntu `libx11-6` 1.7.5 + `libxcb` 1.14 vs X.Org 1.21). The failure is a C-level `abort()`, uncatchable from Python, so the probe runs it in a subprocess and the launcher degrades to guidance + exit 1. `primut --cli check-display` exposes the same diagnosis on demand.
+> **Why PySide6:** Qt 6 is the official, fully-supported, cross-platform (Windows/macOS/Linux) choice for modern Python desktop apps. It provides a mature event-driven model, native SVG rendering (`QSvgRenderer`), first-class multithreading (`QThread` + signals), a `QPalette`/QSS theming system, and an `offscreen` platform plugin that lets the entire GUI be constructed and tested headlessly in CI. Because Qt manages its own threading and display lifecycle, the GUI does not depend on a particular X server build.
 
 ### 6.3a `src/primut/__main__.py` and `launch_gui()`
 
@@ -908,13 +909,15 @@ def launch_gui() -> int:
     if check_display() != 0:
         return 1
     try:
+        from PySide6.QtWidgets import QApplication
         from primut.gui.app import MutagenesisApp
-        app = MutagenesisApp()
+        qapp = QApplication.instance() or QApplication([])
+        window = MutagenesisApp()
+        window.show()
     except Exception as error:
         print(f"Could not open the PriMut GUI: {error}", file=sys.stderr)
         return 1
-    app.mainloop()
-    return 0
+    return qapp.exec()
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
@@ -939,7 +942,7 @@ def main(argv: list[str] | None = None) -> int:
 - A set of **task cards** (title + plain-language explanation + an "Open …" button) for: User Input, Primer Design, Build Order, SLiCE Assembly, Variant Databank, and Protocol Results. Clicking a card navigates to the corresponding page.
 
 **State:**
-- `output_dir: ctk.StringVar` — persisted via `ConfigManager`
+- `output_dir: str` — the output directory, persisted via `ConfigManager`
 - `engine: Engine` — SQLModel engine (created at startup via `get_engine()`, shared across pages; a `Session` is opened per operation)
 - `undo_stack: list` — for databank/WT undo (in-memory, not persisted)
 - `modified_variants: set[str]`, `repair_variants: set[str]` — for highlighting (border style + badge, not colour alone)
@@ -1112,9 +1115,9 @@ The GUI is difficult to unit-test. Strategy:
 
 - [ ] **Core logic tests** (Phases 1–5) cover all business logic — the GUI is thin.
 - [ ] **Theme tests**: `tests/test_theme.py` — verify all 7 colour schemes are defined, that colourblind-safe palettes pass CVDsim validation (adjacent colours distinguishable under the target CVD), and that switching schemes at runtime does not raise exceptions.
-- [ ] **GUI smoke tests**: `tests/test_gui_smoke.py` — instantiate each page class with a mock controller, verify no exceptions. Skip if `customtkinter`/`tkinter` not available (headless CI).
+- [ ] **GUI tests**: `tests/test_gui_app.py` — instantiate the full `MutagenesisApp` on Qt's `offscreen` platform (headless CI), verify window creation, page navigation, palette application, and SVG diagram rendering. Qt's `offscreen` plugin means these run on any machine, no display required.
 - [ ] **Manual test checklist** in `docs/development/PriMut_manual_test_checklist.md`.
-- [ ] GUI is excluded from `mypy` strict mode (or `# type: ignore` on tkinter types) since `customtkinter` lacks full type stubs.
+- [ ] The GUI is fully typed; `PySide6` ships complete type stubs, so no `mypy` exclusions are needed.
 
 ### 6.17 Tests
 
@@ -1224,7 +1227,7 @@ def main() -> None:
 
 - [ ] Verify `uv build` produces a wheel + sdist
 - [ ] Add `pycrucible` to `[dependency-groups] packaging` (or `dev`)
-- [ ] Verify `pyproject.toml` includes all runtime dependencies (`biopython`, `primer3-py`, `pydantic`, `customtkinter`)
+- [ ] Verify `pyproject.toml` includes all runtime dependencies (`biopython`, `primer3-py`, `pydantic`, `PySide6`)
 - [ ] Run `uv lock` to pin all resolved versions in `uv.lock`
 - [ ] No manual `.spec` file needed — PyCrucible reads `pyproject.toml` and `uv.lock` directly
 
@@ -1243,7 +1246,7 @@ uv run pycrucible build --os linux      # Linux
 - [ ] Verify `primer3-py`'s C extension is correctly bundled (Tm works in the standalone build)
 - [ ] Verify `biopython`'s compiled alignment backend is correctly bundled
 - [ ] Verify `pydantic`'s Rust core is correctly bundled
-- [ ] Verify `customtkinter` + `tkinter` are available in the standalone build
+- [ ] Verify `PySide6` (Qt 6) and its platform plugins are bundled in the standalone build
 
 ### 9.3 GitHub Actions CI/CD
 
@@ -1286,7 +1289,7 @@ jobs:
 ### 9.4 Docker
 
 The repo has `docker/` files. Verify they work with the new structure:
-- [ ] `docker/Dockerfile` — update to install `biopython`, `primer3-py`, `pydantic`, `customtkinter` via `uv sync`
+- [ ] `docker/Dockerfile` — update to install `biopython`, `primer3-py`, `pydantic`, `PySide6` via `uv sync`
 - [ ] `docker/docker-compose.dev-full.yaml` — verify dev setup
 
 ### 9.5 Tests
@@ -1370,7 +1373,7 @@ Phases 1–4 are the critical path. Phases 5–6 can partially overlap (I/O laye
 | Phase 3: Build order optimisation | 3–4 days | Phase 2 |
 | Phase 4: Protocol model (pydantic) + exporters | 2–3 days | Phase 3 (for integration) |
 | Phase 5: I/O layer (pydantic, biopython) | 2–3 days | Phase 4 |
-| Phase 6: GUI (customtkinter) | 5–8 days | Phase 5 |
+| Phase 6: GUI (PySide6 / Qt 6) | 5–8 days | Phase 5 |
 | Phase 7: Colony protocol + refinements | 1–2 days | Phase 6 |
 | Phase 8: CLI | 1–2 days | Phase 4 |
 | Phase 9: PyCrucible packaging + CI/CD | 2–3 days | All |
@@ -1384,7 +1387,7 @@ Phases 1–4 are the critical path. Phases 5–6 can partially overlap (I/O laye
 | Risk | Impact | Mitigation |
 |---|---|---|
 | `primer3-py` C extension fails to load on some platforms | Tm returns 0.0, primer design degraded | Already handled: `_PRIMER3_OK` flag + GUI warning banner. CLI shows a warning. |
-| `customtkinter` lacks full type stubs | `mypy` errors on GUI code | Exclude `gui/` from `mypy` strict mode or use `# type: ignore` selectively. |
+| `PySide6` ships full type stubs | — | The GUI is fully typed; no `mypy` exclusions are required. |
 | Legacy algorithm has subtle bugs | Incorrect primer design or build order | The 20-variant example (46 reactions) is a known-good test case. All legacy tests are ported and must pass. |
 | Pure-stdlib PDF writer has edge cases with long labels | PDF rendering issues | Thorough testing with long labels, special characters, non-Latin-1 text. |
 | GUI is hard to test in headless CI | Reduced test coverage | Focus test effort on core logic (Phases 1–5). GUI smoke tests with skip-if-no-display. |

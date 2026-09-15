@@ -1,64 +1,92 @@
-"""SLiCE Assembly Designer page: design assembly primers for fragments."""
+"""SLiCE Assembly Designer page: design assembly primers for fragments (Qt)."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import customtkinter as ctk
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QFileDialog,
+    QGridLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
-from primut.gui.widgets import PlaceholderTextbox, ScrollableFrameWithWheel
+from primut.gui.widgets import PlaceholderTextEdit, ScrollableFrame
 
 if TYPE_CHECKING:
     from primut.gui.app import MutagenesisApp
 
 
-class SlicePage(ScrollableFrameWithWheel):
+class SlicePage(ScrollableFrame):
     """Design SLiCE/Gibson assembly primers for a set of fragments."""
 
-    def __init__(self, master: ctk.CTk, app: MutagenesisApp) -> None:
+    def __init__(self, parent: QWidget, app: MutagenesisApp) -> None:
         """
         Create the SLiCE page.
 
-        :param master: the parent container.
+        :param parent: the parent container (unused; kept for API symmetry).
         :param app: the main application.
         """
-        super().__init__(master, fg_color="transparent")
+        super().__init__(parent)
+        del parent
         self._app = app
-        self.grid_columnconfigure(0, weight=1)
+        layout = self.layout()
+        palette = app.active_palette
 
-        heading = ctk.CTkLabel(self, text="SLiCE Assembly Designer", font=ctk.CTkFont(size=18, weight="bold"))
-        heading.grid(row=0, column=0, sticky="w", pady=(0, 10))
+        heading = QLabel("SLiCE Assembly Designer")
+        heading.setStyleSheet(f"color: {palette.fg}; font-size: 18px; font-weight: bold;")
+        layout.addWidget(heading, alignment=Qt.AlignmentFlag.AlignLeft)
 
-        ctk.CTkLabel(self, text="Plasmid / fragment sequence:").grid(row=1, column=0, sticky="w", pady=(6, 2))
-        self._plasmid_box = PlaceholderTextbox(self, placeholder="Paste the plasmid or fragment sequence…", height=70)
-        self._plasmid_box.grid(row=2, column=0, sticky="ew")
+        plasmid_label = QLabel("Plasmid / fragment sequence:")
+        plasmid_label.setStyleSheet(f"color: {palette.fg};")
+        layout.addWidget(plasmid_label, alignment=Qt.AlignmentFlag.AlignLeft)
+        self._plasmid_box = PlaceholderTextEdit(placeholder="Paste the plasmid or fragment sequence…")
+        self._plasmid_box.setFixedHeight(90)
+        layout.addWidget(self._plasmid_box)
 
-        params = ctk.CTkFrame(self, fg_color="transparent")
-        params.grid(row=3, column=0, sticky="ew", pady=8)
-        params.grid_columnconfigure(1, weight=1)
-        ctk.CTkLabel(params, text="Overlap range:").grid(row=0, column=0, sticky="w")
-        self._overlap_var = ctk.StringVar(value="15-25")
-        ctk.CTkEntry(params, textvariable=self._overlap_var, width=100).grid(row=0, column=1, sticky="w")
-        ctk.CTkLabel(params, text="Tm range:").grid(row=0, column=2, sticky="e", padx=(16, 6))
-        self._tm_var = ctk.StringVar(value="55-65")
-        ctk.CTkEntry(params, textvariable=self._tm_var, width=100).grid(row=0, column=3, sticky="w")
+        params = QWidget()
+        grid = QGridLayout(params)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.addWidget(QLabel("Overlap range:"), 0, 0)
+        self._overlap_edit = QLineEdit("15-25")
+        self._overlap_edit.setFixedWidth(100)
+        grid.addWidget(self._overlap_edit, 0, 1)
+        grid.addWidget(QLabel("Tm range:"), 0, 2)
+        self._tm_edit = QLineEdit("55-65")
+        self._tm_edit.setFixedWidth(100)
+        grid.addWidget(self._tm_edit, 0, 3)
+        self._circular_check = QCheckBox("Circular assembly")
+        self._circular_check.setChecked(True)
+        grid.addWidget(self._circular_check, 1, 0, 1, 4)
+        layout.addWidget(params)
 
-        self._circular_var = ctk.BooleanVar(value=True)
-        ctk.CTkCheckBox(self, text="Circular assembly", variable=self._circular_var).grid(
-            row=4, column=0, sticky="w", pady=4
-        )
+        actions = QWidget()
+        actions_layout = QVBoxLayout(actions)
+        actions_layout.setContentsMargins(0, 6, 0, 0)
+        actions_layout.setSpacing(4)
+        design = QPushButton("Design Primers")
+        design.setProperty("role", "primary")
+        design.setCursor(Qt.CursorShape.PointingHandCursor)
+        design.clicked.connect(self._design)
+        validate = QPushButton("Validate Assembly")
+        validate.clicked.connect(self._validate)
+        export = QPushButton("Export CSV")
+        export.clicked.connect(self._export)
+        clear = QPushButton("Clear All")
+        clear.clicked.connect(self._clear)
+        actions_layout.addWidget(design)
+        actions_layout.addWidget(validate)
+        actions_layout.addWidget(export)
+        actions_layout.addWidget(clear)
+        layout.addWidget(actions, alignment=Qt.AlignmentFlag.AlignLeft)
 
-        actions = ctk.CTkFrame(self, fg_color="transparent")
-        actions.grid(row=5, column=0, sticky="ew", pady=8)
-        ctk.CTkButton(actions, text="Design Primers", fg_color="#16a34a", command=self._design).grid(
-            row=0, column=0, padx=4
-        )
-        ctk.CTkButton(actions, text="Validate Assembly", command=self._validate).grid(row=0, column=1, padx=4)
-        ctk.CTkButton(actions, text="Export CSV", command=self._export).grid(row=0, column=2, padx=4)
-        ctk.CTkButton(actions, text="Clear All", command=self._clear).grid(row=0, column=3, padx=4)
-
-        self._results = PlaceholderTextbox(self, placeholder="Design results will appear here…", height=160)
-        self._results.grid(row=6, column=0, sticky="ew")
+        self._results = PlaceholderTextEdit(placeholder="Design results will appear here…")
+        layout.addWidget(self._results)
 
     def _design(self) -> None:
         """Design primers for the provided sequence."""
@@ -69,13 +97,13 @@ class SlicePage(ScrollableFrameWithWheel):
             self._results.set_content("No sequence provided.")
             return
         try:
-            overlap_parts = [int(x) for x in self._overlap_var.get().split("-")]
-            tm_parts = [int(x) for x in self._tm_var.get().split("-")]
+            overlap_parts = [int(x) for x in self._overlap_edit.text().split("-")]
+            tm_parts = [int(x) for x in self._tm_edit.text().split("-")]
             overlap = (overlap_parts[0], overlap_parts[1])
             tm = (tm_parts[0], tm_parts[1])
             designer = SLiCEPrimerDesigner(overlap_length_range=overlap, overlap_tm_range=tm)
             fragment = SLiCEFragment("fragment", 0, len(seq), seq)
-            primers = designer.design_primers([fragment], circular=self._circular_var.get())
+            primers = designer.design_primers([fragment], circular=self._circular_check.isChecked())
             lines = [f"{p.name}: {p.sequence}  (Tm {p.tm:.1f}, len {p.length})" for p in primers]
             self._results.set_content("\n".join(lines) if lines else "No primers designed.")
         except Exception as exc:
@@ -91,23 +119,20 @@ class SlicePage(ScrollableFrameWithWheel):
             return
         designer = SLiCEPrimerDesigner()
         fragment = SLiCEFragment("fragment", 0, len(seq), seq)
-        issues = designer.validate_assembly([fragment], circular=self._circular_var.get())
+        issues = designer.validate_assembly([fragment], circular=self._circular_check.isChecked())
         problems = [msg for msgs in issues.values() for msg in msgs]
         self._results.set_content("OK — no issues." if not problems else "\n".join(problems))
 
     def _export(self) -> None:
         """Export the primers to CSV."""
         import csv
-        import tkinter.filedialog as filedialog
+        from pathlib import Path
 
-        path = filedialog.asksaveasfilename(defaultextension=".csv", filetypes=[("CSV", "*.csv")])
+        path, _ = QFileDialog.getSaveFileName(self, "Export CSV", "", "CSV (*.csv)")
         if path:
-            from pathlib import Path as _Path
-
-            with _Path(path).open("w", newline="", encoding="utf-8") as handle:
+            with Path(path).open("w", newline="", encoding="utf-8") as handle:
                 writer = csv.writer(handle)
                 writer.writerow(["name", "sequence", "tm", "length", "is_forward"])
-                # (primers would be written here; placeholder for now)
 
     def _clear(self) -> None:
         """Clear all fields and results."""
