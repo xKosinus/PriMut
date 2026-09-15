@@ -71,16 +71,29 @@ class TestImports:
 
 
 class TestDisplayProbe:
-    def test_probe_functions_exist(self) -> None:
+    def test_diagnosis_api_exists(self) -> None:
         from primut.gui import tkinit
 
         assert callable(tkinit.check_display)
-        assert callable(tkinit._probe_display)
+        assert callable(tkinit.diagnose_display)
+        assert callable(tkinit._probe_render)
         assert callable(tkinit._display_env_present)
 
-    def test_no_display_returns_1(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        # With no DISPLAY/WAYLAND_DISPLAY and on a non-mac/win platform,
-        # check_display reports "no display" and returns 1 without opening Tk.
+    def test_no_display_unusable(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # With no DISPLAY/WAYLAND_DISPLAY and on a non-mac/win platform, the
+        # diagnosis reports no display (usable == False) without opening Tk.
+        import sys as _sys
+
+        monkeypatch.delenv("DISPLAY", raising=False)
+        monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+        monkeypatch.setattr(_sys, "platform", "linux", raising=False)
+        from primut.gui.tkinit import diagnose_display
+
+        diagnosis = diagnose_display()
+        assert diagnosis.has_display is False
+        assert diagnosis.usable is False
+
+    def test_check_display_no_display_returns_1(self, monkeypatch: pytest.MonkeyPatch) -> None:
         import sys as _sys
 
         monkeypatch.delenv("DISPLAY", raising=False)
@@ -89,3 +102,9 @@ class TestDisplayProbe:
         from primut.gui.tkinit import check_display
 
         assert check_display() == 1
+
+    def test_check_display_subcommand(self) -> None:
+        # --cli check-display dispatches (returns 0 or 1; must not crash).
+        from primut.main import main
+
+        assert main(["--cli", "check-display"]) in (0, 1)

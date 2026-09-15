@@ -31,14 +31,14 @@ def launch_gui() -> int:
     Start the PriMut desktop GUI.
 
     A pre-flight display probe runs *before* the window is created
-    (``check_display``). This matters because some X11 servers (certain
-    sandboxes, minimal Xvfb) reject the font-allocation X requests that
+    (``check_display``). This matters because some ``libX11``-on-``libxcb`` /
+    X.Org combinations reject the font-allocation X requests that
     ``tkinter.Label``/``Button``/``Entry`` make, and the failure is a C-level
     ``abort()`` (``xcb_xlib_unknown_seq_number``) that Python cannot catch.
-    Probing first lets the launcher print an actionable message instead of
-    letting the process core-dump deep inside the app.
+    Probing first (in a subprocess) lets the launcher print precise, actionable
+    guidance instead of letting the process core-dump deep inside the app.
 
-    :return: the process exit code (0 on a clean window close, 1 if no display).
+    :return: the process exit code (0 on a clean window close, 1 if unusable).
     """
     from primut.gui.tkinit import check_display
 
@@ -175,6 +175,20 @@ def _cmd_export(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_check_display(_args: argparse.Namespace) -> int:
+    """
+    Diagnose whether the display can run the PriMut GUI.
+
+    :param _args: the (unused) parsed arguments.
+    :return: ``0`` if the display is usable, ``1`` otherwise.
+    """
+    from primut.gui.tkinit import diagnose_display
+
+    diagnosis = diagnose_display()
+    print(diagnosis.message())
+    return 0 if diagnosis.usable else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the argument parser for the CLI (used after ``--cli``)."""
     parser = argparse.ArgumentParser(description="PriMut — SDM experiment planning (headless CLI)")
@@ -203,6 +217,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_export.add_argument("--output-dir", default=".", help="Output directory")
     p_export.add_argument("--format", choices=["html", "pdf", "json", "all"], default="all")
     p_export.set_defaults(func=_cmd_export)
+
+    p_check = subparsers.add_parser(
+        "check-display",
+        help="Diagnose whether the display can run the PriMut GUI",
+    )
+    p_check.set_defaults(func=_cmd_check_display)
 
     return parser
 
