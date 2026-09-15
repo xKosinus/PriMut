@@ -1,0 +1,91 @@
+"""
+Tests for the selection page data model and GUI launch wiring.
+
+The widget itself is only instantiated when a display is available; the data
+model and navigation wiring are testable headless.
+"""
+
+from __future__ import annotations
+
+import importlib
+
+import pytest
+
+from primut.gui.app import MutagenesisApp
+from primut.gui.pages import SelectionPage
+
+
+class TestTasks:
+    def test_tasks_defined(self) -> None:
+        assert len(SelectionPage.TASKS) >= 5
+
+    def test_task_targets_are_real_pages(self) -> None:
+        import primut.gui.pages as pages
+
+        for _, _, target in SelectionPage.TASKS:
+            assert hasattr(pages, target), f"unknown page target {target!r}"
+
+    def test_descriptions_are_non_trivial(self) -> None:
+        for title, description, _ in SelectionPage.TASKS:
+            assert title
+            assert len(description) > 30
+
+
+class TestNavigationWiring:
+    def test_home_is_first_navigation_entry(self) -> None:
+        assert MutagenesisApp.NAVIGATION[0] == ("Home", "SelectionPage")
+
+    def test_show_initial_page_shows_selection(self) -> None:
+        # The method body references the selection page explicitly.
+        import inspect
+
+        source = inspect.getsource(MutagenesisApp._show_initial_page)
+        assert "SelectionPage" in source
+
+
+class TestImports:
+    def test_selection_page_imports(self) -> None:
+        importlib.import_module("primut.gui.pages.selection_page")
+
+    def test_main_module_imports(self) -> None:
+        importlib.import_module("primut.__main__")
+
+    def test_main_module_exposes_entry_point(self) -> None:
+        # The package entry point is re-exported from primut.main.
+        from primut.__main__ import main
+
+        assert callable(main)
+
+    def test_gui_launch_is_isolated(self) -> None:
+        # The GUI launcher exists and is distinct from the CLI path.
+        from primut.main import launch_gui
+
+        assert callable(launch_gui)
+
+    def test_cli_flag_dispatches(self) -> None:
+        # --cli with no subcommand returns 1 (prints help); it must NOT try to
+        # open the GUI.
+        from primut.main import main
+
+        assert main(["--cli"]) == 1
+
+
+class TestDisplayProbe:
+    def test_probe_functions_exist(self) -> None:
+        from primut.gui import tkinit
+
+        assert callable(tkinit.check_display)
+        assert callable(tkinit._probe_display)
+        assert callable(tkinit._display_env_present)
+
+    def test_no_display_returns_1(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # With no DISPLAY/WAYLAND_DISPLAY and on a non-mac/win platform,
+        # check_display reports "no display" and returns 1 without opening Tk.
+        import sys as _sys
+
+        monkeypatch.delenv("DISPLAY", raising=False)
+        monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+        monkeypatch.setattr(_sys, "platform", "linux", raising=False)
+        from primut.gui.tkinit import check_display
+
+        assert check_display() == 1

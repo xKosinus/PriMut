@@ -126,6 +126,93 @@ class GithubButton(ctk.CTkButton):
         super().__init__(master, text=text, command=lambda: webbrowser.open(url), **kwargs)
 
 
+class SvgImageWidget(ctk.CTkFrame):
+    """
+    A frame that renders an SVG document as an embedded image.
+
+    Tk has no native SVG support, so the SVG is rasterised on the first call to
+    :meth:`refresh` and held as a long-lived ``PhotoImage`` (a strong reference is
+    kept so the garbage collector does not destroy the underlying Tk image). When
+    no rasteriser is available the widget falls back to a small caption so the
+    page still explains the diagram in words.
+    """
+
+    def __init__(self, master: ctk.CTk, width: int = 460, height: int = 250, **kwargs: Any) -> None:
+        """
+        Create the SVG image widget.
+
+        :param master: the parent widget.
+        :param width: the display width in pixels.
+        :param height: the display height in pixels.
+        :param kwargs: additional customtkinter options.
+        """
+        super().__init__(master, **kwargs)
+        self._width = width
+        self._height = height
+        self._photo: Any = None
+        self._svg: str = ""
+        self._label = ctk.CTkLabel(
+            self,
+            text="Diagram not available in this environment.",
+            fg_color="transparent",
+            wraplength=max(160, width - 40),
+            anchor="w",
+        )
+        self._label.grid(row=0, column=0, padx=6, pady=6, sticky="nsew")
+        self.grid_propagate(False)
+        self.configure(width=width, height=height)
+
+    def refresh(self, svg: str) -> None:
+        """
+        Rasterise and display the given SVG document.
+
+        :param svg: the complete SVG document as a string.
+        """
+        self._svg = svg
+        image = self._rasterise(svg)
+        if image is None:
+            self._label.grid()
+            self._label.configure(text="Diagram (see caption). Rasteriser unavailable.")
+            return
+        self._photo = image
+        self._label.grid_remove()
+        if not hasattr(self, "_image_label"):
+            self._image_label = ctk.CTkLabel(self, text="", fg_color="transparent")
+            self._image_label.grid(row=0, column=0, padx=4, pady=4, sticky="nsew")
+        self._image_label.configure(image=image, text="")
+
+    def _rasterise(self, svg: str) -> Any:
+        """
+        Convert an SVG document to a Tk ``PhotoImage``, or ``None`` on failure.
+
+        :param svg: the SVG document to rasterise.
+        :return: a ``PhotoImage`` (kept alive) or ``None`` if no rasteriser exists.
+        """
+        try:
+            import io
+
+            from PIL import Image, ImageTk
+
+            cairosvg = self._import_cairosvg()
+            if cairosvg is None:
+                return None
+            png_data = cairosvg.svg2png(bytestring=svg.encode("utf-8"), output_width=self._width)
+            image = Image.open(io.BytesIO(png_data))
+            return ImageTk.PhotoImage(image)
+        except Exception:
+            return None
+
+    @staticmethod
+    def _import_cairosvg() -> Any:
+        """Return the ``cairosvg`` module, or ``None`` if it is not installed."""
+        try:
+            import cairosvg
+
+            return cairosvg
+        except Exception:
+            return None
+
+
 class Primer3WarningBanner(ctk.CTkFrame):
     """
     A warning banner shown when ``primer3-py`` is not working.

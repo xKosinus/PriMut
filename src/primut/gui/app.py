@@ -31,6 +31,7 @@ class MutagenesisApp(ctk.CTk):
 
     #: (display name, page class name) for the sidebar navigation.
     NAVIGATION: tuple[tuple[str, str], ...] = (
+        ("Home", "SelectionPage"),
         ("User Input", "InputPage"),
         ("Variant Databank", "DatabankPage"),
         ("Wildtype Protein", "WtProteinPage"),
@@ -110,8 +111,8 @@ class MutagenesisApp(ctk.CTk):
         self._status_bar.grid(row=1, column=0, columnspan=2, sticky="ew")
 
     def _show_initial_page(self) -> None:
-        """Show the first page (User Input) on startup."""
-        self.show_frame(self.NAVIGATION[0][1])
+        """Show the selection (home) page on startup."""
+        self.show_frame("SelectionPage")
 
     def show_frame(self, page_class_name: str) -> None:
         """

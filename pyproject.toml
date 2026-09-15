@@ -39,6 +39,15 @@ dependencies = [
 [project.scripts]
 primut = "primut.main:main"
 
+[project.optional-dependencies]
+gui = [
+  # Optional SVG rasteriser used by the selection page to render the
+  # design/assembly strategy diagrams. Without it the diagrams fall back to
+  # a text caption, so the GUI still starts.
+  "Pillow>=10.0",
+  "cairosvg>=2.7",
+]
+
 [project.urls]
 "Bug Tracker" = "https://github.com/markdoerr/primut/issues"
 Changelog = "https://github.com/markdoerr/primut/blob/main/CHANGELOG.md"
@@ -105,6 +114,7 @@ lint.per-file-ignores."tests/**/*" = [
   "D104",
   "S101",
   "S108",
+  "S318",
   "RUF059",
 ]
 lint.isort.known-first-party = [ "primut", "tests" ]

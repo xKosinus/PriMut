@@ -15,6 +15,7 @@ from primut.gui.pages.mutation_extractor_page import MutationExtractorPage
 from primut.gui.pages.mutation_failure_page import MutationFailurePage
 from primut.gui.pages.primer_page import PrimerPage
 from primut.gui.pages.protocol_page import ProtocolPage
+from primut.gui.pages.selection_page import SelectionPage
 from primut.gui.pages.settings_page import SettingsPage
 from primut.gui.pages.slice_page import SlicePage
 from primut.gui.pages.variant_protein_page import VariantProteinPage
@@ -27,6 +28,7 @@ __all__ = [
     "MutationFailurePage",
     "PrimerPage",
     "ProtocolPage",
+    "SelectionPage",
     "SettingsPage",
     "SlicePage",
     "VariantProteinPage",

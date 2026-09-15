@@ -1,4 +1,4 @@
-"""Tests for the PriMut CLI (primut.main)."""
+"""Tests for the PriMut CLI (``primut --cli ...``)."""
 
 from __future__ import annotations
 
@@ -25,14 +25,15 @@ class TestParser:
         parser = build_parser()
         assert parser is not None
 
-    def test_no_command_returns_1(self) -> None:
-        assert main([]) == 1
+    def test_no_cli_command_returns_1(self) -> None:
+        # ``primut --cli`` with no subcommand prints help and returns 1.
+        assert main(["--cli"]) == 1
 
 
 class TestPrimerCommand:
     def test_primer(self, template: str, tmp_path: Path, capsys: object) -> None:
         out = tmp_path / "out"
-        code = main(["primer", "--template", template, "--mutations", "K2N", "--output-dir", str(out)])
+        code = main(["--cli", "primer", "--template", template, "--mutations", "K2N", "--output-dir", str(out)])
         assert code == 0
         assert (out / "primer_sets.json").exists()
         assert (out / "primer_sets.csv").exists()
@@ -42,7 +43,7 @@ class TestPrimerCommand:
         cds = "ATGAAGCTTCTACGAGTTGAG"
         seq = flank + cds + flank
         out = tmp_path / "out2"
-        code = main(["primer", "--template", seq, "--mutations", "K2N", "--output-dir", str(out)])
+        code = main(["--cli", "primer", "--template", seq, "--mutations", "K2N", "--output-dir", str(out)])
         assert code == 0
 
 
@@ -53,6 +54,7 @@ class TestProtocolCommand:
         out = tmp_path / "proto"
         code = main(
             [
+                "--cli",
                 "protocol",
                 "--template",
                 template,
@@ -75,6 +77,7 @@ class TestProtocolCommand:
         variants.write_text("", encoding="utf-8")
         code = main(
             [
+                "--cli",
                 "protocol",
                 "--template",
                 template,
@@ -94,6 +97,7 @@ class TestProtocolCommand:
         out = tmp_path / "colony"
         code = main(
             [
+                "--cli",
                 "protocol",
                 "--template",
                 template,
@@ -122,6 +126,6 @@ class TestExportCommand:
         protocol_path = tmp_path / "proto.json"
         protocol_path.write_text(protocol.to_json(), encoding="utf-8")
         out = tmp_path / "exported"
-        code = main(["export", "--input", str(protocol_path), "--output-dir", str(out)])
+        code = main(["--cli", "export", "--input", str(protocol_path), "--output-dir", str(out)])
         assert code == 0
         assert (out / "mutagenesis_protocol.html").exists()

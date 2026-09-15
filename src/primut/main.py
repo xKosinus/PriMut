@@ -1,8 +1,10 @@
 """
-PriMut command-line interface.
+PriMut entry point (GUI by default, CLI with ``--cli``).
 
-A headless entry point for designing primers, planning mutagenesis protocols,
-and exporting protocols — without the GUI.
+Running ``primut`` (or ``python -m primut``) launches the ``customtkinter``
+desktop application. Running ``primut --cli`` (or ``primut --cli <command>``)
+runs the headless command-line interface for designing primers, planning
+mutagenesis protocols, and exporting protocols — without the GUI.
 """
 
 from __future__ import annotations
@@ -22,6 +24,36 @@ from primut.io.db import get_engine
 from primut.io.fasta import read_fasta_first
 from primut.protocol import export_protocol
 from primut.protocol_model import Protocol, from_dict
+
+
+def launch_gui() -> int:
+    """
+    Start the PriMut desktop GUI.
+
+    A pre-flight display probe runs *before* the window is created
+    (``check_display``). This matters because some X11 servers (certain
+    sandboxes, minimal Xvfb) reject the font-allocation X requests that
+    ``tkinter.Label``/``Button``/``Entry`` make, and the failure is a C-level
+    ``abort()`` (``xcb_xlib_unknown_seq_number``) that Python cannot catch.
+    Probing first lets the launcher print an actionable message instead of
+    letting the process core-dump deep inside the app.
+
+    :return: the process exit code (0 on a clean window close, 1 if no display).
+    """
+    from primut.gui.tkinit import check_display
+
+    if check_display() != 0:
+        return 1
+    try:
+        from primut.gui.app import MutagenesisApp
+
+        app = MutagenesisApp()
+    except Exception as error:
+        print(f"Could not open the PriMut GUI: {error}", file=sys.stderr)
+        print("If you are running headless, use `primut --cli` for the command line.", file=sys.stderr)
+        return 1
+    app.mainloop()
+    return 0
 
 
 def _load_template(template: str) -> str:
@@ -144,8 +176,8 @@ def _cmd_export(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Build the argument parser for the CLI."""
-    parser = argparse.ArgumentParser(description="PriMut — SDM experiment planning")
+    """Build the argument parser for the CLI (used after ``--cli``)."""
+    parser = argparse.ArgumentParser(description="PriMut — SDM experiment planning (headless CLI)")
     subparsers = parser.add_subparsers(dest="command")
 
     p_primer = subparsers.add_parser("primer", help="Design SDM primers")
@@ -177,17 +209,38 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     """
-    Run the CLI.
+    Run PriMut: the GUI by default, the CLI when ``--cli`` is given.
+
+    ``primut`` launches the desktop GUI. ``primut --cli`` (optionally followed by
+    a subcommand such as ``primer``/``protocol``/``export``) runs the headless
+    command-line interface.
 
     :param argv: command-line arguments (defaults to ``sys.argv[1:]``).
     :return: the process exit code.
     """
+    args = list(sys.argv[1:] if argv is None else argv)
+    cli_mode = False
+    if "--cli" in args:
+        cli_mode = True
+        args.remove("--cli")
+    if cli_mode:
+        return _run_cli(args)
+    return launch_gui()
+
+
+def _run_cli(args: list[str]) -> int:
+    """
+    Parse and run the headless CLI.
+
+    :param args: the CLI arguments (already without the ``--cli`` flag).
+    :return: the process exit code.
+    """
     parser = build_parser()
-    args = parser.parse_args(argv)
-    if not getattr(args, "func", None):
+    parsed = parser.parse_args(args)
+    if not getattr(parsed, "func", None):
         parser.print_help()
         return 1
-    return args.func(args)
+    return parsed.func(parsed)
 
 
 if __name__ == "__main__":
