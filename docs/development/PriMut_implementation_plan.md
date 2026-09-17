@@ -1238,24 +1238,35 @@ def main() -> None:
 
 ### 9.1 Build configuration
 
-- [ ] Verify `uv build` produces a wheel + sdist
-- [ ] Add `pycrucible` to `[dependency-groups] packaging` (or `dev`)
-- [ ] Verify `pyproject.toml` includes all runtime dependencies (`biopython`, `primer3-py`, `pydantic`, `PySide6`)
-- [ ] Run `uv lock` to pin all resolved versions in `uv.lock`
-- [ ] No manual `.spec` file needed — PyCrucible reads `pyproject.toml` and `uv.lock` directly
+- [x] Verify `uv build` produces a wheel + sdist (`dist/primut-*.{whl,tar.gz}`)
+- [x] Add `pycrucible` to `[dependency-groups] packaging`
+- [x] Verify `pyproject.toml` includes all runtime dependencies (`biopython`, `primer3-py`, `pydantic`, `sqlmodel`, `PySide6`)
+- [x] Run `uv lock` to pin all resolved versions in `uv.lock` (pycrucible pinned)
+- [x] No manual `.spec` file needed — PyCrucible reads `pyproject.toml` and `uv.lock` directly
 
 ### 9.2 PyCrucible build
 
-PyCrucible (driven by `uv`) builds a reproducible, standalone executable that automatically collects the compiled extensions of `biopython`, `primer3-py`, and `pydantic`:
+PyCrucible (driven by `uv`) melds the project's `pyproject.toml` + `uv.lock` and its
+runtime dependencies (including the compiled extensions of `biopython`, `primer3-py`,
+and `pydantic`) into a single standalone launcher binary. It builds a **native**
+binary for the platform it runs on — there is no cross-compilation, so one build
+per OS is required (handled by the CI matrix).
+
+The `packaging` dependency group pins `pycrucible` (see `[dependency-groups]` in
+`pyproject.toml`). The build is invoked as:
 
 ```bash
-uv run pycrucible build                 # current platform
-uv run pycrucible build --os windows    # Windows
-uv run pycrucible build --os macos      # macOS
-uv run pycrucible build --os linux      # Linux
+uv sync --group packaging          # install pycrucible
+uv run pycrucible --embed . -o dist/primut --uv-path "$(which uv)"
 ```
 
-- [ ] Verify the output executable runs on all three platforms
+- `--embed .` points PyCrucible at the project root (the directory containing
+  `pyproject.toml` + `uv.lock`).
+- `-o dist/primut` sets the output path.
+- `--uv-path "$(which uv)"` reuses the `uv` from the environment instead of
+  downloading one.
+
+- [ ] Verify the output executable runs on all three platforms (CI `build.yml` matrix)
 - [ ] Verify `primer3-py`'s C extension is correctly bundled (Tm works in the standalone build)
 - [ ] Verify `biopython`'s compiled alignment backend is correctly bundled
 - [ ] Verify `pydantic`'s Rust core is correctly bundled
@@ -1276,27 +1287,49 @@ Update `.github/workflows/ci.yml`:
   - Upload artifacts
 - [ ] **PyPI publish** (on release tag): existing PSR workflow
 
+`.github/workflows/ci.yml` runs, on every push/PR:
+
+- **`lint`** — `uv run --group dev ruff check` + `ruff format --check` (uv-based, `--frozen` against `uv.lock`).
+- **`type-check`** — `uv run mypy src/primut/`.
+- **`commitlint`** — Conventional Commits validation.
+- **`test`** — `uv run pytest` with coverage, Python **3.13 only** (the project targets `requires-python == "3.13.*"`), on ubuntu/windows/macos.
+- **`build`** — `uv build` (wheel + sdist), uploaded as an artifact.
+- **`release`** — python-semantic-release (PSR) dry-run / PyPI + GitHub publish, gated on the jobs above.
+
+`.github/workflows/build.yml` builds the standalone executables (on push to `main` or
+manual dispatch), one native PyCrucible binary per OS:
+
 ```yaml
-# .github/workflows/build.yml (new workflow for standalone executables)
-name: Build
+# .github/workflows/build.yml (standalone executables)
+name: Build standalone executable
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        include:
+          - { os: ubuntu-latest,  artifact: primut-linux-x86_64 }
+          - { os: windows-latest, artifact: primut-windows-x86_64 }
+          - { os: macos-latest,   artifact: primut-macos-aarch64 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uv sync --no-python-downloads
-      - run: uv run pycrucible build
+        with:
+          python-version: "3.13"
+      - run: uv sync --group packaging --frozen
+        shell: bash
+      # --embed . = project root (pyproject.toml + uv.lock); native per-OS build.
+      - run: uv run --frozen pycrucible --embed . -o dist/primut-${{ matrix.os }} --uv-path "$(which uv)"
+        shell: bash
       - uses: actions/upload-artifact@v4
         with:
-          name: primut-${{ matrix.os }}
-          path: dist/
+          name: ${{ matrix.artifact }}
+          path: dist/primut-${{ matrix.os }}
 ```
 
 ### 9.4 Docker

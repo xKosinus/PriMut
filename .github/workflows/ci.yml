@@ -12,13 +12,25 @@ concurrency:
 
 jobs:
   lint:
+    name: Lint (ruff)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: 3.x
-      - uses: pre-commit/action@v3.0.1
+      - uses: astral-sh/setup-uv@v5
+      # ruff is pinned in the dev dependency group; --frozen uses uv.lock.
+      - run: uv run --group dev --frozen ruff check src/primut/ tests/
+      - run: uv run --group dev --frozen ruff format --check src/primut/ tests/
+
+  type-check:
+    name: Type check (mypy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      # Install the project (runtime deps) plus the dev group so mypy can
+      # resolve imports; the PySide6 stubs come with the PySide6 wheel.
+      - run: uv sync --group dev --frozen
+      - run: uv run --frozen mypy src/primut/
 
   # Make sure commit messages follow the conventional commits convention:
   # https://www.conventionalcommits.org
@@ -32,40 +44,48 @@ jobs:
       - uses: wagoid/commitlint-github-action@v6.0.1
 
   test:
+    name: Test (Python 3.13 / ${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
+        # The project targets Python 3.13 only (requires-python == "3.13.*").
         python-version:
-          - "3.9"
-          - "3.10"
-          - "3.11"
-          - "3.12"
           - "3.13"
         os:
           - ubuntu-latest
           - windows-latest
-          - macOS-latest
+          - macos-latest
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        id: setup-python
-        with:
-          python-version: ${{ matrix.python-version }}
       - uses: astral-sh/setup-uv@v5
-      - run: uv sync --no-python-downloads
+      - run: uv sync --group dev --frozen
         shell: bash
-      - run: uv run pytest
+      - run: uv run --frozen pytest
         shell: bash
       - uses: codecov/codecov-action@v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
 
+  build:
+    name: Build wheel + sdist (uv build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
   release:
     needs:
       - test
       - lint
+      - type-check
       - commitlint
+      - build
 
     runs-on: ubuntu-latest
     environment: release

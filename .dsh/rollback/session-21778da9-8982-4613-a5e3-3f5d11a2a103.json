@@ -2,7 +2,7 @@
   "version": 2,
   "sessionId": "session-21778da9-8982-4613-a5e3-3f5d11a2a103",
   "cwd": "/lair/source/projects/science/bioinformatics/primut",
-  "updatedAt": 1789676281082,
+  "updatedAt": 1789677235589,
   "checkpoints": [
     {
       "turn": 1,
@@ -271,6 +271,43 @@
       "after": {
         "commit": "190b44868fef062e759bf9b43ae63d16c8e2273d",
         "time": 1789676280972
+      }
+    },
+    {
+      "turn": 20,
+      "commit": "18165bc4588507c1f0b6e7ee9a254faad6ceb784",
+      "parent": "190b44868fef062e759bf9b43ae63d16c8e2273d",
+      "time": 1789676336405,
+      "untracked": [
+        "docs/primut.core.rst",
+        "docs/primut.gui.pages.rst",
+        "docs/primut.gui.rst",
+        "docs/primut.io.rst",
+        "src/primut/gui/display.py"
+      ],
+      "truncated": false,
+      "after": {
+        "commit": "4829f7d06593bb3ffc05a7ed2382cfef17d7ba91",
+        "time": 1789676899258
+      }
+    },
+    {
+      "turn": 21,
+      "commit": "4829f7d06593bb3ffc05a7ed2382cfef17d7ba91",
+      "parent": "4829f7d06593bb3ffc05a7ed2382cfef17d7ba91",
+      "time": 1789677007815,
+      "untracked": [
+        ".github/workflows/build.yml",
+        "docs/primut.core.rst",
+        "docs/primut.gui.pages.rst",
+        "docs/primut.gui.rst",
+        "docs/primut.io.rst",
+        "src/primut/gui/display.py"
+      ],
+      "truncated": false,
+      "after": {
+        "commit": "7bb7771aa32076edc70ea9faf3f7cef956627c94",
+        "time": 1789677235317
       }
     }
   ],

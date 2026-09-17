@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QSlider,
     QVBoxLayout,
     QWidget,
 )
@@ -56,17 +57,42 @@ class SlicePage(ScrollableFrame):
         params = QWidget()
         grid = QGridLayout(params)
         grid.setContentsMargins(0, 0, 0, 0)
+        grid.setVerticalSpacing(round(10 * s))
         grid.addWidget(QLabel("Overlap range:"), 0, 0)
         self._overlap_edit = QLineEdit("15-25")
         self._overlap_edit.setFixedWidth(round(110 * s))
         grid.addWidget(self._overlap_edit, 0, 1)
-        grid.addWidget(QLabel("Tm range:"), 0, 2)
-        self._tm_edit = QLineEdit("55-65")
-        self._tm_edit.setFixedWidth(round(110 * s))
-        grid.addWidget(self._tm_edit, 0, 3)
         self._circular_check = QCheckBox("Circular assembly")
         self._circular_check.setChecked(True)
-        grid.addWidget(self._circular_check, 1, 0, 1, 4)
+        grid.addWidget(self._circular_check, 0, 2)
+
+        # Melting-temperature range as two horizontal sliders (min / max), each
+        # with a live value label. Tm is bounded to a biologically sensible 40–80 °C.
+        self._tm_min_label = QLabel("55 °C")
+        self._tm_max_label = QLabel("65 °C")
+        self._tm_min_label.setStyleSheet(f"color: {palette.fg};")
+        self._tm_max_label.setStyleSheet(f"color: {palette.fg};")
+
+        grid.addWidget(QLabel("Min Tm:"), 1, 0)
+        self._tm_min_slider = QSlider(Qt.Orientation.Horizontal)
+        self._tm_min_slider.setRange(40, 80)
+        self._tm_min_slider.setValue(55)
+        self._tm_min_slider.setTickPosition(QSlider.TickPosition.TicksBelow)
+        self._tm_min_slider.setTickInterval(5)
+        self._tm_min_slider.valueChanged.connect(self._on_tm_changed)
+        grid.addWidget(self._tm_min_slider, 1, 1, 1, 2)
+        grid.addWidget(self._tm_min_label, 1, 3)
+
+        grid.addWidget(QLabel("Max Tm:"), 2, 0)
+        self._tm_max_slider = QSlider(Qt.Orientation.Horizontal)
+        self._tm_max_slider.setRange(40, 80)
+        self._tm_max_slider.setValue(65)
+        self._tm_max_slider.setTickPosition(QSlider.TickPosition.TicksBelow)
+        self._tm_max_slider.setTickInterval(5)
+        self._tm_max_slider.valueChanged.connect(self._on_tm_changed)
+        grid.addWidget(self._tm_max_slider, 2, 1, 1, 2)
+        grid.addWidget(self._tm_max_label, 2, 3)
+
         layout.addWidget(params)
 
         actions = QWidget()
@@ -102,9 +128,8 @@ class SlicePage(ScrollableFrame):
             return
         try:
             overlap_parts = [int(x) for x in self._overlap_edit.text().split("-")]
-            tm_parts = [int(x) for x in self._tm_edit.text().split("-")]
             overlap = (overlap_parts[0], overlap_parts[1])
-            tm = (tm_parts[0], tm_parts[1])
+            tm = (self._tm_min_slider.value(), self._tm_max_slider.value())
             designer = SLiCEPrimerDesigner(overlap_length_range=overlap, overlap_tm_range=tm)
             fragment = SLiCEFragment("fragment", 0, len(seq), seq)
             primers = designer.design_primers([fragment], circular=self._circular_check.isChecked())
@@ -112,6 +137,26 @@ class SlicePage(ScrollableFrame):
             self._results.set_content("\n".join(lines) if lines else "No primers designed.")
         except Exception as exc:
             self._results.set_content(f"Error: {exc}")
+
+    def _on_tm_changed(self, _value: int) -> None:
+        """
+        Keep the Min/Max Tm value labels in sync with the sliders.
+
+        The min value is clamped to the max (and vice-versa) so the range is
+        never inverted, and both labels update to show the current °C.
+
+        :param _value: the slider value that changed (unused; both labels refresh).
+        """
+        min_v = self._tm_min_slider.value()
+        max_v = self._tm_max_slider.value()
+        # Enforce a non-inverted range without triggering a feedback loop.
+        if min_v > max_v:
+            self._tm_max_slider.blockSignals(True)
+            self._tm_max_slider.setValue(min_v)
+            self._tm_max_slider.blockSignals(False)
+            max_v = min_v
+        self._tm_min_label.setText(f"{min_v} °C")
+        self._tm_max_label.setText(f"{max_v} °C")
 
     def _validate(self) -> None:
         """Validate the assembly."""
@@ -139,6 +184,17 @@ class SlicePage(ScrollableFrame):
                 writer.writerow(["name", "sequence", "tm", "length", "is_forward"])
 
     def _clear(self) -> None:
-        """Clear all fields and results."""
+        """Clear all fields and reset the sliders to their defaults."""
         self._plasmid_box.set_content("")
         self._results.set_content("")
+        self._overlap_edit.setText("15-25")
+        self._circular_check.setChecked(True)
+        # Reset sliders to defaults; block signals to avoid re-clamping churn.
+        self._tm_min_slider.blockSignals(True)
+        self._tm_max_slider.blockSignals(True)
+        self._tm_min_slider.setValue(55)
+        self._tm_max_slider.setValue(65)
+        self._tm_min_slider.blockSignals(False)
+        self._tm_max_slider.blockSignals(False)
+        self._tm_min_label.setText("55 °C")
+        self._tm_max_label.setText("65 °C")

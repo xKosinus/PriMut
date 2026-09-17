@@ -48,6 +48,7 @@ repository = "https://github.com/markdoerr/primut"
 [dependency-groups]
 dev = [
   "coverage",
+  "mypy>=1.10",
   "pytest>=8,<9",
   "git-changelog>=2.4",
   "dotenv>=0.9",
@@ -63,6 +64,9 @@ docs = [
   "python-docs-theme>=2025.5",
   # alternative theme: 
   "furo>=2024.6.0",
+]
+packaging = [
+  "pycrucible>=0.4",
 ]
 # [tool.uv.sources]
 # my_lib = { workspace = true }

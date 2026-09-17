@@ -1,8 +1,8 @@
 #  production Dockerfile
-# ite-directed mutagenesis experiment planning with a modern GUI
+# Site-directed mutagenesis experiment planning with a modern GUI
 # to build the docker image, call :
-# docker build -f Dockerfile.dev -t my_project/-dev:0.0.1 .
-# docker run -p 8000:8000 --name -dev my_project/-dev:0.0.1 
+# docker build -f docker/Dockerfile -t primut:0.0.0 .
+# docker run --name primut primut:0.0.0
 # see also https://snyk.io/blog/best-practices-containerizing-python-docker/
 # s. https://github.com/astral-sh/uv-docker-example/blob/main/multistage.Dockerfile
 # s. https://github.com/ArjanCodes/examples/tree/main/2025/efficient-python-dockerfile
@@ -61,7 +61,7 @@ ARG PYTHON_VERSION=3.13
 
 LABEL maintainer="mark doerr <mark.doerr@uni-greifswald.de>"
 LABEL version="0.0.0"
-LABEL description=" - ite-directed mutagenesis experiment planning with a modern GUI (production)"
+LABEL description="PriMut — site-directed mutagenesis experiment planning with a modern GUI (production)"
 
 ENV LANG=C.UTF-8\
     PYTHONUNBUFFERED=1 \
@@ -98,13 +98,7 @@ USER appuser
 
 # Expose the port the app runs on
 
-# This is not strictly required when using docker-compose, but it is a good practice to document the port
-# and it allows to run the container without docker-compose
-# If you change the port, make sure to update the docker-compose.yml file accordingly
-# This is the port for the uvicorn server, change if needed
-
-EXPOSE 8000
-
-# Set the entrypoint to the production script
-# This script can be used to run the application in production mode
-CMD [ "entrypoint.production.sh" ]
+# PriMut is a desktop GUI application. To run it headless (e.g. to exercise the
+# CLI inside the container) use `primut --cli ...`. The container entrypoint
+# defaults to `primut` (the GUI) but can be overridden.
+CMD [ "primut" ]

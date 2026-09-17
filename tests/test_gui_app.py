@@ -145,3 +145,24 @@ def test_wrapping_label_height_tracks_width(qapp) -> None:
     wide_hint = label.sizeHint().height()
     # A narrower width must need a taller (multi-line) hint.
     assert narrow_hint > wide_hint
+
+
+def test_slice_page_uses_horizontal_tm_sliders(app_instance, qapp) -> None:
+    """The SLiCE page controls the melting-temperature range with horizontal sliders."""
+    from PySide6.QtCore import Qt
+
+    from primut.gui.pages.slice_page import SlicePage
+
+    page = app_instance._page("SlicePage")
+    assert isinstance(page, SlicePage)
+    # Both Tm sliders exist and are horizontal.
+    assert page._tm_min_slider.orientation() == Qt.Orientation.Horizontal
+    assert page._tm_max_slider.orientation() == Qt.Orientation.Horizontal
+    # Moving a slider updates the value labels.
+    page._tm_min_slider.setValue(60)
+    qapp.processEvents()
+    assert page._tm_min_label.text() == "60 °C"
+    # The range is kept non-inverted: pushing min above max clamps max up.
+    page._tm_min_slider.setValue(75)
+    qapp.processEvents()
+    assert page._tm_min_slider.value() <= page._tm_max_slider.value()
