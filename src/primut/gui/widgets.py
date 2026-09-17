@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import QObject, QRectF, Qt, QThread, Signal
+from PySide6.QtCore import QObject, QRectF, QSize, Qt, QThread, Signal
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPlainTextEdit,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -132,6 +133,43 @@ class ScrollableFrame(QScrollArea):
         return self._inner_layout
 
 
+class WrappingLabel(QLabel):
+    """
+    A word-wrapping label whose reported height tracks its allocated width.
+
+    A plain ``QLabel`` with ``setWordWrap(True)`` reports its size hint at the
+    *minimum* width, so inside a layout it can be allocated a height that is too
+    small for the text at the wider width it actually receives — the text then
+    gets clipped (almost fully cut away on small screens). This subclass
+    recomputes its height hint from the *current* width (via
+    ``sizeHintForWidth``) so the layout always gives it enough vertical space
+    to show the whole wrapped text.
+
+    ``sizeHint`` is overridden to delegate to the base class for the *width*
+    and recompute the *height* from the font metrics at the current width.
+    """
+
+    def sizeHint(self) -> QSize:
+        """
+        Return the size hint computed for the current width.
+
+        :return: a ``QSize`` tall enough for the wrapped text at the current width.
+        """
+        from PySide6.QtCore import Qt
+
+        base = super().sizeHint()
+        text = self.text()
+        if not text or not self.width() or self.width() < 40:
+            return base
+        # Measure the wrapped text height at the current width using the
+        # label's font metrics (accounts for word wrap and line spacing).
+        flags = Qt.TextFlag.TextWordWrap | Qt.TextFlag.TextExpandTabs
+        rect = self.fontMetrics().boundingRect(0, 0, self.width(), 10_000, flags, text)
+        if rect.height() > 0:
+            return QSize(base.width(), rect.height())
+        return base
+
+
 class PlaceholderTextEdit(QPlainTextEdit):
     """A plain-text edit that shows placeholder text when empty."""
 
@@ -217,40 +255,63 @@ class SvgImageWidget(QWidget):
         """
         Create the SVG image widget.
 
+        The widget renders the SVG to fit its *current* size and re-renders when
+        resized, so it can shrink on small screens without forcing the parent
+        layout wider than the viewport.
+
         :param svg: the initial SVG document (may be empty).
-        :param width: the display width in pixels.
-        :param height: the display height in pixels.
+        :param width: the preferred display width in pixels.
+        :param height: the preferred display height in pixels.
         :param parent: the parent widget.
         """
         super().__init__(parent)
-        self._width = width
-        self._height = height
+        self._svg = svg
+        self._aspect = width / height if height else 1.0
         self._pixmap = QPixmap()
         self._hover = False
-        self.setFixedSize(self._width, self._height)
+        # Preferred size, but allowed to shrink (min 160px) and grow up to the
+        # preferred size, so the diagram row never overflows a narrow viewport.
+        # (resize, not setFixedSize, so the min/max constraints stay effective.)
+        self.setMinimumSize(160, round(160 / self._aspect))
+        self.setMaximumSize(width, height)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        self.resize(width, height)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._label = QLabel(self)
-        self._label.setGeometry(0, 0, self._width, self._height)
+        self._label.setGeometry(0, 0, width, height)
         self._label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._label.setStyleSheet("background: transparent;")
         if svg:
-            self.set_svg(svg)
+            self._render(width, height)
 
     def set_svg(self, svg: str) -> None:
         """
-        Rasterise and display the given SVG document.
+        Set the SVG document and re-render it to the current size.
 
         :param svg: the complete SVG document as a string.
         """
-        renderer = QSvgRenderer(svg.encode("utf-8"))
-        pixmap = QPixmap(self._width, self._height)
+        self._svg = svg
+        self._render(self.width(), self.height())
+
+    def _render(self, width: int, height: int) -> None:
+        """Rasterise the current SVG into a pixmap at the given size."""
+        if not self._svg or width <= 0 or height <= 0:
+            return
+        renderer = QSvgRenderer(self._svg.encode("utf-8"))
+        pixmap = QPixmap(width, height)
         pixmap.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pixmap)
-        renderer.render(painter, QRectF(0, 0, self._width, self._height))
+        renderer.render(painter, QRectF(0, 0, width, height))
         painter.end()
         self._pixmap = pixmap
         self._label.setPixmap(pixmap)
+        self._label.setGeometry(0, 0, width, height)
         self.update()
+
+    def resizeEvent(self, event: Any) -> None:
+        """Re-render the SVG to the new size and reposition the inner label."""
+        self._render(self.width(), self.height())
+        super().resizeEvent(event)
 
     def mousePressEvent(self, event: Any) -> None:
         """Emit ``clicked`` on a left-button mouse press."""
@@ -284,5 +345,5 @@ class SvgImageWidget(QWidget):
             pen.setWidth(2)
             pen.setColor(QColor(255, 255, 255, 90))
             painter.setPen(pen)
-            painter.drawRect(1, 1, self._width - 2, self._height - 2)
+            painter.drawRect(1, 1, self.width() - 2, self.height() - 2)
         super().paintEvent(event)

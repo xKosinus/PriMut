@@ -61,7 +61,9 @@ class MutagenesisApp(QMainWindow):
         super().__init__()
         self.setWindowTitle("PriMut — Site-Directed Mutagenesis Planner")
         self.resize(1280, 780)
-        self.setMinimumSize(1000, 640)
+        # A lower floor so the window fits smaller screens; the layout stays
+        # reactive (wrapping text, scaled fonts) down to this size.
+        self.setMinimumSize(820, 560)
 
         self.config_manager = ConfigManager()
         self.engine: Engine = get_engine()

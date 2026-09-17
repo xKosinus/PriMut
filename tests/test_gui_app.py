@@ -124,3 +124,24 @@ def test_selection_diagrams_are_module_selectors(app_instance) -> None:
     assert isinstance(page, SelectionPage)
     diagrams = page.findChildren(SvgImageWidget)
     assert len(diagrams) == 3
+
+
+def test_wrapping_label_height_tracks_width(qapp) -> None:
+    """A WrappingLabel reports a taller hint at a narrower width (no clipping)."""
+    from primut.gui.widgets import WrappingLabel
+
+    text = (
+        "Plan site-directed mutagenesis experiments: design primers, plan a "
+        "mutation build order that reuses intermediates, and export a protocol."
+    )
+    label = WrappingLabel(text)
+    label.setWordWrap(True)
+    qapp.processEvents()
+    label.resize(300, 200)
+    qapp.processEvents()
+    narrow_hint = label.sizeHint().height()
+    label.resize(800, 200)
+    qapp.processEvents()
+    wide_hint = label.sizeHint().height()
+    # A narrower width must need a taller (multi-line) hint.
+    assert narrow_hint > wide_hint

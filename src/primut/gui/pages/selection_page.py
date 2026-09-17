@@ -16,12 +16,13 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
 from primut.core import graph_svg
-from primut.gui.widgets import ScrollableFrame, SvgImageWidget
+from primut.gui.widgets import ScrollableFrame, SvgImageWidget, WrappingLabel
 
 if TYPE_CHECKING:
     from primut.gui.app import MutagenesisApp
@@ -94,20 +95,28 @@ class SelectionPage(ScrollableFrame):
         heading.setStyleSheet(f"color: {palette.fg}; font-size: {round(22 * s)}px; font-weight: bold;")
         layout.addWidget(heading, alignment=Qt.AlignmentFlag.AlignLeft)
 
-        intro = QLabel(
+        # Body text uses the full-contrast foreground colour and a size with a
+        # readable floor so it stays legible on small screens.
+        body_size = max(13, round(14 * s))
+        intro = WrappingLabel(
             "Plan site-directed mutagenesis experiments: design primers, plan a "
             "mutation build order that reuses intermediates, and export a printable protocol. "
             "Pick a task below to get started."
         )
         intro.setWordWrap(True)
-        intro.setStyleSheet(f"color: {palette.fg};")
-        layout.addWidget(intro, alignment=Qt.AlignmentFlag.AlignLeft)
+        intro.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        intro.setStyleSheet(f"color: {palette.fg}; font-size: {body_size}px;")
+        # No alignment argument: lets the label stretch to the full available
+        # width so the text wraps instead of being clipped on small screens.
+        layout.addWidget(intro)
 
         # Three diagram cards in a row (primer design, build order, SLiCE).
         # Each diagram is clickable and acts as a module selector: clicking it
         # opens the matching page.
+        hint_size = max(11, round(12 * s))
         diagram_hint = QLabel("Click a diagram to open that module")
-        diagram_hint.setStyleSheet(f"color: {palette.fg_secondary}; font-size: 11px; font-style: italic;")
+        # Full-contrast colour (not the dim secondary) so it reads on any screen.
+        diagram_hint.setStyleSheet(f"color: {palette.fg}; font-size: {hint_size}px; font-style: italic;")
         layout.addWidget(diagram_hint, alignment=Qt.AlignmentFlag.AlignLeft)
 
         diagram_row = QWidget()
@@ -123,6 +132,8 @@ class SelectionPage(ScrollableFrame):
         diagram_h = round(280 * s)
         for caption, fn, target in diagram_specs:
             card = QFrame()
+            # Let each card shrink on small screens so the row never overflows.
+            card.setMinimumWidth(0)
             card_layout = QVBoxLayout(card)
             card_layout.setContentsMargins(round(10 * s), round(10 * s), round(10 * s), round(10 * s))
             card_layout.setSpacing(round(8 * s))
@@ -133,6 +144,8 @@ class SelectionPage(ScrollableFrame):
             widget.clicked.connect(lambda _=False, t=target: self._go(t))
             card_layout.addWidget(widget, alignment=Qt.AlignmentFlag.AlignHCenter)
             row_layout.addWidget(card, 1)
+        # Allow the row to shrink horizontally so it fits a narrow viewport.
+        diagram_row.setMinimumWidth(0)
         layout.addWidget(diagram_row)
 
         # Task cards.
@@ -144,9 +157,10 @@ class SelectionPage(ScrollableFrame):
             title_label = QLabel(title)
             title_label.setStyleSheet(f"color: {palette.fg}; font-size: {round(15 * s)}px; font-weight: bold;")
             card_layout.addWidget(title_label)
-            desc_label = QLabel(description)
+            desc_label = WrappingLabel(description)
             desc_label.setWordWrap(True)
-            desc_label.setStyleSheet(f"color: {palette.fg};")
+            desc_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            desc_label.setStyleSheet(f"color: {palette.fg}; font-size: {body_size}px;")
             card_layout.addWidget(desc_label)
             button = QPushButton(f"Open {title}  →")
             button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -154,13 +168,16 @@ class SelectionPage(ScrollableFrame):
             card_layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
             layout.addWidget(card)
 
-        footer = QLabel(
+        footer = WrappingLabel(
             "Colourblind-safe colour schemes are available under Settings. No information "
             "in the diagrams or the interface is conveyed by colour alone."
         )
         footer.setWordWrap(True)
-        footer.setStyleSheet(f"color: {palette.fg_secondary}; font-size: {max(10, round(11 * s))}px;")
-        layout.addWidget(footer, alignment=Qt.AlignmentFlag.AlignLeft)
+        footer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        # Full-contrast colour + a readable floor so the footer stays legible.
+        footer.setStyleSheet(f"color: {palette.fg}; font-size: {max(11, round(12 * s))}px;")
+        # No alignment argument so the footer stretches to full width and wraps.
+        layout.addWidget(footer)
 
     def _go(self, page_name: str) -> None:
         """
