@@ -228,12 +228,11 @@ The GUI is built with `PySide6` (the official Qt 6 bindings for Python) and is d
 
 ### 5A.1 Design principles
 
-1. **Modern, clean look.** The interface uses a flat, card-based layout with rounded corners and generous whitespace, styled through a Qt `QPalette` plus a Qt stylesheet (QSS). Dark mode is the default; a light mode and a high-contrast mode are available, and the scheme is applied at runtime and persisted.
+1. **Modern, clean, breathable look.** The interface uses a flat, card-based layout with rounded corners and generous, resolution-scaled whitespace (page padding, card margins, and spacing all scale with the display), styled through a Qt `QPalette` plus a Qt stylesheet (QSS). Dark mode is the default; a light mode and a high-contrast mode are available, and the scheme is applied at runtime and persisted.
 2. **Fast, reactive, and non-blocking.** All GUI operations are non-blocking: long-running tasks (primer design, protocol planning, alignment) run in `QThread` background workers and report results back to the GUI thread through Qt signals, so the event loop is never blocked and the UI stays responsive. Qt's native event-driven model keeps the interface reactive on all platforms.
-3. **Information hierarchy.** Each page has a clear visual hierarchy: a large title bar, secondary controls, and a primary content area. Important actions (e.g. "Run Complete Workflow") use accent-coloured buttons; destructive actions (e.g. "Delete Selection") use warning-coloured buttons.
-4. **Consistent navigation.** A persistent left sidebar (a `QStackedWidget` page container) provides one-click access to all pages. The current page is highlighted.
-3. **Information hierarchy.** Each page has a clear visual hierarchy: a large title bar, secondary controls, and a primary content area. Important actions (e.g. "Run Complete Workflow") use accent-coloured buttons; destructive actions (e.g. "Delete Selection") use warning-coloured buttons.
-4. **Consistent navigation.** A persistent left sidebar provides one-click access to all pages. The current page is highlighted.
+3. **Scales with the screen resolution.** The UI is High-DPI aware (Qt `AA_EnableHighDpiScaling` / `AA_UseHighDpiPixmaps`). A base font size is derived from the primary screen's DPI (96 dpi = baseline, clamped 12–22 px) and applied as the application font and QSS `font-size`; fixed pixel dimensions (sidebar width, page padding, diagram size, text-box heights) are scaled by a DPI-derived `scale_factor` (clamped 0.9–2.0). The result is a layout that is breathable on a laptop and legibly larger on high-resolution / 4K displays, with fonts that grow with the resolution.
+4. **Information hierarchy.** Each page has a clear visual hierarchy: a large title bar, secondary controls, and a primary content area. Important actions (e.g. "Run Complete Workflow") use accent-coloured buttons; destructive actions (e.g. "Delete Selection") use warning-coloured buttons.
+5. **Consistent navigation.** A persistent left sidebar provides one-click access to all pages. The current page is highlighted.
 
 ### 5A.1a Application startup & selection page
 

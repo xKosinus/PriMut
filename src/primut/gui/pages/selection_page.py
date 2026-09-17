@@ -86,9 +86,12 @@ class SelectionPage(ScrollableFrame):
         palette = app.active_palette
         # A structurally-typed view of the palette for the SVG diagram functions.
         svg_palette = cast("graph_svg.PaletteProtocol", palette)
+        from primut.gui.theme import scale_factor
+
+        s = scale_factor()
 
         heading = QLabel("Welcome to PriMut")
-        heading.setStyleSheet(f"color: {palette.fg}; font-size: 22px; font-weight: bold;")
+        heading.setStyleSheet(f"color: {palette.fg}; font-size: {round(22 * s)}px; font-weight: bold;")
         layout.addWidget(heading, alignment=Qt.AlignmentFlag.AlignLeft)
 
         intro = QLabel(
@@ -110,20 +113,23 @@ class SelectionPage(ScrollableFrame):
         diagram_row = QWidget()
         row_layout = QHBoxLayout(diagram_row)
         row_layout.setContentsMargins(0, 0, 0, 0)
-        row_layout.setSpacing(10)
+        row_layout.setSpacing(round(14 * s))
         diagram_specs: tuple[tuple[str, Any, str], ...] = (
             ("Primer design", graph_svg.primer_design_svg, "PrimerPage"),
             ("Build order", graph_svg.build_order_svg, "InputPage"),
             ("SLiCE assembly", graph_svg.slice_svg, "SlicePage"),
         )
+        diagram_w = round(400 * s)
+        diagram_h = round(280 * s)
         for caption, fn, target in diagram_specs:
             card = QFrame()
             card_layout = QVBoxLayout(card)
-            card_layout.setContentsMargins(8, 6, 8, 6)
+            card_layout.setContentsMargins(round(10 * s), round(10 * s), round(10 * s), round(10 * s))
+            card_layout.setSpacing(round(8 * s))
             cap_label = QLabel(caption)
-            cap_label.setStyleSheet(f"color: {palette.fg}; font-size: 13px; font-weight: bold;")
+            cap_label.setStyleSheet(f"color: {palette.fg}; font-size: {round(14 * s)}px; font-weight: bold;")
             card_layout.addWidget(cap_label)
-            widget = SvgImageWidget(fn(svg_palette), width=380, height=260)
+            widget = SvgImageWidget(fn(svg_palette), width=diagram_w, height=diagram_h)
             widget.clicked.connect(lambda _=False, t=target: self._go(t))
             card_layout.addWidget(widget, alignment=Qt.AlignmentFlag.AlignHCenter)
             row_layout.addWidget(card, 1)
@@ -133,10 +139,10 @@ class SelectionPage(ScrollableFrame):
         for title, description, target in self.TASKS:
             card = QFrame()
             card_layout = QVBoxLayout(card)
-            card_layout.setContentsMargins(12, 8, 12, 8)
-            card_layout.setSpacing(6)
+            card_layout.setContentsMargins(round(16 * s), round(12 * s), round(16 * s), round(12 * s))
+            card_layout.setSpacing(round(8 * s))
             title_label = QLabel(title)
-            title_label.setStyleSheet(f"color: {palette.fg}; font-size: 15px; font-weight: bold;")
+            title_label.setStyleSheet(f"color: {palette.fg}; font-size: {round(15 * s)}px; font-weight: bold;")
             card_layout.addWidget(title_label)
             desc_label = QLabel(description)
             desc_label.setWordWrap(True)
@@ -153,7 +159,7 @@ class SelectionPage(ScrollableFrame):
             "in the diagrams or the interface is conveyed by colour alone."
         )
         footer.setWordWrap(True)
-        footer.setStyleSheet(f"color: {palette.fg_secondary}; font-size: 11px;")
+        footer.setStyleSheet(f"color: {palette.fg_secondary}; font-size: {max(10, round(11 * s))}px;")
         layout.addWidget(footer, alignment=Qt.AlignmentFlag.AlignLeft)
 
     def _go(self, page_name: str) -> None:

@@ -41,7 +41,8 @@ class MutationFailurePage(ScrollableFrame):
         palette = self._app.active_palette
 
         heading = QLabel("Mutation Eraser")
-        heading.setStyleSheet(f"color: {palette.fg}; font-size: 18px; font-weight: bold;")
+        heading.setProperty("role", "heading")
+        heading.setStyleSheet(f"color: {palette.fg};")
         layout.addWidget(heading, alignment=Qt.AlignmentFlag.AlignLeft)
 
         actions = QWidget()

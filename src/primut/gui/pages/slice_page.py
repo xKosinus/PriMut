@@ -39,14 +39,18 @@ class SlicePage(ScrollableFrame):
         palette = app.active_palette
 
         heading = QLabel("SLiCE Assembly Designer")
-        heading.setStyleSheet(f"color: {palette.fg}; font-size: 18px; font-weight: bold;")
+        heading.setProperty("role", "heading")
+        heading.setStyleSheet(f"color: {palette.fg};")
         layout.addWidget(heading, alignment=Qt.AlignmentFlag.AlignLeft)
 
+        from primut.gui.theme import scale_factor
+
+        s = scale_factor()
         plasmid_label = QLabel("Plasmid / fragment sequence:")
         plasmid_label.setStyleSheet(f"color: {palette.fg};")
         layout.addWidget(plasmid_label, alignment=Qt.AlignmentFlag.AlignLeft)
         self._plasmid_box = PlaceholderTextEdit(placeholder="Paste the plasmid or fragment sequence…")
-        self._plasmid_box.setFixedHeight(90)
+        self._plasmid_box.setFixedHeight(round(100 * s))
         layout.addWidget(self._plasmid_box)
 
         params = QWidget()
@@ -54,11 +58,11 @@ class SlicePage(ScrollableFrame):
         grid.setContentsMargins(0, 0, 0, 0)
         grid.addWidget(QLabel("Overlap range:"), 0, 0)
         self._overlap_edit = QLineEdit("15-25")
-        self._overlap_edit.setFixedWidth(100)
+        self._overlap_edit.setFixedWidth(round(110 * s))
         grid.addWidget(self._overlap_edit, 0, 1)
         grid.addWidget(QLabel("Tm range:"), 0, 2)
         self._tm_edit = QLineEdit("55-65")
-        self._tm_edit.setFixedWidth(100)
+        self._tm_edit.setFixedWidth(round(110 * s))
         grid.addWidget(self._tm_edit, 0, 3)
         self._circular_check = QCheckBox("Circular assembly")
         self._circular_check.setChecked(True)

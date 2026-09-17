@@ -42,11 +42,26 @@ def launch_gui() -> int:
     if check_display() != 0:
         return 1
     try:
+        from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QApplication
 
         from primut.gui.app import MutagenesisApp
 
+        # Enable High-DPI scaling so the whole UI (widgets + fonts) scales with
+        # the screen resolution. Must be set before the QApplication exists.
+        if QApplication.instance() is None:
+            QApplication.setAttribute(Qt.ApplicationAttribute.AA_EnableHighDpiScaling, True)
+            QApplication.setAttribute(Qt.ApplicationAttribute.AA_UseHighDpiPixmaps, True)
         qapp = QApplication.instance() or QApplication([])
+        # Set the application base font (DPI-scaled) so every widget inherits a
+        # resolution-appropriate size, in addition to the QSS font-size rule.
+        from PySide6.QtGui import QFont
+
+        from primut.gui.theme import base_font_size
+
+        base_font = QFont()
+        base_font.setPixelSize(base_font_size())
+        qapp.setFont(base_font)  # type: ignore[attr-defined]
         window = MutagenesisApp()
         window.show()
     except Exception as error:

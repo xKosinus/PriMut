@@ -87,6 +87,12 @@ class MutagenesisApp(QMainWindow):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
+        # Resolution scale factor for fixed pixel dimensions.
+        from primut.gui.theme import base_font_size, scale_factor
+
+        self._ui_scale = scale_factor()
+        self._base_font = base_font_size()
+
         # body is a horizontal arrangement: [sidebar | page stack]. The stack
         # takes all remaining width so the content fills the window (no void
         # to the right of the content).
@@ -95,22 +101,26 @@ class MutagenesisApp(QMainWindow):
         body_layout.setContentsMargins(0, 0, 0, 0)
         body_layout.setSpacing(0)
 
-        # Sidebar (narrow, so the content area is wide for the diagrams)
+        # Sidebar (narrow, so the content area is wide for the diagrams).
+        # Width scales with the resolution.
         self._sidebar = QFrame()
-        self._sidebar.setFixedWidth(168)
+        self._sidebar.setFixedWidth(round(190 * self._ui_scale))
         self._sidebar.setObjectName("Sidebar")
         self._sidebar.setStyleSheet(f"QFrame#Sidebar {{ background: {self.active_palette.bg_secondary}; }}")
+        side_pad = round(14 * self._ui_scale)
         side_layout = QVBoxLayout(self._sidebar)
-        side_layout.setContentsMargins(8, 16, 8, 16)
-        side_layout.setSpacing(3)
+        side_layout.setContentsMargins(side_pad, round(20 * self._ui_scale), side_pad, round(20 * self._ui_scale))
+        side_layout.setSpacing(round(4 * self._ui_scale))
 
+        title_font = round(self._base_font * 1.6)
         title = QLabel("PriMut")
-        title.setStyleSheet(f"color: {self.active_palette.fg}; font-size: 20px; font-weight: bold;")
+        title.setStyleSheet(f"color: {self.active_palette.fg}; font-size: {title_font}px; font-weight: bold;")
+        subtitle_font = max(10, round(self._base_font * 0.8))
         subtitle = QLabel("SDM Planner")
-        subtitle.setStyleSheet(f"color: {self.active_palette.fg_secondary}; font-size: 11px;")
+        subtitle.setStyleSheet(f"color: {self.active_palette.fg_secondary}; font-size: {subtitle_font}px;")
         side_layout.addWidget(title)
         side_layout.addWidget(subtitle)
-        side_layout.addSpacing(12)
+        side_layout.addSpacing(round(16 * self._ui_scale))
 
         self._nav_buttons: dict[str, QPushButton] = {}
         for label, page_name in self.NAVIGATION:

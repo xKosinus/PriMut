@@ -116,9 +116,15 @@ class ScrollableFrame(QScrollArea):
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.Shape.NoFrame)
         self._inner = QFrame()
+        # Breathable, resolution-scaled padding so page content isn't flush to
+        # the edges.
+        from primut.gui.theme import scale_factor
+
+        s = scale_factor()
+        pad = round(24 * s)
         self._inner_layout = QVBoxLayout(self._inner)
-        self._inner_layout.setContentsMargins(0, 0, 0, 0)
-        self._inner_layout.setSpacing(6)
+        self._inner_layout.setContentsMargins(pad, pad, pad, pad)
+        self._inner_layout.setSpacing(round(14 * s))
         self.setWidget(self._inner)
 
     def layout(self) -> QVBoxLayout:

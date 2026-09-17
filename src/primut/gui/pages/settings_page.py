@@ -47,7 +47,8 @@ class SettingsPage(ScrollableFrame):
         palette = self._app.active_palette
 
         title = QLabel("Settings")
-        title.setStyleSheet(f"color: {palette.fg}; font-size: 18px; font-weight: bold;")
+        title.setProperty("role", "heading")
+        title.setStyleSheet(f"color: {palette.fg};")
         layout.addWidget(title, alignment=Qt.AlignmentFlag.AlignLeft)
 
         # Colour scheme selector
@@ -84,15 +85,18 @@ class SettingsPage(ScrollableFrame):
             ("Modified", "modified"),
             ("Repair", "repair"),
         ]
+        from primut.gui.theme import scale_factor
+
+        s = scale_factor()
         for i, (role_name, attr) in enumerate(roles):
             swatch = QFrame()
             color = getattr(get_palette(self._app.color_scheme), attr)
-            swatch.setFixedHeight(26)
+            swatch.setFixedHeight(round(28 * s))
             swatch_style = f"QFrame {{ background: {color}; border: 1px solid {palette.border}; border-radius: 4px; }}"
             swatch.setStyleSheet(swatch_style)
             preview_layout.addWidget(swatch, 0, i)
             role_label = QLabel(role_name)
-            role_label.setStyleSheet(f"color: {palette.fg_secondary}; font-size: 10px;")
+            role_label.setStyleSheet(f"color: {palette.fg_secondary}; font-size: {max(9, round(10 * s))}px;")
             role_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
             preview_layout.addWidget(role_label, 1, i)
         layout.addWidget(row)

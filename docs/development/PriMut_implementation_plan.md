@@ -909,15 +909,25 @@ def launch_gui() -> int:
     if check_display() != 0:
         return 1
     try:
+        from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QApplication
         from primut.gui.app import MutagenesisApp
-        qapp = QApplication.instance() or QApplication([])
+        app = QApplication.instance()
+        if app is None:
+            # High-DPI scaling so the whole UI (widgets + fonts) scales with the
+            # screen resolution. Must be set before the QApplication exists.
+            QApplication.setAttribute(Qt.ApplicationAttribute.AA_EnableHighDpiScaling, True)
+            QApplication.setAttribute(Qt.ApplicationAttribute.AA_UseHighDpiPixmaps, True)
+        qapp = app or QApplication([])
         window = MutagenesisApp()
         window.show()
     except Exception as error:
         print(f"Could not open the PriMut GUI: {error}", file=sys.stderr)
         return 1
     return qapp.exec()
+```
+
+**Responsive / resolution scaling.** The theme exposes two DPI-derived helpers: `base_font_size()` (base font in px from the primary screen DPI, 96 dpi baseline, clamped 12–22 px) and `scale_factor()` (DPI/96, clamped 0.9–2.0). `apply_palette()` sets the application base font (so all widgets inherit the scaled size) and emits a QSS whose `font-size` / paddings are computed from `base_font_size()`. Fixed pixel dimensions (sidebar width, page padding via `ScrollableFrame`, diagram size, text-box heights) multiply their base value by `scale_factor()`, so the layout is breathable on a laptop and scales up on high-resolution / 4K displays.
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
@@ -1319,8 +1329,7 @@ The repo has `docker/` files. Verify they work with the new structure:
 
 ### 10.2 Legacy code cleanup
 
-- [ ] Mark `src/PriMut_old/` as deprecated (add a `DEPRECATED.md` in that directory)
-- [ ] **Do not delete** — the spec says it can be used as inspiration
+- [ ] remove `src/PriMut_old/`
 - [ ] Remove the legacy `src/PriMut_old/tests/test_protocol.py` from the test suite (it imports from `primut.protocol` which now points to the new module)
 
 ### 10.3 Final checklist

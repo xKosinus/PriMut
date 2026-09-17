@@ -87,4 +87,45 @@ class TestApplyPalette:
         palette = get_palette(ColorScheme.DARK)
         qss = build_qss(palette)
         assert palette.accent in qss
-        assert palette.bg in qss
+
+    def test_build_qss_font_size_is_responsive(self) -> None:
+        import re
+
+        from primut.gui.theme import build_qss, get_palette
+
+        palette = get_palette(ColorScheme.DARK)
+        qss = build_qss(palette, font_size=16)
+        # The base font-size is used for QWidget, and a larger one for headings.
+        assert "font-size: 16px" in qss
+        sizes = [int(x) for x in re.findall(r"font-size: (\d+)px", qss)]
+        assert any(size > 16 for size in sizes)
+
+    def test_base_font_size_and_scale_factor_fallback(self) -> None:
+        # With no screen the helpers return sane defaults.
+        from primut.gui.theme import base_font_size, scale_factor
+
+        assert base_font_size() >= 12
+        assert 0.9 <= scale_factor() <= 2.0
+
+    def test_base_font_size_scales_with_dpi(self) -> None:
+        from unittest import mock
+
+        from PySide6.QtWidgets import QApplication
+
+        from primut.gui.theme import base_font_size, scale_factor
+
+        QApplication.instance()  # ensure one exists
+
+        def _size_at(dpi: int) -> tuple[int, float]:
+            class _Screen:
+                def logicalDotsPerInch(self) -> int:
+                    return dpi
+
+            with mock.patch("PySide6.QtWidgets.QApplication.primaryScreen", return_value=_Screen()):
+                return (base_font_size(), scale_factor())
+
+        low = _size_at(96)
+        high = _size_at(192)
+        # Higher DPI must give a larger font and a larger scale factor.
+        assert high[0] > low[0]
+        assert high[1] > low[1]

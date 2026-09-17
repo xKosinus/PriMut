@@ -52,15 +52,19 @@ class InputPage(ScrollableFrame):
         palette = self._app.active_palette
 
         title = QLabel("User Input")
-        title.setStyleSheet(f"color: {palette.fg}; font-size: 18px; font-weight: bold;")
+        title.setProperty("role", "heading")
+        title.setStyleSheet(f"color: {palette.fg};")
         layout.addWidget(title, alignment=Qt.AlignmentFlag.AlignLeft)
 
+        from primut.gui.theme import scale_factor
+
+        s = scale_factor()
         # WT DNA
         dna_label = QLabel("Wild-type DNA sequence (FASTA or raw sequence)")
         dna_label.setStyleSheet(f"color: {palette.fg};")
         layout.addWidget(dna_label, alignment=Qt.AlignmentFlag.AlignLeft)
         self._dna_box = PlaceholderTextEdit(placeholder=">wt\nATGCGT...")
-        self._dna_box.setFixedHeight(140)
+        self._dna_box.setFixedHeight(round(150 * s))
         layout.addWidget(self._dna_box)
 
         # Mutations
@@ -68,7 +72,7 @@ class InputPage(ScrollableFrame):
         mut_label.setStyleSheet(f"color: {palette.fg};")
         layout.addWidget(mut_label, alignment=Qt.AlignmentFlag.AlignLeft)
         self._mutations_box = PlaceholderTextEdit(placeholder="N123G,L58A\nK2N")
-        self._mutations_box.setFixedHeight(110)
+        self._mutations_box.setFixedHeight(round(120 * s))
         layout.addWidget(self._mutations_box)
 
         # Parameters

@@ -6,13 +6,23 @@ primut package
    :undoc-members:
    :show-inheritance:
 
+Subpackages
+-----------
+
+.. toctree::
+   :maxdepth: 4
+
+   primut.core
+   primut.gui
+   primut.io
+
 Submodules
 ----------
 
-primut.logger module
+primut.labels module
 --------------------
 
-.. automodule:: primut.logger
+.. automodule:: primut.labels
    :members:
    :undoc-members:
    :show-inheritance:
@@ -25,18 +35,34 @@ primut.main module
    :undoc-members:
    :show-inheritance:
 
-primut.primut\_impl module
---------------------------
+primut.protocol module
+----------------------
 
-.. automodule:: primut.primut_impl
+.. automodule:: primut.protocol
    :members:
    :undoc-members:
    :show-inheritance:
 
-primut.primut\_interface module
--------------------------------
+primut.protocol\_html module
+----------------------------
 
-.. automodule:: primut.primut_interface
+.. automodule:: primut.protocol_html
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+primut.protocol\_model module
+-----------------------------
+
+.. automodule:: primut.protocol_model
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+primut.protocol\_pdf module
+---------------------------
+
+.. automodule:: primut.protocol_pdf
    :members:
    :undoc-members:
    :show-inheritance:

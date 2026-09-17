@@ -363,36 +363,101 @@ def colorblind_safe(scheme: ColorScheme) -> bool:
     return scheme in COLORBLIND_SAFE_SCHEMES
 
 
-def build_qss(palette: ColorPalette) -> str:
+def base_font_size() -> int:
+    """
+    Return the base UI font size in logical pixels, scaled to the screen DPI.
+
+    The size is derived from the primary screen's DPI (96 dpi = 100%), so fonts
+    scale with the display resolution. The result is clamped to a readable range
+    (12–22 px) so it stays sensible on both small laptop screens and 4K
+    displays. Falls back to 13 px when no screen is available (headless).
+
+    :return: the base font size in logical pixels.
+    """
+    try:
+        from PySide6.QtWidgets import QApplication
+
+        app = QApplication.instance()
+        if app is None:
+            return 13
+        # ``instance()`` is statically typed as QCoreApplication, but the live
+        # object is a QApplication (the only kind created here).
+        screen = QApplication.instance().primaryScreen()  # type: ignore[union-attr]
+        if screen is None:
+            return 13
+        dpi = screen.logicalDotsPerInch()
+        if dpi <= 0:
+            return 13
+        # 96 dpi -> 13 px baseline, scaling linearly with resolution.
+        size = round(13.0 * dpi / 96.0)
+        return max(12, min(22, size))
+    except Exception:
+        return 13
+
+
+def scale_factor() -> float:
+    """
+    Return the UI scale factor relative to a 96-dpi baseline.
+
+    Used to scale fixed pixel dimensions (margins, sidebar width, diagram size)
+    with the resolution. Clamped to 0.9–2.0.
+
+    :return: the scale factor (1.0 at 96 dpi).
+    """
+    try:
+        from PySide6.QtWidgets import QApplication
+
+        app = QApplication.instance()
+        if app is None:
+            return 1.0
+        screen = QApplication.instance().primaryScreen()  # type: ignore[union-attr]
+        if screen is None:
+            return 1.0
+        dpi = screen.logicalDotsPerInch()
+        if dpi <= 0:
+            return 1.0
+        return max(0.9, min(2.0, dpi / 96.0))
+    except Exception:
+        return 1.0
+
+
+def build_qss(palette: ColorPalette, font_size: int | None = None) -> str:
     """
     Build a Qt stylesheet (QSS) for a palette.
 
-    The stylesheet carries the scheme's colours into the widgets. It is applied
-    to the application (or a top-level window) by the caller.
+    The stylesheet carries the scheme's colours and a resolution-scaled font
+    size into the widgets. It is applied to the application (or a top-level
+    window) by the caller.
 
     :param palette: the :class:`ColorPalette` to render.
+    :param font_size: the base font size in px; defaults to
+        :func:`base_font_size` (DPI-scaled).
     :return: a QSS string.
     """
+    base = font_size if font_size is not None else base_font_size()
+    heading = round(base * 1.5)
+    small = max(10, round(base * 0.85))
+    pad = round(base * 0.6)
     return f"""
     QMainWindow, QDialog {{ background: {palette.bg}; }}
-    QWidget {{ background: {palette.bg}; color: {palette.fg}; font-size: 13px; }}
+    QWidget {{ background: {palette.bg}; color: {palette.fg}; font-size: {base}px; }}
     QFrame#Sidebar, QFrame[role="sidebar"] {{ background: {palette.bg_secondary}; }}
     QLabel {{ background: transparent; color: {palette.fg}; }}
-    QLabel[role="secondary"] {{ color: {palette.fg_secondary}; }}
-    QLabel[role="heading"] {{ color: {palette.fg}; font-size: 18px; font-weight: bold; }}
+    QLabel[role="secondary"] {{ color: {palette.fg_secondary}; font-size: {small}px; }}
+    QLabel[role="heading"] {{ color: {palette.fg}; font-size: {heading}px; font-weight: bold; }}
     QPushButton {{
         background: {palette.accent}; color: {palette.fg};
-        border: 1px solid {palette.border}; border-radius: 6px; padding: 6px 12px;
+        border: 1px solid {palette.border}; border-radius: 6px; padding: {pad}px {pad * 2}px;
     }}
     QPushButton:hover {{ background: {palette.accent_hover}; }}
-    QPushButton[role="nav"] {{ background: transparent; border: none; text-align: left; padding: 8px; }}
+    QPushButton[role="nav"] {{ background: transparent; border: none; text-align: left; padding: {pad + 2}px {pad}px; }}
     QPushButton[role="nav"]:hover {{ background: {palette.accent}; }}
     QPushButton[role="nav"][selected="true"] {{ background: {palette.accent}; }}
     QPushButton[role="primary"] {{ background: {palette.success}; }}
     QPushButton[role="danger"] {{ background: {palette.error}; }}
     QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox {{
         background: {palette.bg_secondary}; color: {palette.fg};
-        border: 1px solid {palette.border}; border-radius: 5px; padding: 4px;
+        border: 1px solid {palette.border}; border-radius: 5px; padding: {pad}px;
         selection-background-color: {palette.accent};
     }}
     QComboBox QAbstractItemView {{ background: {palette.bg_secondary}; color: {palette.fg}; }}
@@ -420,10 +485,11 @@ def apply_palette(app: object, scheme: ColorScheme) -> None:
     """
     set_palette = getattr(app, "setPalette", None)
     set_sheet = getattr(app, "setStyleSheet", None)
+    set_font = getattr(app, "setFont", None)
     if set_palette is None or set_sheet is None:
         return
     try:
-        from PySide6.QtGui import QPalette
+        from PySide6.QtGui import QFont, QPalette
 
         palette = get_palette(scheme)
         qpal = QPalette()
@@ -440,7 +506,13 @@ def apply_palette(app: object, scheme: ColorScheme) -> None:
         qpal.setColor(QPalette.ColorRole.ToolTipText, _qcolor(palette.fg))
         qpal.setColor(QPalette.ColorRole.PlaceholderText, _qcolor(palette.fg_secondary))
         set_palette(qpal)
-        set_sheet(build_qss(palette))
+        # Set the application base font (DPI-scaled) so all widgets inherit it.
+        base = base_font_size()
+        font = QFont()
+        font.setPixelSize(base)
+        if set_font is not None:
+            set_font(font)
+        set_sheet(build_qss(palette, base))
     except Exception:
         # Headless or Qt-less environments may fail; that is non-fatal for the
         # palette logic.
