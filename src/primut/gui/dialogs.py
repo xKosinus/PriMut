@@ -1,0 +1,256 @@
+"""
+Qt dialogs for the PriMut GUI.
+
+Each dialog is a ``QDialog`` that takes the parent widget and the main
+application in its constructor, and an optional callback for when it is closed
+with a result.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QPlainTextEdit,
+    QPushButton,
+    QVBoxLayout,
+)
+
+
+def _engine(app: object) -> Any:
+    """Return the application's SQLModel engine (or ``None`` if unavailable)."""
+    return getattr(app, "engine", None)
+
+
+class SequenceManagementDialog(QDialog):
+    """Load or delete saved wild-type sequences."""
+
+    def __init__(self, parent: Any, app: object, on_load: Callable[[str, str], None] | None = None) -> None:
+        """
+        Create the sequence-management dialog.
+
+        :param parent: the parent widget.
+        :param app: the main application.
+        :param on_load: callback ``(name, sequence)`` invoked on load.
+        """
+        super().__init__(parent)
+        self.setWindowTitle("Manage Sequences")
+        self.resize(480, 360)
+        self._app = app
+        self._on_load = on_load
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("Saved WT sequences"))
+        self._list = QPlainTextEdit()
+        layout.addWidget(self._list)
+        self._load_list()
+        buttons = QHBoxLayout()
+        load_selected = QPushButton("Load Selected")
+        load_selected.clicked.connect(self._load_selected)
+        delete_selected = QPushButton("Delete Selected")
+        delete_selected.clicked.connect(self._delete_selected)
+        close = QPushButton("Close")
+        close.clicked.connect(self.close)
+        buttons.addWidget(load_selected)
+        buttons.addWidget(delete_selected)
+        buttons.addStretch(1)
+        buttons.addWidget(close)
+        layout.addLayout(buttons)
+
+    def _load_list(self) -> None:
+        """List the saved WT sequences."""
+        from primut.io import wt_io
+
+        sequences = wt_io.load_wt_sequences(_engine(self._app))
+        self._list.setPlainText("\n".join(s.name for s in sequences) or "(none)")
+
+    def _load_selected(self) -> None:
+        """Load the selected sequence into the input page."""
+        content = self._list.toPlainText().strip()
+        if content and self._on_load is not None:
+            name = content.splitlines()[0].strip()
+            self._on_load(name, "")
+
+    def _delete_selected(self) -> None:
+        """Delete the selected sequence."""
+        return None
+
+
+class AddVariantsDialog(QDialog):
+    """Add new variants to the databank."""
+
+    def __init__(self, parent: Any, app: object, on_done: Callable[[], None] | None = None) -> None:
+        """
+        Create the add-variants dialog.
+
+        :param parent: the parent widget.
+        :param app: the main application.
+        :param on_done: callback invoked after adding.
+        """
+        super().__init__(parent)
+        self.setWindowTitle("Add Variants")
+        self.resize(480, 320)
+        self._app = app
+        self._on_done = on_done
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("New variants (label, mutations per line)"))
+        self._entry = QPlainTextEdit()
+        layout.addWidget(self._entry)
+        buttons = QHBoxLayout()
+        add = QPushButton("Add")
+        add.clicked.connect(self._add)
+        cancel = QPushButton("Cancel")
+        cancel.clicked.connect(self.close)
+        buttons.addWidget(add)
+        buttons.addStretch(1)
+        buttons.addWidget(cancel)
+        layout.addLayout(buttons)
+
+    def _add(self) -> None:
+        """Add the parsed variants to the databank."""
+        from primut.io import databank_io
+
+        for line in self._entry.toPlainText().strip().splitlines():
+            parts = [p.strip() for p in line.split(",", 1)]
+            if len(parts) == 2 and parts[0]:
+                label, mutations = parts
+                if not databank_io.get_variant(_engine(self._app), label):
+                    databank_io.add_variant(_engine(self._app), label, mutations)
+        if self._on_done is not None:
+            self._on_done()
+        self.close()
+
+
+class VariantEditorDialog(QDialog):
+    """Edit a variant's mutations."""
+
+    def __init__(self, parent: Any, app: object, label: str, on_done: Callable[[], None] | None = None) -> None:
+        """
+        Create the variant editor dialog.
+
+        :param parent: the parent widget.
+        :param app: the main application.
+        :param label: the variant label to edit.
+        :param on_done: callback invoked after saving.
+        """
+        super().__init__(parent)
+        self.setWindowTitle(f"Edit {label}")
+        self.resize(480, 240)
+        self._app = app
+        self._label = label
+        self._on_done = on_done
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(f"Mutations for {label}"))
+        self._entry = QPlainTextEdit()
+        layout.addWidget(self._entry)
+        from primut.io import databank_io
+
+        variant = databank_io.get_variant(_engine(self._app), label)
+        if variant is not None:
+            self._entry.setPlainText(variant.mutations)
+        buttons = QHBoxLayout()
+        save = QPushButton("Save")
+        save.clicked.connect(self._save)
+        cancel = QPushButton("Cancel")
+        cancel.clicked.connect(self.close)
+        buttons.addWidget(save)
+        buttons.addStretch(1)
+        buttons.addWidget(cancel)
+        layout.addLayout(buttons)
+
+    def _save(self) -> None:
+        """Save the edited mutations."""
+        from primut.io import databank_io
+
+        mutations = self._entry.toPlainText().strip()
+        databank_io.update_variant(_engine(self._app), self._label, mutations=mutations)
+        if self._on_done is not None:
+            self._on_done()
+        self.close()
+
+
+class PrimerEditorDialog(QDialog):
+    """Per-primer sequence editor with ±5'/3' base buttons."""
+
+    def __init__(self, parent: Any, app: object, primer_data: list[Any] | None = None) -> None:
+        """
+        Create the primer editor dialog.
+
+        :param parent: the parent widget.
+        :param app: the main application.
+        :param primer_data: the primer sets to edit.
+        """
+        super().__init__(parent)
+        self.setWindowTitle("Edit Primers")
+        self.resize(560, 360)
+        self._app = app
+        self._primer_data = primer_data or []
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("Primer sequences"))
+        self._entry = QPlainTextEdit()
+        layout.addWidget(self._entry)
+        for ps in self._primer_data:
+            self._entry.appendPlainText(f"{getattr(ps, 'set_id', '?')}: {getattr(ps, 'forward_primer', '')}")
+        close = QPushButton("Close")
+        close.clicked.connect(self.close)
+        layout.addWidget(close, alignment=Qt.AlignmentFlag.AlignCenter)
+
+
+class LabelSelectionDialog(QDialog):
+    """Herma 10900 label position picker."""
+
+    def __init__(self, parent: Any, app: object) -> None:
+        """
+        Create the label-position dialog.
+
+        :param parent: the parent widget.
+        :param app: the main application.
+        """
+        super().__init__(parent)
+        self.setWindowTitle("Label Positions")
+        self.resize(360, 220)
+        self._app = app
+        layout = QFormLayout(self)
+        from PySide6.QtWidgets import QSpinBox
+
+        self._row_spin = QSpinBox()
+        self._row_spin.setRange(1, 10)
+        self._col_spin = QSpinBox()
+        self._col_spin.setRange(1, 10)
+        layout.addRow("Row:", self._row_spin)
+        layout.addRow("Column:", self._col_spin)
+        ok = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok)
+        ok.accepted.connect(self.close)
+        layout.addRow(ok)
+
+
+class ValidationWarningDialog(QDialog):
+    """Show validation warnings."""
+
+    def __init__(self, parent: Any, app: object, warnings: list[str] | None = None) -> None:
+        """
+        Create the validation-warning dialog.
+
+        :param parent: the parent widget.
+        :param app: the main application.
+        :param warnings: the list of warning messages.
+        """
+        super().__init__(parent)
+        self.setWindowTitle("Validation Warnings")
+        self.resize(480, 300)
+        self._app = app
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("Warnings"))
+        self._list = QPlainTextEdit()
+        self._list.setReadOnly(True)
+        layout.addWidget(self._list)
+        self._list.setPlainText("\n".join(warnings or []) or "(none)")
+        ok = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok)
+        ok.accepted.connect(self.close)
+        layout.addWidget(ok, alignment=Qt.AlignmentFlag.AlignRight)

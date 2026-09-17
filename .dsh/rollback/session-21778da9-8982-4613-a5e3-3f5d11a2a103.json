@@ -1,0 +1,335 @@
+{
+  "version": 2,
+  "sessionId": "session-21778da9-8982-4613-a5e3-3f5d11a2a103",
+  "cwd": "/lair/source/projects/science/bioinformatics/primut",
+  "updatedAt": 1789678978700,
+  "checkpoints": [
+    {
+      "turn": 1,
+      "commit": "744d26b9507a10e07998578c72e2193b5da773f0",
+      "parent": "744d26b9507a10e07998578c72e2193b5da773f0",
+      "time": 1789416019556,
+      "untracked": [],
+      "truncated": false,
+      "after": {
+        "commit": "4d9c16789302136c8524440bad93d651eb9b7bd5",
+        "time": 1789416514661
+      }
+    },
+    {
+      "turn": 2,
+      "commit": "7be5b75da88f3bf035594f8a95363f6cc48f31dd",
+      "parent": "4d9c16789302136c8524440bad93d651eb9b7bd5",
+      "time": 1789417022421,
+      "untracked": [],
+      "truncated": false,
+      "after": {
+        "commit": "21d53b0720d71569ad2e3da6bf747aab5f92ca68",
+        "time": 1789417595209
+      }
+    },
+    {
+      "turn": 3,
+      "commit": "197a8df9e78df6aba25cb54e3ed2234e33044a51",
+      "parent": "21d53b0720d71569ad2e3da6bf747aab5f92ca68",
+      "time": 1789417850025,
+      "untracked": [],
+      "truncated": false,
+      "after": {
+        "commit": "46c37c1c096004cf131032e4e46789327eee1645",
+        "time": 1789418121578
+      }
+    },
+    {
+      "turn": 4,
+      "commit": "689a167bc728cd511fa54036a6e308f066c094db",
+      "parent": "46c37c1c096004cf131032e4e46789327eee1645",
+      "time": 1789418208129,
+      "untracked": [],
+      "truncated": false,
+      "after": {
+        "commit": "b5ad2bc05d2a5fbee4490ffecd7287a115f2813a",
+        "time": 1789418486104
+      }
+    },
+    {
+      "turn": 5,
+      "commit": "964485ca92ffd6f7faac472a7fc1cbeb1ef2b3ae",
+      "parent": "b5ad2bc05d2a5fbee4490ffecd7287a115f2813a",
+      "time": 1789418535804,
+      "untracked": [],
+      "truncated": false,
+      "after": {
+        "commit": "d262b9002fb7494deadbe8a2b6b6bba0ab7e2c80",
+        "time": 1789418868860
+      }
+    },
+    {
+      "turn": 6,
+      "commit": "4bf537d57f3b28b72753e4bab04ca698079202cd",
+      "parent": "d262b9002fb7494deadbe8a2b6b6bba0ab7e2c80",
+      "time": 1789419069203,
+      "untracked": [],
+      "truncated": false,
+      "after": {
+        "commit": "f4e3cc4ae9f8edd5d5389c74208dd87e5a5e60ed",
+        "time": 1789419228961
+      }
+    },
+    {
+      "turn": 7,
+      "commit": "9f0a4636c644082ff77929a2cbf5e5ffec9d1460",
+      "parent": "f4e3cc4ae9f8edd5d5389c74208dd87e5a5e60ed",
+      "time": 1789419391094,
+      "untracked": [],
+      "truncated": false,
+      "after": {
+        "commit": "9fdbc688f12f9b3d16c12a1090cb2c106ee56342",
+        "time": 1789424404725
+      }
+    },
+    {
+      "turn": 8,
+      "commit": "bc038ca02e4e9709005d36ae9160a57962d8778f",
+      "parent": "9fdbc688f12f9b3d16c12a1090cb2c106ee56342",
+      "time": 1789454939378,
+      "untracked": [],
+      "truncated": false,
+      "after": {
+        "commit": "10a9da2480e83d4f2ce50efa52a01270b266e1cb",
+        "time": 1789455278649
+      }
+    },
+    {
+      "turn": 9,
+      "commit": "10a9da2480e83d4f2ce50efa52a01270b266e1cb",
+      "parent": "10a9da2480e83d4f2ce50efa52a01270b266e1cb",
+      "time": 1789455952569,
+      "untracked": [
+        "src/primut/__main__.py",
+        "src/primut/core/graph_svg.py",
+        "src/primut/gui/pages/selection_page.py",
+        "tests/test_graph_svg.py",
+        "tests/test_selection_page.py"
+      ],
+      "truncated": false,
+      "after": {
+        "commit": "ba2dc7954e2942459670da1a9121db55265a3242",
+        "time": 1789456139326
+      }
+    },
+    {
+      "turn": 10,
+      "commit": "ba2dc7954e2942459670da1a9121db55265a3242",
+      "parent": "ba2dc7954e2942459670da1a9121db55265a3242",
+      "time": 1789461404225,
+      "untracked": [
+        "src/primut/__main__.py",
+        "src/primut/core/graph_svg.py",
+        "src/primut/gui/pages/selection_page.py",
+        "src/primut/gui/tkinit.py",
+        "tests/test_graph_svg.py",
+        "tests/test_selection_page.py"
+      ],
+      "truncated": false,
+      "after": {
+        "commit": "4e61abd6aed0c20d55ccaecf731e8492bee08ec5",
+        "time": 1789461784289
+      }
+    },
+    {
+      "turn": 11,
+      "commit": "4e61abd6aed0c20d55ccaecf731e8492bee08ec5",
+      "parent": "4e61abd6aed0c20d55ccaecf731e8492bee08ec5",
+      "time": 1789499516280,
+      "untracked": [
+        "src/primut/__main__.py",
+        "src/primut/core/graph_svg.py",
+        "src/primut/gui/pages/selection_page.py",
+        "src/primut/gui/tkinit.py",
+        "tests/test_graph_svg.py",
+        "tests/test_selection_page.py"
+      ],
+      "truncated": false,
+      "after": {
+        "commit": "b16dd94866576a1ceec3bf5dbe92c652ed62e744",
+        "time": 1789500223881
+      }
+    },
+    {
+      "turn": 12,
+      "commit": "c194564649151e9c40d1a4f1ea2ac4cea7ed8d8c",
+      "parent": "b16dd94866576a1ceec3bf5dbe92c652ed62e744",
+      "time": 1789500756213,
+      "untracked": [],
+      "truncated": false,
+      "after": {
+        "commit": "bc4e23ea34c546fe9dddf045700dfd911d57c1d9",
+        "time": 1789504963244
+      }
+    },
+    {
+      "turn": 13,
+      "commit": "5ba8cfc9b671cf881f07aa2d36bc3d9a6c1d0bd3",
+      "parent": "bc4e23ea34c546fe9dddf045700dfd911d57c1d9",
+      "time": 1789541725893,
+      "untracked": [],
+      "truncated": false,
+      "after": {
+        "commit": "3e1d93a3a3ff64624625c352a49e405e887bc9d4",
+        "time": 1789672889738
+      }
+    },
+    {
+      "turn": 14,
+      "commit": "db42ae767649830fc6b81d942bb02d0d8bed5b7a",
+      "parent": "3e1d93a3a3ff64624625c352a49e405e887bc9d4",
+      "time": 1789673076195,
+      "untracked": [],
+      "truncated": false,
+      "after": {
+        "commit": "2dfa37d7776ea53399f3ac61149a180a551d1bb4",
+        "time": 1789673151117
+      }
+    },
+    {
+      "turn": 15,
+      "commit": "7453cabf7126c32ea8a2ea97d7d89ceedbe82cc9",
+      "parent": "2dfa37d7776ea53399f3ac61149a180a551d1bb4",
+      "time": 1789673234269,
+      "untracked": [],
+      "truncated": false,
+      "after": {
+        "commit": "889e7a124a003fced19410634a30a8a3a688a6fd",
+        "time": 1789674398061
+      }
+    },
+    {
+      "turn": 16,
+      "commit": "6af60508052b29d6d7bd0f327c680f7c45b268d0",
+      "parent": "889e7a124a003fced19410634a30a8a3a688a6fd",
+      "time": 1789674623976,
+      "untracked": [
+        "docs/primut.core.rst",
+        "docs/primut.gui.pages.rst",
+        "docs/primut.gui.rst",
+        "docs/primut.io.rst"
+      ],
+      "truncated": false,
+      "after": {
+        "commit": "9d5591e385d58752cea4ef8d64d0dc3eb5b69534",
+        "time": 1789674777329
+      }
+    },
+    {
+      "turn": 17,
+      "commit": "9d5591e385d58752cea4ef8d64d0dc3eb5b69534",
+      "parent": "9d5591e385d58752cea4ef8d64d0dc3eb5b69534",
+      "time": 1789674862074,
+      "untracked": [
+        "docs/primut.core.rst",
+        "docs/primut.gui.pages.rst",
+        "docs/primut.gui.rst",
+        "docs/primut.io.rst"
+      ],
+      "truncated": false,
+      "after": {
+        "commit": "604c34a492daf8043115ba79332d63b0a5530b94",
+        "time": 1789675494887
+      }
+    },
+    {
+      "turn": 18,
+      "commit": "28775e5add9f36dac08e66c5a2d6c7da02b851b9",
+      "parent": "604c34a492daf8043115ba79332d63b0a5530b94",
+      "time": 1789675632974,
+      "untracked": [
+        "docs/primut.core.rst",
+        "docs/primut.gui.pages.rst",
+        "docs/primut.gui.rst",
+        "docs/primut.io.rst"
+      ],
+      "truncated": false,
+      "after": {
+        "commit": "3dac23c6f74830696db54e90dc360c27a0817e38",
+        "time": 1789675962517
+      }
+    },
+    {
+      "turn": 19,
+      "commit": "1459a8836f9280435be7bc20f5966b8e14b4b6f2",
+      "parent": "3dac23c6f74830696db54e90dc360c27a0817e38",
+      "time": 1789676039976,
+      "untracked": [
+        "docs/primut.core.rst",
+        "docs/primut.gui.pages.rst",
+        "docs/primut.gui.rst",
+        "docs/primut.io.rst",
+        "src/primut/gui/display.py"
+      ],
+      "truncated": false,
+      "after": {
+        "commit": "190b44868fef062e759bf9b43ae63d16c8e2273d",
+        "time": 1789676280972
+      }
+    },
+    {
+      "turn": 20,
+      "commit": "18165bc4588507c1f0b6e7ee9a254faad6ceb784",
+      "parent": "190b44868fef062e759bf9b43ae63d16c8e2273d",
+      "time": 1789676336405,
+      "untracked": [
+        "docs/primut.core.rst",
+        "docs/primut.gui.pages.rst",
+        "docs/primut.gui.rst",
+        "docs/primut.io.rst",
+        "src/primut/gui/display.py"
+      ],
+      "truncated": false,
+      "after": {
+        "commit": "4829f7d06593bb3ffc05a7ed2382cfef17d7ba91",
+        "time": 1789676899258
+      }
+    },
+    {
+      "turn": 21,
+      "commit": "4829f7d06593bb3ffc05a7ed2382cfef17d7ba91",
+      "parent": "4829f7d06593bb3ffc05a7ed2382cfef17d7ba91",
+      "time": 1789677007815,
+      "untracked": [
+        ".github/workflows/build.yml",
+        "docs/primut.core.rst",
+        "docs/primut.gui.pages.rst",
+        "docs/primut.gui.rst",
+        "docs/primut.io.rst",
+        "src/primut/gui/display.py"
+      ],
+      "truncated": false,
+      "after": {
+        "commit": "7bb7771aa32076edc70ea9faf3f7cef956627c94",
+        "time": 1789677235317
+      }
+    },
+    {
+      "turn": 22,
+      "commit": "77bb907c2edf5527c929e0c6dc9fdfa5211db807",
+      "parent": "7bb7771aa32076edc70ea9faf3f7cef956627c94",
+      "time": 1789677844021,
+      "untracked": [
+        ".github/workflows/build.yml",
+        "docs/primut.core.rst",
+        "docs/primut.gui.pages.rst",
+        "docs/primut.gui.rst",
+        "docs/primut.io.rst",
+        "src/primut/gui/display.py"
+      ],
+      "truncated": false,
+      "after": {
+        "commit": "8a9c3144244be8e326e347f513872f4a758720ef",
+        "time": 1789678978559
+      }
+    }
+  ],
+  "rolls": [],
+  "undos": []
+}

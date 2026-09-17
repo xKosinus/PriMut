@@ -1,0 +1,59 @@
+name: Build standalone executable
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: PyCrucible build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # PyCrucible builds a native binary (no cross-compilation), so each
+        # OS runner produces the executable for that platform.
+        include:
+          - os: ubuntu-latest
+            artifact: primut-linux-x86_64
+          - os: windows-latest
+            artifact: primut-windows-x86_64
+          - os: macos-latest
+            artifact: primut-macos-aarch64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          # Match the project's pinned Python so the embedded environment is
+          # reproducible.
+          python-version: "3.13"
+
+      # Install the packaging group (pycrucible) plus the project so the
+      # embedded binary bundles the runtime dependencies.
+      - name: Sync dependencies
+        run: uv sync --group packaging --frozen
+        shell: bash
+
+      # Build the standalone executable. `--embed .` points PyCrucible at the
+      # project root (which holds pyproject.toml + uv.lock). `--uv-path` uses
+      # the uv installed by setup-uv so no separate uv download is needed.
+      - name: Build standalone executable
+        run: >
+          uv run --frozen pycrucible
+          --embed .
+          -o dist/primut-${{ matrix.os }}
+          --uv-path "$(which uv)"
+        shell: bash
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/primut-${{ matrix.os }}
+          if-no-files-found: error
