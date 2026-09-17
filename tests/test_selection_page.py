@@ -78,22 +78,22 @@ class TestImports:
 
 class TestDisplayProbe:
     def test_diagnosis_api_exists(self) -> None:
-        from primut.gui import tkinit
+        from primut.gui import display
 
-        assert callable(tkinit.check_display)
-        assert callable(tkinit.diagnose_display)
-        assert callable(tkinit._probe_render)
-        assert callable(tkinit._display_env_present)
+        assert callable(display.check_display)
+        assert callable(display.diagnose_display)
+        assert callable(display._probe_render)
+        assert callable(display._display_env_present)
 
     def test_no_display_unusable(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # With no DISPLAY/WAYLAND_DISPLAY and on a non-mac/win platform, the
-        # diagnosis reports no display (usable == False) without opening Tk.
+        # diagnosis reports no display (usable == False) without opening Qt.
         import sys as _sys
 
         monkeypatch.delenv("DISPLAY", raising=False)
         monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
         monkeypatch.setattr(_sys, "platform", "linux", raising=False)
-        from primut.gui.tkinit import diagnose_display
+        from primut.gui.display import diagnose_display
 
         diagnosis = diagnose_display()
         assert diagnosis.has_display is False
@@ -105,7 +105,7 @@ class TestDisplayProbe:
         monkeypatch.delenv("DISPLAY", raising=False)
         monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
         monkeypatch.setattr(_sys, "platform", "linux", raising=False)
-        from primut.gui.tkinit import check_display
+        from primut.gui.display import check_display
 
         assert check_display() == 1
 

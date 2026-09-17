@@ -894,7 +894,7 @@ class MutagenesisApp(QMainWindow):
 - `primut` (no flag) → **launches the GUI**: `check_display()` (pre-flight probe) then a `QApplication` + `MutagenesisApp()`, and runs the Qt event loop (`QApplication.exec()`), starting on the **selection (home) page**.
 - `primut --cli` → **the headless CLI** (`primer` / `protocol` / `export` / `check-display` subcommands), for scripted use.
 
-A **pre-flight display probe** (`check_display` / `diagnose_display` in `primut/gui/tkinit.py`) runs before the window is created: it confirms a display is present and that Qt can open a window on it (falling back to Qt's `offscreen` platform so a headless Qt still reports success). If no usable display is available, the launcher degrades to a clear message and a non-zero exit code.
+A **pre-flight display probe** (`check_display` / `diagnose_display` in `primut/gui/display.py`) runs before the window is created: it confirms a display is present and that Qt can open a window on it (falling back to Qt's `offscreen` platform so a headless Qt still reports success). If no usable display is available, the launcher degrades to a clear message and a non-zero exit code.
 
 > **Why PySide6:** Qt 6 is the official, fully-supported, cross-platform (Windows/macOS/Linux) choice for modern Python desktop apps. It provides a mature event-driven model, native SVG rendering (`QSvgRenderer`), first-class multithreading (`QThread` + signals), a `QPalette`/QSS theming system, and an `offscreen` platform plugin that lets the entire GUI be constructed and tested headlessly in CI. Because Qt manages its own threading and display lifecycle, the GUI does not depend on a particular X server build.
 
@@ -905,7 +905,7 @@ A **pre-flight display probe** (`check_display` / `diagnose_display` in `primut/
 ```python
 # primut/main.py
 def launch_gui() -> int:
-    from primut.gui.tkinit import check_display
+    from primut.gui.display import check_display
     if check_display() != 0:
         return 1
     try:

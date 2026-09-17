@@ -37,7 +37,7 @@ def launch_gui() -> int:
 
     :return: the process exit code (0 on a clean window close, 1 if unusable).
     """
-    from primut.gui.tkinit import check_display
+    from primut.gui.display import check_display
 
     if check_display() != 0:
         return 1
@@ -197,7 +197,7 @@ def _cmd_check_display(_args: argparse.Namespace) -> int:
     :param _args: the (unused) parsed arguments.
     :return: ``0`` if the display is usable, ``1`` otherwise.
     """
-    from primut.gui.tkinit import diagnose_display
+    from primut.gui.display import diagnose_display
 
     diagnosis = diagnose_display()
     print(diagnosis.message())
