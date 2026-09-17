@@ -16,6 +16,7 @@ from typing import Any
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QFrame,
+    QHBoxLayout,
     QLabel,
     QMainWindow,
     QPushButton,
@@ -86,8 +87,11 @@ class MutagenesisApp(QMainWindow):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
+        # body is a horizontal arrangement: [sidebar | page stack]. The stack
+        # takes all remaining width so the content fills the window (no void
+        # to the right of the content).
         body = QWidget()
-        body_layout = QVBoxLayout(body)
+        body_layout = QHBoxLayout(body)
         body_layout.setContentsMargins(0, 0, 0, 0)
         body_layout.setSpacing(0)
 
