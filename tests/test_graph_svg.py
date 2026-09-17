@@ -18,16 +18,25 @@ def test_primer_design_svg() -> None:
     svg = graph_svg.primer_design_svg(get_palette(ColorScheme.DARK))
     _assert_well_formed(svg)
     assert "mutation site" in svg
-    assert "forward primer" in svg
-    assert "reverse primer" in svg
-    assert "target gene" in svg
+    assert "Fwd primer" in svg
+    assert "Rev primer" in svg
+    assert "WT template" in svg
+    # Duplex DNA: base-pair rungs (A/T/G/C letters) and 5'/3' direction labels.
+    assert "5′" in svg and "3′" in svg
+    import re
+
+    assert re.search(r">[ATGC]<", svg)
 
 
 def test_build_order_svg() -> None:
     svg = graph_svg.build_order_svg(get_palette(ColorScheme.DARK))
     _assert_well_formed(svg)
-    assert "intermediate" in svg
-    assert "reuse" in svg
+    assert "WT (start)" in svg
+    assert "Intermediate" in svg
+    assert "Variant A" in svg
+    # Edges are labelled with the mutations added at each step.
+    assert "N123G" in svg
+    assert "K2N" in svg
     # The shared intermediate is dashed to signal reuse.
     assert "stroke-dasharray" in svg
 
@@ -35,9 +44,11 @@ def test_build_order_svg() -> None:
 def test_slice_svg() -> None:
     svg = graph_svg.slice_svg(get_palette(ColorScheme.DARK))
     _assert_well_formed(svg)
-    assert "overlap" in svg
-    assert "frag 1" in svg
-    assert "ring" in svg
+    assert "Fragment 1" in svg
+    assert "Fragment 2" in svg
+    assert "complementary overlap" in svg
+    assert "ligation" in svg
+    assert "plasmid" in svg
 
 
 def test_all_schemes_render() -> None:

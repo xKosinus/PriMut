@@ -14,15 +14,15 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import QObject, QRectF, Qt, QThread, Signal
-from PySide6.QtGui import QPainter, QPixmap
+from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QFrame,
     QLabel,
     QPlainTextEdit,
     QScrollArea,
-    QSizePolicy,
     QVBoxLayout,
+    QWidget,
 )
 
 if TYPE_CHECKING:
@@ -194,14 +194,18 @@ class StatusBadge(QLabel):
             self.setStyleSheet("QLabel { background: transparent; }")
 
 
-class SvgImageWidget(QLabel):
+class SvgImageWidget(QWidget):
     """
-    A label that renders an SVG document as an embedded image.
+    A clickable widget that renders an SVG document as an embedded image.
 
     Uses Qt's native SVG support (``QtSvg``/``QSvgRenderer``) to rasterise the
-    SVG into a ``QPixmap``. This is a first-class Qt feature, so it works
-    reliably across all platforms (no external rasteriser required).
+    SVG into a ``QPixmap``. A ``clicked`` signal is emitted when the user
+    presses a mouse button over the image, which lets the selection page use
+    the strategy diagrams as module selectors. A ``hovered`` visual cue
+    (border highlight) signals that the image is interactive.
     """
+
+    clicked = Signal()
 
     def __init__(self, svg: str = "", width: int = 460, height: int = 250, parent: Any = None) -> None:
         """
@@ -215,8 +219,14 @@ class SvgImageWidget(QLabel):
         super().__init__(parent)
         self._width = width
         self._height = height
-        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._pixmap = QPixmap()
+        self._hover = False
+        self.setFixedSize(self._width, self._height)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._label = QLabel(self)
+        self._label.setGeometry(0, 0, self._width, self._height)
+        self._label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._label.setStyleSheet("background: transparent;")
         if svg:
             self.set_svg(svg)
 
@@ -232,4 +242,41 @@ class SvgImageWidget(QLabel):
         painter = QPainter(pixmap)
         renderer.render(painter, QRectF(0, 0, self._width, self._height))
         painter.end()
-        self.setPixmap(pixmap)
+        self._pixmap = pixmap
+        self._label.setPixmap(pixmap)
+        self.update()
+
+    def mousePressEvent(self, event: Any) -> None:
+        """Emit ``clicked`` on a left-button mouse press."""
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+        # Forward only genuine Qt mouse events to the base implementation.
+        from PySide6.QtGui import QMouseEvent
+
+        if isinstance(event, QMouseEvent):
+            super().mousePressEvent(event)
+
+    def enterEvent(self, event: Any) -> None:
+        """Enter hover state."""
+        self._hover = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event: Any) -> None:
+        """Leave hover state."""
+        self._hover = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event: Any) -> None:
+        """Paint a hover-highlight border when the mouse is over the image."""
+        from PySide6.QtGui import QPen
+
+        painter = QPainter(self)
+        if self._hover:
+            pen = QPen()
+            pen.setWidth(2)
+            pen.setColor(QColor(255, 255, 255, 90))
+            painter.setPen(pen)
+            painter.drawRect(1, 1, self._width - 2, self._height - 2)
+        super().paintEvent(event)

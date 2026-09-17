@@ -8,7 +8,7 @@ for a given task. It is the first page shown on startup.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -101,23 +101,30 @@ class SelectionPage(ScrollableFrame):
         layout.addWidget(intro, alignment=Qt.AlignmentFlag.AlignLeft)
 
         # Three diagram cards in a row (primer design, build order, SLiCE).
+        # Each diagram is clickable and acts as a module selector: clicking it
+        # opens the matching page.
+        diagram_hint = QLabel("Click a diagram to open that module")
+        diagram_hint.setStyleSheet(f"color: {palette.fg_secondary}; font-size: 11px; font-style: italic;")
+        layout.addWidget(diagram_hint, alignment=Qt.AlignmentFlag.AlignLeft)
+
         diagram_row = QWidget()
         row_layout = QHBoxLayout(diagram_row)
         row_layout.setContentsMargins(0, 0, 0, 0)
-        row_layout.setSpacing(8)
-        diagram_specs = [
-            ("Primer design", graph_svg.primer_design_svg),
-            ("Build order", graph_svg.build_order_svg),
-            ("SLiCE assembly", graph_svg.slice_svg),
-        ]
-        for caption, fn in diagram_specs:
+        row_layout.setSpacing(10)
+        diagram_specs: tuple[tuple[str, Any, str], ...] = (
+            ("Primer design", graph_svg.primer_design_svg, "PrimerPage"),
+            ("Build order", graph_svg.build_order_svg, "InputPage"),
+            ("SLiCE assembly", graph_svg.slice_svg, "SlicePage"),
+        )
+        for caption, fn, target in diagram_specs:
             card = QFrame()
             card_layout = QVBoxLayout(card)
             card_layout.setContentsMargins(8, 6, 8, 6)
             cap_label = QLabel(caption)
-            cap_label.setStyleSheet(f"color: {palette.fg}; font-size: 12px; font-weight: bold;")
+            cap_label.setStyleSheet(f"color: {palette.fg}; font-size: 13px; font-weight: bold;")
             card_layout.addWidget(cap_label)
-            widget = SvgImageWidget(fn(svg_palette), width=340, height=210)
+            widget = SvgImageWidget(fn(svg_palette), width=380, height=260)
+            widget.clicked.connect(lambda _=False, t=target: self._go(t))
             card_layout.addWidget(widget, alignment=Qt.AlignmentFlag.AlignHCenter)
             row_layout.addWidget(card, 1)
         layout.addWidget(diagram_row)

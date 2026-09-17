@@ -59,8 +59,8 @@ class MutagenesisApp(QMainWindow):
         """Create and build the application window."""
         super().__init__()
         self.setWindowTitle("PriMut — Site-Directed Mutagenesis Planner")
-        self.resize(1100, 720)
-        self.setMinimumSize(900, 600)
+        self.resize(1280, 780)
+        self.setMinimumSize(1000, 640)
 
         self.config_manager = ConfigManager()
         self.engine: Engine = get_engine()
@@ -91,14 +91,14 @@ class MutagenesisApp(QMainWindow):
         body_layout.setContentsMargins(0, 0, 0, 0)
         body_layout.setSpacing(0)
 
-        # Sidebar
+        # Sidebar (narrow, so the content area is wide for the diagrams)
         self._sidebar = QFrame()
-        self._sidebar.setFixedWidth(210)
+        self._sidebar.setFixedWidth(168)
         self._sidebar.setObjectName("Sidebar")
         self._sidebar.setStyleSheet(f"QFrame#Sidebar {{ background: {self.active_palette.bg_secondary}; }}")
         side_layout = QVBoxLayout(self._sidebar)
-        side_layout.setContentsMargins(12, 16, 12, 16)
-        side_layout.setSpacing(4)
+        side_layout.setContentsMargins(8, 16, 8, 16)
+        side_layout.setSpacing(3)
 
         title = QLabel("PriMut")
         title.setStyleSheet(f"color: {self.active_palette.fg}; font-size: 20px; font-weight: bold;")

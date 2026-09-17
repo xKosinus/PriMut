@@ -15,6 +15,22 @@ from primut.gui.app import MutagenesisApp
 from primut.gui.theme import ColorScheme
 
 
+class _StubMouseEvent:
+    """A minimal stand-in for ``QMouseEvent`` exposing ``button()``."""
+
+    def __init__(self, button: object) -> None:
+        """
+        Create the stub event.
+
+        :param button: the ``Qt.MouseButton`` to report from ``button()``.
+        """
+        self._button = button
+
+    def button(self) -> object:
+        """Return the reported mouse button."""
+        return self._button
+
+
 @pytest.fixture
 def qapp() -> QApplication:
     """Create (or reuse) a single offscreen QApplication for the tests."""
@@ -80,5 +96,31 @@ def test_svg_widget_renders(qapp) -> None:
     palette = get_palette(ColorScheme.DARK)
     svg = graph_svg.primer_design_svg(palette)
     widget = SvgImageWidget(svg, width=300, height=150)
-    assert widget.pixmap() is not None
-    assert widget.pixmap().width() == 300
+    # The inner label holds the rasterised pixmap.
+    assert widget._label.pixmap() is not None
+    assert widget._label.pixmap().width() == 300
+
+
+def test_svg_widget_emits_clicked(qapp) -> None:
+    """A left-button mouse press on the SvgImageWidget emits the clicked signal."""
+    from PySide6.QtCore import Qt
+
+    from primut.gui.widgets import SvgImageWidget
+
+    widget = SvgImageWidget(width=100, height=100)
+    fired: list[bool] = []
+    widget.clicked.connect(lambda: fired.append(True))
+    # Simulate a left-button press by calling the handler with a stub event.
+    widget.mousePressEvent(_StubMouseEvent(Qt.MouseButton.LeftButton))
+    assert fired == [True]
+
+
+def test_selection_diagrams_are_module_selectors(app_instance) -> None:
+    """The selection page exposes three clickable diagram module selectors."""
+    from primut.gui.pages.selection_page import SelectionPage
+    from primut.gui.widgets import SvgImageWidget
+
+    page = app_instance._page("SelectionPage")
+    assert isinstance(page, SelectionPage)
+    diagrams = page.findChildren(SvgImageWidget)
+    assert len(diagrams) == 3
