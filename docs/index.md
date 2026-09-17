@@ -1,4 +1,4 @@
-# Welcome to  documentation!
+# Welcome to PriMut documentation!
 
 ```{include} ../README.md
 
@@ -20,6 +20,15 @@ usage
 
 changelog
 contributing
+```
+
+```{toctree}
+:caption: Development
+:maxdepth: 2
+
+development/PriMut_architecture
+development/PriMut_software_specification
+development/PriMut_manual_test_checklist
 ```
 
 ```{toctree}

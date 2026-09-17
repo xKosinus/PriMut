@@ -1,107 +1,146 @@
-# Readme of 
+# PriMut
 
+**PriMut** is a tool for planning **site-directed mutagenesis (SDM)** experiments.
+It takes a wild-type DNA sequence and a set of target mutations and produces:
 
+- **SDM primer pairs** for each mutation (Kunkel-style overlap-extension, Q5),
+- an optimised **build order** that reuses shared intermediate constructs so the
+  same mutation is introduced only once, and
+- a printable **protocol** (self-contained HTML, PDF, and machine-readable JSON).
+
+PriMut ships a modern, reactive **PySide6 (Qt 6) desktop GUI** and a fully
+featured **command-line interface** for headless / scripted use.
+
+> Python 3.13 · built and managed with [`uv`](https://docs.astral.sh/uv/)
 
 ---
 
-## Getting started
+## Features
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+- **Primer design** — design forward/reverse SDM primers with flanking regions and
+  melting-temperature (Tm) targets for one or many mutations.
+- **Build-order optimisation** — a greedy planner reuses existing constructs from
+  the variant databank and batches mutations to minimise the number of reactions.
+- **SLiCE / Gibson assembly** — design assembly primers with overlapping ends, and
+  a plasmid/fragment annotator.
+- **Two protocol modes** — *standard* (overnight culture → plasmid isolation →
+  template) and *colony-based* (use colonies directly as PCR template).
+- **Colourblind-safe GUI** — seven colour schemes (incl. CVD-safe palettes); no
+  information is conveyed by colour alone.
+- **Headless CLI** — run any workflow without a display; diagnose the display with
+  `primut --cli check-display`.
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+## Architecture overview
 
-## Add your files
-
-- [ ] [Create](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#create-a-file) or [upload](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#upload-a-file) files
-- [ ] [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-a-file-using-the-command-line) or push an existing Git repository with the following command:
+The code is organised in three layers under `src/primut/`, kept deliberately
+GUI-free and I/O-free where possible so each layer can be tested in isolation:
 
 ```
-cd existing_repo
-git remote add origin https://gitlab.com/opensourcelab/software-dev/copier-pypackage.git
-git branch -M main
-git push -uf origin main
+src/primut/
+├── core/        # Pure business logic (no GUI, no I/O)
+│   ├── sequence.py         # sequence normalisation, Tm, reverse complement
+│   ├── mutation.py         # mutation parsing / normalisation
+│   ├── alignment.py        # (BioPython-backed) alignment helpers
+│   ├── primer_design.py    # SDM primer generation
+│   ├── slice_design.py     # SLiCE / Gibson assembly primer design
+│   ├── build_order.py      # build-order optimiser (greedy, reuse-based)
+│   ├── plasmid_annotate.py # plasmid / fragment annotation
+│   ├── graph_svg.py        # pure-string SVG strategy diagrams (GUI-free)
+│   └── config.py           # user configuration persistence
+├── protocol_model.py       # serialisable Protocol data model (pydantic dataclasses)
+├── protocol.py             # export_protocol() -> HTML / PDF / JSON
+├── protocol_html.py        # self-contained HTML renderer
+├── protocol_pdf.py         # PDF renderer (reportlab)
+├── io/          # I/O layer (file + SQLite persistence)
+│   ├── fasta.py            # FASTA reading / writing
+│   ├── primer_io.py        # primer set JSON / CSV
+│   ├── databank_io.py      # variant databank load / save
+│   ├── wt_io.py            # wild-type sequence persistence
+│   └── db.py               # SQLModel engine / session
+├── gui/         # PySide6 (Qt 6) desktop GUI
+│   ├── app.py              # QMainWindow, navigation, background workers
+│   ├── theme.py            # colour schemes, CVD simulation, QSS
+│   ├── widgets.py          # Worker, SvgImageWidget, WrappingLabel, …
+│   ├── display.py          # pre-flight Qt display diagnosis
+│   ├── dialogs.py          # modal dialogs
+│   └── pages/              # one page per task (selection, input, primer, …)
+└── main.py      # entry point: GUI by default, `--cli` for the command line
 ```
 
-## Integrate with your tools
+**Data flow:** `io` reads the WT sequence + target mutations → `core.primer_design`
+builds primer sets → `core.build_order` plans the protocol into a
+`Protocol` model → `protocol` renders it to HTML/PDF/JSON. The GUI and the CLI are
+thin front-ends over the same core + model + exporters.
 
-- [ ] [Set up project integrations](https://gitlab.com/opensourcelab/software-dev/copier-pypackage/-/settings/integrations)
-
-## Collaborate with your team
-
-- [ ] [Invite team members and collaborators](https://docs.gitlab.com/ee/user/project/members/)
-- [ ] [Create a new merge request](https://docs.gitlab.com/ee/user/project/merge_requests/creating_merge_requests.html)
-- [ ] [Automatically close issues from merge requests](https://docs.gitlab.com/ee/user/project/issues/managing_issues.html#closing-issues-automatically)
-- [ ] [Enable merge request approvals](https://docs.gitlab.com/ee/user/project/merge_requests/approvals/)
-- [ ] [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
-
-## Test and Deploy
-
-Use the built-in continuous integration in GitLab.
-
-- [ ] [Get started with GitLab CI/CD](https://docs.gitlab.com/ee/ci/quick_start/)
-- [ ] [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/ee/user/application_security/sast/)
-- [ ] [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/ee/topics/autodevops/requirements.html)
-- [ ] [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/ee/user/clusters/agent/)
-- [ ] [Set up protected environments](https://docs.gitlab.com/ee/ci/environments/protected_environments.html)
-
-***
-
-# Editing this README
-
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
-
-## Suggestions for a good README
-
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
-
-## Name
-Choose a self-explaining name for your project.
-
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
-
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
-
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+A full module diagram and data-flow description live in
+[`docs/development/PriMut_architecture.md`](docs/development/PriMut_architecture.md).
 
 ## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
 
-e.g. 
-
-The recommended way to install the package is using uv:
+The project is managed with `uv`. From the repository root:
 
 ```bash
-uv pip install 
+uv sync            # install runtime + dev dependencies into .venv
 ```
-Alternatively, you can also install it using pip:
+
+To install the package (editable) for use:
+
 ```bash
-pip install 
+uv sync --all-extras
 ```
+
+> **Python 3.13** is required (`requires-python == "3.13.*"`).
 
 ## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+### Command line
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+`primut` with no arguments opens the GUI; `primut --cli <command>` runs the headless
+CLI.
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
+```bash
+# Design SDM primers
+primut --cli primer --template wt.fasta --mutations "N123G,L58A" --output-dir out/
 
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
+# Plan a full mutagenesis protocol (exports HTML + PDF + JSON)
+primut --cli protocol \
+    --template wt.fasta \
+    --variants variants.txt \
+    --prefix "3FCR-4M-" \
+    --skip-databank \
+    --output-dir out/
 
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
+# Re-export a protocol from its JSON
+primut --cli export --input out/protocol_data.json --output-dir out/ --format all
 
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
+# Diagnose whether a display is available for the GUI
+primut --cli check-display
+```
+
+### GUI
+
+```bash
+primut                 # or: python -m primut
+```
+
+The GUI opens on a **selection (home) page** with clickable strategy diagrams
+(primer design, build order, SLiCE assembly) that jump to the matching module.
+
+See [docs/usage.md](docs/usage.md) for details.
+
+## Development
+
+```bash
+uv sync --group dev          # install dev tools (ruff, mypy, pytest)
+uv run ruff check src/primut/ tests/
+uv run ruff format src/primut/ tests/
+uv run mypy src/primut/
+uv run pytest                # runs the full suite with coverage
+uv build                     # build wheel + sdist into dist/
+```
+
+See [docs/installation.md](docs/installation.md) for a full development setup.
 
 ## License
-For open source projects, say how it is licensed.
 
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+GNU General Public License v3 — see [`pyproject.toml`](pyproject.toml).

@@ -12,7 +12,7 @@ from sphinx.ext import apidoc
 # -- Project information -----------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#project-information
 
-project = ""
+project = "PriMut"
 copyright = "2026, mark doerr"
 author = "mark doerr"
 release = "0.0.0"
@@ -157,10 +157,10 @@ man_pages = [
 #  dir menu entry, description, category)
 texinfo_documents = [
     (master_doc, '',
-     ' Documentation',
+     'PriMut Documentation',
      author,
      '',
-     'One line description of project.',
+     'Site-directed mutagenesis experiment planning with a modern GUI',
      'Miscellaneous'),
 ]
 
