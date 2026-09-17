@@ -22,7 +22,7 @@ from primut.io import primer_io
 from primut.io.databank_io import load_databank
 from primut.io.db import get_engine
 from primut.io.fasta import read_fasta_first
-from primut.protocol import export_protocol
+from primut.protocol import HTML_FILENAME, JSON_FILENAME, PDF_FILENAME, export_protocol
 from primut.protocol_model import Protocol, from_dict
 
 
@@ -173,20 +173,24 @@ def _cmd_export(args: argparse.Namespace) -> int:
         protocol = Protocol()
 
     fmt = args.format
-    result = export_protocol(
-        protocol,
-        args.output_dir,
-        html=fmt in ("html", "all"),
-        pdf=fmt in ("pdf", "all"),
-        json=fmt in ("json", "all"),
-    )
-    print(f"Exported protocol → {args.output_dir}")
-    if result.html_path and result.html_path.exists():
-        print(f"  HTML: {result.html_path}")
-    if result.pdf_path and result.pdf_path.exists():
-        print(f"  PDF:  {result.pdf_path}")
-    if result.json_path and result.json_path.exists():
-        print(f"  JSON: {result.json_path}")
+    out_dir = Path(args.output_dir)
+    # Map each requested format to the file the exporter writes for it.
+    wanted = {
+        "html": fmt in ("html", "all"),
+        "pdf": fmt in ("pdf", "all"),
+        "json": fmt in ("json", "all"),
+    }
+    export_protocol(protocol, out_dir, html=wanted["html"], pdf=wanted["pdf"], json=wanted["json"])
+    print(f"Exported protocol → {out_dir}")
+    # ``ExportResult.html_path`` holds the *primary* path (which may be the PDF
+    # or JSON file when HTML is disabled), so report each format by its own
+    # dedicated path rather than the primary one.
+    if wanted["html"] and (out_dir / HTML_FILENAME).exists():
+        print(f"  HTML: {out_dir / HTML_FILENAME}")
+    if wanted["pdf"] and (out_dir / PDF_FILENAME).exists():
+        print(f"  PDF:  {out_dir / PDF_FILENAME}")
+    if wanted["json"] and (out_dir / JSON_FILENAME).exists():
+        print(f"  JSON: {out_dir / JSON_FILENAME}")
     return 0
 
 

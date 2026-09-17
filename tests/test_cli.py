@@ -129,3 +129,23 @@ class TestExportCommand:
         code = main(["--cli", "export", "--input", str(protocol_path), "--output-dir", str(out)])
         assert code == 0
         assert (out / "mutagenesis_protocol.html").exists()
+
+    def test_export_json_only_writes_and_reports_json(self, tmp_path: Path, capsys: object) -> None:
+        # ``--format json`` must write only the JSON file and report it as JSON,
+        # not mislabel the primary (JSON) path as HTML.
+
+        from primut.protocol_model import Protocol
+
+        protocol = Protocol()
+        protocol_path = tmp_path / "proto.json"
+        protocol_path.write_text(protocol.to_json(), encoding="utf-8")
+        out = tmp_path / "ej"
+        code = main(["--cli", "export", "--input", str(protocol_path), "--output-dir", str(out), "--format", "json"])
+        assert code == 0
+        assert (out / "protocol_data.json").exists()
+        assert not (out / "mutagenesis_protocol.html").exists()
+        captured = capsys.readouterr()
+        assert "JSON:" in captured.out
+        assert "HTML:" not in captured.out
+        # The reported JSON path is the real JSON file, not the HTML filename.
+        assert "mutagenesis_protocol.html" not in captured.out
