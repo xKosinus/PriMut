@@ -95,3 +95,12 @@ class TestSplitAndCount:
         dna = "ATGAAAGCTTCTACGAGTTGAG"
         mutated = apply_mutations(dna, [("K", 2, "N")])
         assert mutated != dna
+
+    def test_out_of_range_mutation_does_not_extend(self) -> None:
+        """A mutation whose offset lands past the end must not change the length."""
+        dna = "ATGAAAGCT"  # 3 codons
+        # Position 10 with a 30-codon flank offset lands far beyond the sequence.
+        mutated = apply_mutations(dna, [("K", 10, "N")], flank_size_codons=30)
+        assert len(mutated) == len(dna)
+        # count_nt_changes must not raise a zip() length error.
+        assert count_nt_changes(dna, [("K", 10, "N")], flank_size_codons=30) == 0

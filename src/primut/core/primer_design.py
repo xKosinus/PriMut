@@ -293,29 +293,56 @@ class PrimerGenerator:
     # Main entry point
     # ------------------------------------------------------------------
 
+    def prepare_template(self, dna: str) -> tuple[str, int]:
+        """
+        Normalise the template and report the CDS start offset.
+
+        The generator's codon arithmetic assumes the CDS starts at codon
+        ``flank_size_codons`` (i.e. the template is ``flank + CDS + stop +
+        flank``). A bare CDS (starting with ATG at the very beginning) has no
+        flanks, so this method detects that case and reports a CDS offset of 0,
+        letting primers extend into the coding sequence itself.
+
+        :param dna: the user-supplied template (with or without flanks).
+        :return: ``(template, flank_size_codons)`` — the template to use and the
+            codon offset of the CDS start within it.
+        """
+        seq = dna.upper().strip()
+        expected_atg = self.flank_size_bases
+        # If the CDS start codon (ATG) sits at the expected offset, the template
+        # already carries flanks — use it as-is.
+        if len(seq) > expected_atg + 3 and seq[expected_atg : expected_atg + 3] == "ATG":
+            return seq, self.flank_size_codons
+        # Otherwise the input looks like a bare CDS (ATG at the start). Use it
+        # with a zero offset so codon arithmetic and primer extension stay valid
+        # without fabricating flanking sequence.
+        return seq, 0
+
     def generate_primers(
         self, dna: str, mutations: list[Mutation] | list[str] | list[list[Mutation]]
     ) -> list[PrimerSet]:
         """
         Design forward/reverse primer pairs for all mutations on ``dna``.
 
-        :param dna: the full template sequence (flanks + CDS + stop).
+        :param dna: the full template sequence (flanks + CDS + stop), or a bare
+            CDS (which is automatically padded with flanking sequence).
         :param mutations: a flat list of mutation strings or parsed tuples, or a
             list of groups thereof.
         :return: a list of :class:`PrimerSet`, one per mutation sub-group.
         """
+        template, flank_codons = self.prepare_template(dna)
         flat = self._flatten(mutations)
         primer_sets: list[PrimerSet] = []
         mutation_groups = mut.merge_close_mutations(flat, self.MERGE_DIST_NT)
 
         for group in mutation_groups:
-            split_groups = mut.split_by_max_nt_changes(dna, group, self.MAX_MUT_NT, self.flank_size_codons)
+            split_groups = mut.split_by_max_nt_changes(template, group, self.MAX_MUT_NT, flank_codons)
             previous_group: list[Mutation] = []
             for sub_group in split_groups:
-                codon_starts = [((m[1] - 1) + self.flank_size_codons) * 3 for m in sub_group]
+                codon_starts = [((m[1] - 1) + flank_codons) * 3 for m in sub_group]
                 codon_ends = [s + 3 for s in codon_starts]
                 all_applied = previous_group + sub_group
-                mutated_seq = self.create_mutated_sequence(dna, all_applied)
+                mutated_seq = self.create_mutated_sequence(template, all_applied, flank_size_codons=flank_codons)
 
                 overlap_start, overlap_end, _ = self._find_optimal_overlap(mutated_seq, codon_starts, codon_ends)
                 overlap_seq = mutated_seq[overlap_start:overlap_end]

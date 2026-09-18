@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from primut.gui.widgets import PlaceholderTextEdit, ScrollableFrame
+from primut.gui.widgets import PlaceholderTextEdit, ScrollableFrame, SequenceView
 
 if TYPE_CHECKING:
     from primut.gui.app import MutagenesisApp
@@ -105,6 +105,14 @@ class InputPage(ScrollableFrame):
         source_layout.addWidget(fetch_btn)
         source_layout.addStretch(1)
         layout.addWidget(source)
+
+        # Sequence view: coloured, clickable boxes. Hidden until a sequence is
+        # loaded / fetched, then shown automatically.
+        self._sequence_view = SequenceView()
+        self._sequence_view.set_scheme(str(self._app.config_manager.get_config().residue_color_scheme))
+        self._sequence_view.mutation_selected.connect(self._on_mutation_selected)
+        self._sequence_view.hide()
+        layout.addWidget(self._sequence_view)
 
         # Mutations
         mut_label = QLabel("Target mutations (one variant per line, comma-separated within a variant)")
@@ -255,17 +263,49 @@ class InputPage(ScrollableFrame):
                     f"Loaded DNA from {source}: {len(dna)} bp → protein {len(protein)} aa "
                     f"(table {table}). First 10 aa: {protein[:10]}"
                 )
+                # Mutations are protein-coordinate, so show the translated protein.
+                self._show_sequence_view(protein, is_protein=True)
             elif seq_type == "protein":
                 cleaned = sanitize_sequence(raw, alphabet="".join(sorted(PROTEIN_ALPHABET)))
                 self._dna_box.set_content(cleaned)
                 self._status_label.setText(
                     f"Loaded protein from {source}: {len(cleaned)} aa (note: the workflow needs a DNA template)."
                 )
+                self._show_sequence_view(cleaned, is_protein=True)
             else:
                 self._dna_box.set_content(raw.strip())
                 self._status_label.setText(f"Loaded sequence from {source} (type could not be detected).")
+                self._show_sequence_view(raw.strip(), is_protein=False)
         except Exception as exc:
             self._status_label.setText(f"Could not load sequence from {source}: {exc}")
+
+    def _show_sequence_view(self, sequence: str, is_protein: bool) -> None:
+        """
+        Populate and show the sequence view for a newly loaded sequence.
+
+        :param sequence: the one-letter sequence to display.
+        :param is_protein: whether the sequence is a protein.
+        """
+        # Pick up the current residue colour scheme (may have changed in Settings).
+        self._sequence_view.set_scheme(str(self._app.config_manager.get_config().residue_color_scheme))
+        if sequence:
+            self._sequence_view.set_sequence(sequence, is_protein)
+            self._sequence_view.show()
+        else:
+            self._sequence_view.hide()
+
+    def _on_mutation_selected(self, mutation: str) -> None:
+        """
+        Append a mutation picked in the sequence view to the mutations box.
+
+        :param mutation: the mutation string (e.g. ``"A123B"``).
+        """
+        existing = self._mutations_box.get_content().strip()
+        if existing:
+            self._mutations_box.set_content(existing + "\n" + mutation)
+        else:
+            self._mutations_box.set_content(mutation)
+        self._status_label.setText(f"Added mutation {mutation}.")
 
     def _run_workflow(self) -> None:
         """Run the complete primer + protocol workflow (delegates to core)."""

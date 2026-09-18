@@ -127,12 +127,20 @@ def _create_mutated_sequence(dna_sequence: str, mutations: list[Mutation], flank
     mutated = list(dna_sequence)
     for original, position, new_aa in mutations:
         idx = ((position - 1) + flank_size_codons) * 3
-        original_codon = dna_sequence[idx : idx + 3]
+        # Clamp the codon window to the sequence bounds. Without this, a mutation
+        # whose offset lands past the end of the sequence would extend the list
+        # (making it longer than the template) and break the strict zip() in
+        # count_nt_changes / alignment.
+        if idx < 0 or idx >= len(mutated):
+            continue
+        end = min(idx + 3, len(mutated))
+        original_codon = dna_sequence[idx:end].ljust(3, "N")
         new_codon = best_codon(new_aa, original_codon)
         if GENETIC_CODE.get(original_codon, "X") != original:
             # A mismatch is reported by validate_mutation; keep the mutation anyway.
             pass
-        mutated[idx : idx + 3] = list(new_codon)
+        # Only write back as many bases as actually fit in the window.
+        mutated[idx:end] = list(new_codon[: end - idx])
     return "".join(mutated)
 
 

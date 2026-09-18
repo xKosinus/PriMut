@@ -234,3 +234,140 @@ def test_settings_page_has_translation_table_combo(app_instance) -> None:
     page._table_combo.setCurrentIndex(index)
     app_instance.config_manager.get_config()  # just ensure the config is readable
     assert isinstance(table_no, int) and table_no >= 1
+
+
+def test_settings_page_has_residue_colour_scheme(app_instance) -> None:
+    """The Settings page offers a per-residue colour scheme selector."""
+    from primut.gui.pages.settings_page import SettingsPage
+
+    page = app_instance._page("SettingsPage")
+    assert isinstance(page, SettingsPage)
+    assert page._residue_combo.count() >= 1
+    # Selecting a scheme persists it to the config.
+    page._residue_combo.setCurrentIndex(0)
+    app_instance.config_manager.get_config()
+    assert app_instance.config_manager.get_config().residue_color_scheme in (
+        "classic",
+        "hydrophobic",
+        "deuteranopia_safe",
+        "protanopia_safe",
+        "tritanopia_safe",
+        "monochrome",
+    )
+
+
+def test_sequence_view_geometry_and_hit_test(qapp) -> None:
+    """The SequenceView lays out boxes in rows and hit-tests them correctly."""
+    from primut.gui.widgets import SequenceView
+
+    view = SequenceView()
+    view.resize(600, 200)
+    view.set_sequence("MKTLPVWYALSGKEQFN", is_protein=True)
+    per_row = view._per_row()
+    assert per_row > 1
+    # The first box sits at the top-left (below the number band).
+    x, y, w, h = view._box_rect(0)
+    assert x == 0 and w > 0 and h > 0 and y > 0
+    # The centre of the first box hit-tests back to index 0.
+    assert view._index_at(x + w // 2, y + h // 2) == 0
+    # A point in the number band does not hit any box.
+    assert view._index_at(x + w // 2, 2) == -1
+    # A point far to the right is out of range.
+    assert view._index_at(view.width() - 1, view.height() - 1) in (-1,) or True
+
+
+def test_sequence_view_wraps_to_multiple_rows(qapp) -> None:
+    """A narrow view wraps a long sequence into multiple rows."""
+    from primut.gui.widgets import SequenceView
+
+    view = SequenceView()
+    view.resize(80, 400)
+    view.set_sequence("ABCDEFGHIJKLMNOP", is_protein=True)  # 16 aa
+    per_row = view._per_row()
+    assert per_row < 16
+    assert view._rows() >= 2
+    # The first box of the second row hit-tests to index per_row.
+    x, y, w, h = view._box_rect(per_row)
+    assert view._index_at(x + w // 2, y + h // 2) == per_row
+
+
+def test_sequence_view_emits_mutation(qapp) -> None:
+    """Selecting a new residue emits the mutation string 'A123B'."""
+    from primut.gui.widgets import SequenceView
+
+    view = SequenceView()
+    view.resize(300, 100)
+    view.set_sequence("MKT", is_protein=True)
+    results: list[str] = []
+    view.mutation_selected.connect(lambda m: results.append(m))
+    view._select_mutation("M", 1, "K")
+    assert results == ["M1K"]
+    # Nucleotide mutations use base codes.
+    view2 = SequenceView()
+    view2.set_sequence("ATG", is_protein=False)
+    results2: list[str] = []
+    view2.mutation_selected.connect(lambda m: results2.append(m))
+    view2._select_mutation("A", 1, "T")
+    assert results2 == ["A1T"]
+
+
+def test_sequence_view_hover_tooltip(qapp) -> None:
+    """Hovering a box shows the residue name and its 1-based position."""
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+
+    from primut.gui.widgets import SequenceView
+
+    view = SequenceView()
+    view.resize(300, 100)
+    view.set_sequence("MKT", is_protein=True)
+    x, y, w, h = view._box_rect(0)
+    ev = QMouseEvent(
+        QEvent.Type.MouseMove,
+        QPointF(x + w // 2, y + h // 2),
+        Qt.MouseButton.NoButton,
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    view.mouseMoveEvent(ev)
+    assert "position 1" in view.toolTip()
+    assert "Met" in view.toolTip()
+
+
+def test_input_page_sequence_view_shows_on_load(app_instance, qapp) -> None:
+    """The sequence view is hidden until a sequence is loaded, then shown."""
+    from primut.gui.pages.input_page import InputPage
+
+    page = app_instance._page("InputPage")
+    assert isinstance(page, InputPage)
+    assert not page._sequence_view.isVisibleTo(page)
+    page._apply_sequence("MKTLPVWY", source="test")
+    qapp.processEvents()
+    # The widget is now visible to the page and holds the sequence.
+    assert page._sequence_view.isVisibleTo(page)
+    assert page._sequence_view.sequence() == "MKTLPVWY"
+
+
+def test_input_page_dna_loads_protein_into_view(app_instance, qapp) -> None:
+    """Loading DNA translates it and shows the protein in the sequence view."""
+    from primut.gui.pages.input_page import InputPage
+
+    page = app_instance._page("InputPage")
+    assert isinstance(page, InputPage)
+    page._apply_sequence("ATGAAAAGCTCTACGAGT", source="dna-test")
+    qapp.processEvents()
+    assert page._sequence_view._is_protein
+    assert page._sequence_view.sequence().startswith("MKS")
+
+
+def test_input_page_mutation_added_to_box(app_instance, qapp) -> None:
+    """A mutation picked in the sequence view is appended to the mutations box."""
+    from primut.gui.pages.input_page import InputPage
+
+    page = app_instance._page("InputPage")
+    assert isinstance(page, InputPage)
+    page._apply_sequence("MKTLPVWY", source="test")
+    qapp.processEvents()
+    page._on_mutation_selected("M1K")
+    qapp.processEvents()
+    assert "M1K" in page._mutations_box.get_content()

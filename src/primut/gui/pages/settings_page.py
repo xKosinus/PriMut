@@ -128,6 +128,39 @@ class SettingsPage(ScrollableFrame):
         table_row_layout.addWidget(self._table_combo)
         layout.addWidget(table_row)
 
+        # Per-residue colour scheme selector (for the sequence view)
+        residue_row = QWidget()
+        residue_row_layout = QVBoxLayout(residue_row)
+        residue_row_layout.setContentsMargins(0, 12, 0, 0)
+        residue_title = QLabel("Sequence residue colours")
+        residue_title.setStyleSheet(f"color: {palette.fg};")
+        residue_row_layout.addWidget(residue_title)
+        residue_hint = QLabel(
+            "Colours each amino acid / base in the sequence view. Colourblind-safe "
+            "schemes keep residues distinguishable under CVD simulation; every box also "
+            "shows its one-letter code, so no information relies on colour alone."
+        )
+        residue_hint.setWordWrap(True)
+        residue_hint.setStyleSheet(f"color: {palette.fg_secondary};")
+        residue_row_layout.addWidget(residue_hint)
+
+        from primut.gui.residue_colors import (
+            all_residue_schemes,
+            residue_scheme_display_name,
+            residue_scheme_is_cvd_safe,
+        )
+
+        self._residue_combo = QComboBox()
+        for residue_scheme in all_residue_schemes():
+            suffix = "  (colourblind-safe)" if residue_scheme_is_cvd_safe(residue_scheme) else ""
+            self._residue_combo.addItem(residue_scheme_display_name(residue_scheme) + suffix, residue_scheme.value)
+        config = self._app.config_manager.get_config()
+        residue_index = self._residue_combo.findData(config.residue_color_scheme)
+        self._residue_combo.setCurrentIndex(residue_index if residue_index >= 0 else 0)
+        self._residue_combo.currentIndexChanged.connect(self._on_residue_scheme_changed)
+        residue_row_layout.addWidget(self._residue_combo)
+        layout.addWidget(residue_row)
+
         layout.addStretch(1)
 
     def _on_scheme_changed(self, index: int) -> None:
@@ -158,4 +191,15 @@ class SettingsPage(ScrollableFrame):
         table_no = int(self._table_combo.itemData(index))
         config = self._app.config_manager.get_config()
         config.translation_table = table_no
+        self._app.config_manager.save_config(config)
+
+    def _on_residue_scheme_changed(self, index: int) -> None:
+        """
+        Persist the selected residue colour scheme to the configuration.
+
+        :param index: the combo-box index.
+        """
+        value = self._residue_combo.itemData(index)
+        config = self._app.config_manager.get_config()
+        config.residue_color_scheme = str(value)
         self._app.config_manager.save_config(config)

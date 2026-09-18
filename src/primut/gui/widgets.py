@@ -19,6 +19,7 @@ from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QFrame,
     QLabel,
+    QMenu,
     QPlainTextEdit,
     QScrollArea,
     QSizePolicy,
@@ -349,3 +350,283 @@ class SvgImageWidget(QWidget):
             painter.setPen(pen)
             painter.drawRect(1, 1, self.width() - 2, self.height() - 2)
         super().paintEvent(event)
+
+
+class SequenceView(QWidget):
+    """
+    A sequence strip: coloured, clickable boxes for each amino acid / base.
+
+    The widget renders a protein or nucleotide sequence as a row (wrapped into
+    multiple rows) of small coloured boxes. Each box:
+
+    - is coloured by the residue using the configurable per-residue colour
+      scheme (see :mod:`primut.gui.residue_colors`);
+    - shows the residue's one-letter code, so no information relies on colour
+      alone (colourblind-safe by construction);
+    - is numbered every tenth residue (the number is drawn above the box);
+    - shows a tooltip with the residue's full name and 1-based position on hover;
+    - opens a drop-down menu of all residues on click; choosing one emits
+      :attr:`mutation_selected` with the mutation string ``"A123B"``.
+
+    The widget is non-interactive until a sequence is set via
+    :meth:`set_sequence`.
+    """
+
+    #: Emitted with the mutation string (e.g. ``"A123B"``) when the user picks a
+    #: new residue from the drop-down menu.
+    mutation_selected = Signal(str)
+
+    #: Height reserved above each row for the tenth-position numbers.
+    _NUMBER_BAND = 16
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        """
+        Create an empty sequence view.
+
+        :param parent: the parent widget.
+        """
+        super().__init__(parent)
+        self._sequence: str = ""
+        self._is_protein: bool = True
+        self._scheme: str = "classic"
+        self._box_width: int = 26
+        self._box_height: int = 26
+        self._gap: int = 2
+        self._set_cursor(False)
+
+    # ------------------------------------------------------------------
+    # Configuration
+    # ------------------------------------------------------------------
+
+    def set_scheme(self, scheme: str) -> None:
+        """
+        Set the per-residue colour scheme.
+
+        :param scheme: the scheme name (a :class:`ResidueColorScheme` value).
+        """
+        if scheme != self._scheme:
+            self._scheme = scheme
+            self.update()
+
+    def set_sequence(self, sequence: str, is_protein: bool) -> None:
+        """
+        Load a sequence for display.
+
+        :param sequence: the one-letter sequence (protein or nucleotide).
+        :param is_protein: whether the sequence is a protein.
+        """
+        self._sequence = sequence.upper()
+        self._is_protein = is_protein
+        self._set_cursor(bool(sequence))
+        self.update()
+
+    def sequence(self) -> str:
+        """Return the currently displayed sequence."""
+        return self._sequence
+
+    def _set_cursor(self, enabled: bool) -> None:
+        """Set the cursor (pointing hand when a sequence is loaded)."""
+        from PySide6.QtCore import Qt as _Qt
+
+        self.setCursor(_Qt.CursorShape.PointingHandCursor if enabled else _Qt.CursorShape.ArrowCursor)
+
+    # ------------------------------------------------------------------
+    # Geometry
+    # ------------------------------------------------------------------
+
+    def _per_row(self) -> int:
+        """Number of boxes that fit in one row at the current width."""
+        from primut.gui.theme import scale_factor
+
+        s = scale_factor()
+        box_w = round(self._box_width * s)
+        box_h = round(self._box_height * s)
+        gap = round(self._gap * s)
+        available = max(1, self.width() - gap)
+        per_row = max(1, available // (box_w + gap))
+        self._box_width, self._box_height, self._gap = box_w, box_h, gap
+        return per_row
+
+    def _rows(self) -> int:
+        """Number of rows needed for the current sequence."""
+        if not self._sequence:
+            return 1
+        per_row = self._per_row()
+        return max(1, (len(self._sequence) + per_row - 1) // per_row)
+
+    def sizeHint(self) -> QSize:
+        """Report a height that fits all rows (and a reasonable width)."""
+        from primut.gui.theme import scale_factor
+
+        s = scale_factor()
+        row_h = round(self._box_height * s) + self._NUMBER_BAND + round(self._gap * s)
+        height = self._rows() * row_h + round(self._gap * s)
+        return QSize(round(400 * s), max(1, height))
+
+    def _box_rect(self, index: int) -> tuple[int, int, int, int]:
+        """
+        Return the ``(x, y, w, h)`` rectangle of the box at ``index``.
+
+        :param index: the 0-based residue index.
+        """
+        per_row = self._per_row()
+        row = index // per_row
+        col = index % per_row
+        x = col * (self._box_width + self._gap)
+        y = row * (self._box_height + self._NUMBER_BAND + self._gap) + self._NUMBER_BAND
+        return x, y, self._box_width, self._box_height
+
+    def _index_at(self, pos_x: float, pos_y: float) -> int:
+        """
+        Return the 0-based index of the box under a widget-local position.
+
+        :param pos_x: the x coordinate in widget-local pixels.
+        :param pos_y: the y coordinate in widget-local pixels.
+        :return: the index, or ``-1`` if no box is under the position.
+        """
+        pos_x, pos_y = int(pos_x), int(pos_y)
+        per_row = self._per_row()
+        row_h = self._box_height + self._NUMBER_BAND + self._gap
+        row = (pos_y - self._NUMBER_BAND) // row_h if pos_y >= self._NUMBER_BAND else -1
+        if row < 0 or row >= self._rows():
+            return -1
+        y0 = row * row_h + self._NUMBER_BAND
+        if pos_y < y0 or pos_y >= y0 + self._box_height:
+            return -1
+        col = pos_x // (self._box_width + self._gap)
+        if col < 0 or col >= per_row:
+            return -1
+        index = row * per_row + col
+        return index if index < len(self._sequence) else -1
+
+    # ------------------------------------------------------------------
+    # Painting
+    # ------------------------------------------------------------------
+
+    def paintEvent(self, event: Any) -> None:
+        """Paint the sequence boxes, tenth-position numbers, and the one-letter codes."""
+        from PySide6.QtGui import QFont, QPen
+
+        from primut.gui.residue_colors import (
+            ResidueColorScheme,
+            get_residue_color,
+            residue_text_color,
+        )
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        if not self._sequence:
+            painter.setPen(QColor(150, 150, 150))
+            font = QFont()
+            font.setPointSize(max(9, round(10 * 1.0)))
+            painter.setFont(font)
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "No sequence loaded")
+            return
+
+        try:
+            scheme = ResidueColorScheme(self._scheme)
+        except ValueError:
+            scheme = ResidueColorScheme.CLASSIC
+
+        for index, residue in enumerate(self._sequence):
+            x, y, w, h = self._box_rect(index)
+            if x > self.width():
+                break
+            bg = QColor(get_residue_color(residue, self._is_protein, scheme))
+            text = QColor(residue_text_color(residue, self._is_protein, scheme))
+            # Box fill + border
+            painter.setPen(QPen(bg.darker(130), 1))
+            painter.setBrush(bg)
+            painter.drawRect(x, y, w, h)
+            # One-letter code, centred in the box
+            label_font = QFont()
+            label_font.setPointSize(max(8, round(9 * (self._box_width / 26.0))))
+            label_font.setBold(True)
+            painter.setFont(label_font)
+            painter.setPen(QColor(text))
+            painter.drawText(x, y, w, h, Qt.AlignmentFlag.AlignCenter, residue)
+            # Tenth-position number above the box (every 10 residues, 1-based)
+            if (index + 1) % 10 == 0:
+                num_font = QFont()
+                num_font.setPointSize(max(7, round(8 * (self._box_width / 26.0))))
+                painter.setFont(num_font)
+                painter.setPen(QColor(120, 120, 120))
+                painter.drawText(
+                    x,
+                    y - self._NUMBER_BAND,
+                    w,
+                    self._NUMBER_BAND,
+                    Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom,
+                    str(index + 1),
+                )
+
+    # ------------------------------------------------------------------
+    # Interaction
+    # ------------------------------------------------------------------
+
+    def mouseMoveEvent(self, event: Any) -> None:
+        """Update the hover tooltip to show the residue name and position."""
+        index = self._index_at(event.position().x(), event.position().y())
+        if index >= 0:
+            from primut.gui.residue_colors import residue_name
+
+            residue = self._sequence[index]
+            name = residue_name(residue, self._is_protein)
+            self.setToolTip(f"{name} ({residue}) — position {index + 1}")
+        else:
+            self.setToolTip("")
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event: Any) -> None:
+        """Clear the tooltip when the mouse leaves the widget."""
+        self.setToolTip("")
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event: Any) -> None:
+        """Open the mutation drop-down menu for the clicked box."""
+        if event.button() == Qt.MouseButton.LeftButton and self._sequence:
+            index = self._index_at(event.position().x(), event.position().y())
+            if index >= 0:
+                self._show_mutation_menu(index)
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def _show_mutation_menu(self, index: int) -> None:
+        """
+        Show the drop-down menu of all residues for the box at ``index``.
+
+        :param index: the 0-based residue index.
+        """
+        from primut.gui.residue_colors import (
+            BASE_RESIDUES,
+            PROTEIN_RESIDUES,
+            residue_name,
+        )
+
+        original = self._sequence[index]
+        position = index + 1
+        residues = PROTEIN_RESIDUES if self._is_protein else BASE_RESIDUES
+        menu = QMenu(self)
+        menu.setTitle(f"Change residue {original} at position {position}")
+        for residue in residues:
+            if residue == original:
+                continue
+            label = f"{residue} — {residue_name(residue, self._is_protein)}"
+            menu.addAction(label).triggered.connect(
+                lambda _checked=False, r=residue, p=position, o=original: self._select_mutation(o, p, r)
+            )
+        from PySide6.QtGui import QCursor
+
+        menu.exec(QCursor.pos())
+
+    def _select_mutation(self, original: str, position: int, new: str) -> None:
+        """
+        Emit the mutation string for a chosen new residue.
+
+        :param original: the original one-letter code.
+        :param position: the 1-based position.
+        :param new: the new one-letter code.
+        """
+        self.mutation_selected.emit(f"{original}{position}{new}")

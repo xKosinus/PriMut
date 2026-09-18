@@ -100,3 +100,37 @@ class TestPrimerGenerator:
         )
         assert ps.set_id == "A1B"
         assert ps.forward_primer == "ATGCATGCATGC"
+
+
+class TestBareCdsTemplate:
+    """A bare CDS (no flanks) must not crash the workflow (zip length bug)."""
+
+    # A coding sequence that starts with ATG and is short enough that a
+    # mid-sequence mutation would land past the end if the 30-codon flank offset
+    # were (wrongly) applied.
+    BARE_CDS = "ATGAAAAGCTCTACGAGTGCAGCTAGCTAGCATCGATCGATCGATCGATCGATCGATCGATCGATCGATCG"
+
+    def test_prepare_template_detects_bare_cds(self) -> None:
+        gen = PrimerGenerator()
+        template, offset = gen.prepare_template(self.BARE_CDS)
+        assert offset == 0  # no flanks present
+        assert template == self.BARE_CDS
+
+    def test_prepare_template_detects_flanked(self, template_dna: str) -> None:
+        gen = PrimerGenerator(flank_size_bases=30)
+        template, offset = gen.prepare_template(template_dna)
+        assert offset == 10  # 30 bp flank = 10 codons
+        assert template == template_dna
+
+    @pytest.mark.parametrize("position", [1, 5, 15, 20, 23])
+    def test_generate_primers_bare_cds(self, position: int) -> None:
+        """A mid/late-sequence mutation on a bare CDS must not raise a zip error."""
+        gen = PrimerGenerator()
+        primer_sets = gen.generate_primers(self.BARE_CDS, [f"N{position}G"])
+        assert len(primer_sets) >= 1
+
+    def test_generate_primers_flanked_still_works(self, template_dna: str) -> None:
+        """The flanked-template contract is unchanged."""
+        gen = PrimerGenerator(flank_size_bases=30)
+        primer_sets = gen.generate_primers(template_dna, ["K2N"])
+        assert len(primer_sets) >= 1

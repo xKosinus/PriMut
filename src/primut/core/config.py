@@ -30,6 +30,8 @@ class Config:
     # protein. 11 is the standard (nuclear) code; the other common tables are
     # offered in the Settings page.
     translation_table: int = 11
+    # Per-residue colour scheme for the sequence view (see residue_colors.py).
+    residue_color_scheme: str = "classic"
 
 
 def _default_config_dir() -> Path:
