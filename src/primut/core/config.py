@@ -26,6 +26,10 @@ class Config:
     color_theme: str = "blue"
     color_scheme: str = "dark"
     db_path: str = ""
+    # Biopython genetic-code table used to translate DNA/RNA sequences to
+    # protein. 11 is the standard (nuclear) code; the other common tables are
+    # offered in the Settings page.
+    translation_table: int = 11
 
 
 def _default_config_dir() -> Path:

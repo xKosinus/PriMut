@@ -171,14 +171,115 @@ def reverse_complement(sequence: str) -> str:
     return str(Seq(sequence.upper()).reverse_complement())
 
 
-def translate_dna_to_protein(dna: str) -> str:
+def translate_dna_to_protein(dna: str, table: int = 11) -> str:
     """
-    Translate a DNA coding sequence to protein, stopping at the first stop codon.
+    Translate a DNA/RNA coding sequence to protein.
 
-    :param dna: the DNA sequence.
+    The input is sanitised first (see :func:`sanitize_sequence`), so a FASTA
+    header line, whitespace, or mixed case in the pasted text will not cause a
+    crash.
+
+    :param dna: the nucleotide sequence (may include a FASTA header / whitespace).
+    :param table: the Biopython genetic-code table number (default 11, standard).
     :return: the one-letter protein sequence.
+    :raises ValueError: if the sanitised sequence is empty or contains characters
+        outside the nucleotide alphabet.
     """
-    return str(Seq(dna).translate(table=11, cds=False))
+    cleaned = sanitize_sequence(dna, alphabet="ACGTUR")
+    if not cleaned:
+        raise ValueError("The sequence is empty after removing headers and whitespace.")
+    # Normalise RNA (U) to DNA (T) for translation; Biopython accepts both but a
+    # uniform alphabet keeps the downstream codon lookups consistent.
+    return str(Seq(cleaned.replace("U", "T")).translate(table=table, cds=False))
+
+
+#: Common Biopython genetic-code tables offered in the Settings page.
+#: Maps a human-readable label to the Biopython table number.
+GENETIC_CODE_TABLES: dict[str, int] = {
+    "Standard (nuclear) — 11": 11,
+    "Vertebrate mitochondrion — 2": 2,
+    "Yeast mitochondrion — 3": 3,
+    "Mold mitochondrion — 4": 4,
+    "Invertebrate mitochondrion — 5": 5,
+    "Echinoderm mitochondrion — 9": 9,
+    "Bacterial / Archaeal — 11 (same as standard) — 11": 11,
+    "Alternative E. coli — 4": 4,
+}
+
+
+def sanitize_sequence(raw: str, alphabet: str = "ACGTU") -> str:
+    """
+    Clean a raw pasted/uploaded sequence into a single continuous string.
+
+    This is the defensive boundary that prevents the app from crashing when a
+    user pastes a plain nucleotide sequence that contains a FASTA header line
+    (e.g. ``>wt``), whitespace, or newlines.
+
+    :param raw: the raw text (may include a FASTA header, whitespace, newlines).
+    :param alphabet: the allowed characters (upper-case), e.g. ``"ACGT"`` or
+        ``"ACGTUR"`` for nucleotides or the 20-letter protein alphabet.
+    :return: the cleaned sequence — a single upper-case string of allowed
+        characters only (any other character is dropped).
+    """
+    if not raw:
+        return ""
+    allowed = set(alphabet.upper())
+    out: list[str] = []
+    for line in raw.splitlines():
+        stripped = line.strip()
+        # Skip FASTA header lines (start with '>') and blank lines.
+        if not stripped or stripped.startswith(">"):
+            continue
+        for ch in stripped:
+            if ch in allowed:
+                out.append(ch)
+    return "".join(out)
+
+
+#: The 20-letter one-letter amino-acid alphabet (standard).
+PROTEIN_ALPHABET: frozenset[str] = frozenset("ACDEFGHIKLMNPQRSTVWY")
+
+#: Nucleotide letters (DNA + RNA).
+NUCLEOTIDE_ALPHABET: frozenset[str] = frozenset("ACGTU")
+
+#: Protein-residue letters that are NOT nucleotide letters. The presence of any
+#: one of these in a sequence is unambiguous proof that it is a protein.
+_PROTEIN_ONLY_LETTERS: frozenset[str] = PROTEIN_ALPHABET - NUCLEOTIDE_ALPHABET  # D,E,F,H,I,K,L,M,P,Q,V,W,Y
+
+
+def detect_sequence_type(raw: str) -> str:
+    """
+    Classify a raw sequence as ``"protein"``, ``"nucleotide"``, or ``"unknown"``.
+
+    FASTA header lines (starting with ``>``) are ignored so that a header like
+    ``>wt`` cannot pollute the decision (its letters would otherwise look like
+    protein residues).
+
+    The decision is unambiguous in the common cases:
+
+    - a sequence made only of ``ACGTU`` letters is a **nucleotide**;
+    - a sequence containing any letter that is a protein residue but not a
+      nucleotide base (``D, E, F, H, I, K, L, M, P, Q, V, W, Y``) is a
+      **protein**;
+    - anything else (empty, or only non-ACGTU letters) is **unknown**.
+
+    :param raw: the raw sequence text (may include a FASTA header).
+    :return: ``"protein"``, ``"nucleotide"``, or ``"unknown"``.
+    """
+    letters: set[str] = set()
+    for line in raw.splitlines():
+        stripped = line.strip()
+        # Skip FASTA header lines and blank lines.
+        if not stripped or stripped.startswith(">"):
+            continue
+        letters.update(ch for ch in stripped.upper() if ch.isalpha())
+    if not letters:
+        return "unknown"
+    if letters <= NUCLEOTIDE_ALPHABET:
+        return "nucleotide"
+    if letters & _PROTEIN_ONLY_LETTERS:
+        return "protein"
+    return "unknown"
 
 
 def get_three_letter_code(amino_acid: str) -> str:

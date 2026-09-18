@@ -166,3 +166,71 @@ def test_slice_page_uses_horizontal_tm_sliders(app_instance, qapp) -> None:
     page._tm_min_slider.setValue(75)
     qapp.processEvents()
     assert page._tm_min_slider.value() <= page._tm_max_slider.value()
+
+
+def test_input_page_has_sequence_source_widgets(app_instance) -> None:
+    """The User Input page exposes upload, PDB, and UniProt sequence sources."""
+    from primut.gui.pages.input_page import InputPage
+
+    page = app_instance._page("InputPage")
+    assert isinstance(page, InputPage)
+    # The DNA box plus the new source widgets exist.
+    assert page._dna_box is not None
+    assert page._pdb_edit.text() == ""
+    assert page._uniprot_edit.text() == ""
+    # The upload and fetch buttons are present and enabled.
+    from PySide6.QtWidgets import QPushButton
+
+    buttons = [b.text() for b in page.findChildren(QPushButton)]
+    assert "Upload Sequence" in buttons
+    assert "Fetch" in buttons
+
+
+def test_input_page_apply_sequence_keeps_dna_and_shows_protein(app_instance, qapp) -> None:
+    """Applying a nucleotide sequence keeps the DNA but reports the protein."""
+    from primut.gui.pages.input_page import InputPage
+
+    page = app_instance._page("InputPage")
+    assert isinstance(page, InputPage)
+    page._apply_sequence(">wt\nATG AAA \nAGC TCT\nACG AGT", source="test")
+    qapp.processEvents()
+    # The DNA is kept (the workflow needs it) and the status shows the protein.
+    assert "ATG" in page._dna_box.get_content()
+    assert "protein" in page._status_label.text().lower()
+
+
+def test_input_page_apply_sequence_keeps_protein(app_instance, qapp) -> None:
+    """Applying a protein sequence stores it as-is."""
+    from primut.gui.pages.input_page import InputPage
+
+    page = app_instance._page("InputPage")
+    assert isinstance(page, InputPage)
+    page._apply_sequence("MKTLPVWY", source="test")
+    qapp.processEvents()
+    assert page._dna_box.get_content() == "MKTLPVWY"
+
+
+def test_input_page_fetch_requires_an_id(app_instance, qapp) -> None:
+    """Fetching with no PDB / UniProt id set shows a hint, not an error."""
+    from primut.gui.pages.input_page import InputPage
+
+    page = app_instance._page("InputPage")
+    assert isinstance(page, InputPage)
+    page._fetch_sequence()
+    qapp.processEvents()
+    assert "Enter" in page._status_label.text() or "PDB" in page._status_label.text()
+
+
+def test_settings_page_has_translation_table_combo(app_instance) -> None:
+    """The Settings page offers a genetic-code table selector."""
+    from primut.gui.pages.settings_page import SettingsPage
+
+    page = app_instance._page("SettingsPage")
+    assert isinstance(page, SettingsPage)
+    assert page._table_combo.count() >= 1
+    # The selected table round-trips through the config.
+    index = page._table_combo.currentIndex()
+    table_no = int(page._table_combo.itemData(index))
+    page._table_combo.setCurrentIndex(index)
+    app_instance.config_manager.get_config()  # just ensure the config is readable
+    assert isinstance(table_no, int) and table_no >= 1

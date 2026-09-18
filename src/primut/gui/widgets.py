@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import QObject, QRectF, QSize, Qt, QThread, Signal
+from PySide6.QtCore import QRectF, QSize, Qt, QThread, Signal
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
@@ -30,13 +30,19 @@ if TYPE_CHECKING:
     from primut.gui.theme import ColorPalette
 
 
-class Worker(QObject):
+class Worker(QThread):
     """
-    A Qt worker that runs a callable on a ``QThread``.
+    A background thread that runs a callable and reports the outcome via signals.
 
-    It exposes three signals: ``started``, ``finished(object)``, and
-    ``failed(object)``. The callable is executed in the worker thread; any
-    exception is captured and delivered via ``failed``.
+    The callable is executed directly in this thread's ``run`` method (no
+    ``moveToThread``), which avoids the cross-thread object-affinity issues that
+    crash PySide6 when a moved ``QObject`` interacts with GUI widgets. Signals are
+    emitted from the worker thread and delivered to the GUI thread (queued), so the
+    callbacks are always safe to call Qt from.
+
+    :signal started: emitted before the callable runs.
+    :signal finished(object): emitted with the callable's return value on success.
+    :signal failed(object): emitted with the exception on failure.
     """
 
     started = Signal()
@@ -45,7 +51,7 @@ class Worker(QObject):
 
     def __init__(self, func: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
         """
-        Create a worker.
+        Create a worker thread.
 
         :param func: the callable to run in the worker thread.
         :param args: positional arguments for ``func``.
@@ -80,8 +86,8 @@ def run_in_background(
 
     Results are dispatched back to the GUI thread through Qt signals, so the
     callbacks are always safe to call Qt from. The thread is started
-    immediately; the caller should keep the returned ``Worker`` and ``QThread``
-    alive (e.g. store them) until completion.
+    immediately; the caller should keep the returned worker alive (e.g. store it)
+    until completion, otherwise the thread is garbage-collected mid-run.
 
     :param parent: the parent widget (unused; kept for API symmetry).
     :param func: the callable to run in the worker thread.
@@ -89,19 +95,15 @@ def run_in_background(
     :param on_error: callback receiving the exception.
     :param args: positional arguments for ``func``.
     :param kwargs: keyword arguments for ``func``.
-    :return: the ``(worker, thread)`` pair (both kept alive by the caller).
+    :return: the ``(worker, thread)`` pair (here ``worker is thread``; kept alive
+        by the caller until completion).
     """
     del parent
     worker = Worker(func, *args, **kwargs)
-    thread = QThread()
-    worker.moveToThread(thread)
-    thread.started.connect(worker.run)
     worker.finished.connect(on_done)
     worker.failed.connect(on_error)
-    worker.finished.connect(thread.quit)
-    worker.failed.connect(thread.quit)
-    thread.start()
-    return worker, thread
+    worker.start()
+    return worker, worker
 
 
 class ScrollableFrame(QScrollArea):

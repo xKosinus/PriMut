@@ -71,6 +71,8 @@ class MutagenesisApp(QMainWindow):
         self.undo_stack: list[Any] = []
         self.modified_variants: set[str] = set()
         self.repair_variants: set[str] = set()
+        # Background worker/thread pairs kept alive until their thread finishes.
+        self._active_workers: list[Any] = []
 
         config = self.config_manager.get_config()
         scheme_name = config.color_scheme or ColorScheme.DARK.value
@@ -303,7 +305,26 @@ class MutagenesisApp(QMainWindow):
 
         self._status_bar.showMessage("Working…")
         self.update()
-        run_in_background(self, func, on_done, on_error, *args, **kwargs)
+        worker, thread = run_in_background(self, func, on_done, on_error, *args, **kwargs)
+        # Keep the worker + thread alive until the thread finishes; otherwise the
+        # pair is garbage-collected while the thread is still running, which
+        # crashes with "QThread: Destroyed while thread is still running".
+        self._active_workers.append((worker, thread))
+        thread.finished.connect(lambda: self._drop_finished(worker, thread))
+
+    def _drop_finished(self, worker: Any, thread: Any) -> None:
+        """
+        Remove a finished worker/thread pair from the keep-alive list.
+
+        :param worker: the worker object.
+        :param thread: the thread object.
+        """
+        try:
+            self._active_workers.remove((worker, thread))
+        except ValueError:
+            pass
+        # Let Qt fully tear down the thread before the C++ object is released.
+        thread.deleteLater()
 
     def _on_task_done(self, _result: Any) -> None:
         """Handle a successful background task."""
@@ -312,3 +333,20 @@ class MutagenesisApp(QMainWindow):
     def _on_task_error(self, error: Exception) -> None:
         """Handle a failed background task."""
         self._status_bar.showMessage(f"Error: {error}")
+
+    def closeEvent(self, event: Any) -> None:
+        """
+        Stop any in-flight background threads before the window is destroyed.
+
+        Without this, closing the app while a fetch/workflow is still running
+        destroys the ``QThread`` while it is running (crash). We quit each
+        active thread and wait a bounded time for it to finish.
+
+        :param event: the close event (accepted or ignored).
+        """
+        for _worker, thread in list(self._active_workers):
+            if thread.isRunning():
+                thread.quit()
+                thread.wait(2000)
+        self._active_workers.clear()
+        event.accept()

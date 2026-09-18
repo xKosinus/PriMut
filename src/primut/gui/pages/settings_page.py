@@ -101,6 +101,33 @@ class SettingsPage(ScrollableFrame):
             preview_layout.addWidget(role_label, 1, i)
         layout.addWidget(row)
         layout.addWidget(preview_row)
+
+        # Translation (genetic-code) table selector
+        table_row = QWidget()
+        table_row_layout = QVBoxLayout(table_row)
+        table_row_layout.setContentsMargins(0, 12, 0, 0)
+        table_title = QLabel("DNA → protein translation table")
+        table_title.setStyleSheet(f"color: {palette.fg};")
+        table_row_layout.addWidget(table_title)
+        table_hint = QLabel(
+            "Used when a DNA/RNA sequence is uploaded, pasted, or fetched and is automatically converted to protein."
+        )
+        table_hint.setWordWrap(True)
+        table_hint.setStyleSheet(f"color: {palette.fg_secondary};")
+        table_row_layout.addWidget(table_hint)
+
+        from primut.core.sequence import GENETIC_CODE_TABLES
+
+        self._table_combo = QComboBox()
+        for label, table_no in GENETIC_CODE_TABLES.items():
+            self._table_combo.addItem(label, table_no)
+        config = self._app.config_manager.get_config()
+        table_index = self._table_combo.findData(int(config.translation_table))
+        self._table_combo.setCurrentIndex(table_index if table_index >= 0 else 0)
+        self._table_combo.currentIndexChanged.connect(self._on_table_changed)
+        table_row_layout.addWidget(self._table_combo)
+        layout.addWidget(table_row)
+
         layout.addStretch(1)
 
     def _on_scheme_changed(self, index: int) -> None:
@@ -121,3 +148,14 @@ class SettingsPage(ScrollableFrame):
             self._validation_label.setText(text)
         else:
             self._validation_label.setText("General-purpose palette.")
+
+    def _on_table_changed(self, index: int) -> None:
+        """
+        Persist the selected genetic-code table to the configuration.
+
+        :param index: the combo-box index.
+        """
+        table_no = int(self._table_combo.itemData(index))
+        config = self._app.config_manager.get_config()
+        config.translation_table = table_no
+        self._app.config_manager.save_config(config)

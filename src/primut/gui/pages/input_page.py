@@ -8,7 +8,9 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QFileDialog,
     QGridLayout,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
@@ -59,13 +61,50 @@ class InputPage(ScrollableFrame):
         from primut.gui.theme import scale_factor
 
         s = scale_factor()
-        # WT DNA
-        dna_label = QLabel("Wild-type DNA sequence (FASTA or raw sequence)")
-        dna_label.setStyleSheet(f"color: {palette.fg};")
-        layout.addWidget(dna_label, alignment=Qt.AlignmentFlag.AlignLeft)
-        self._dna_box = PlaceholderTextEdit(placeholder=">wt\nATGCGT...")
+        # WT sequence (DNA/RNA or protein). DNA/RNA is auto-converted to protein
+        # using the genetic-code table chosen in Settings.
+        seq_label = QLabel("Wild-type sequence (DNA, RNA, or protein — FASTA or raw)")
+        seq_label.setStyleSheet(f"color: {palette.fg};")
+        layout.addWidget(seq_label, alignment=Qt.AlignmentFlag.AlignLeft)
+        self._dna_box = PlaceholderTextEdit(placeholder=">wt\nATGCGT…  (or paste raw DNA/RNA/protein)")
         self._dna_box.setFixedHeight(round(150 * s))
         layout.addWidget(self._dna_box)
+
+        # Sequence source controls: upload file + PDB / UniProt retrieval.
+        source = QWidget()
+        source_layout = QHBoxLayout(source)
+        source_layout.setContentsMargins(0, 4, 0, 0)
+        source_layout.setSpacing(8)
+
+        upload_btn = QPushButton("Upload Sequence")
+        upload_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        upload_btn.setToolTip("Load a FASTA or plain sequence file into the box above")
+        upload_btn.clicked.connect(self._upload_sequence)
+        source_layout.addWidget(upload_btn)
+
+        pdb_label = QLabel("PDB code")
+        pdb_label.setStyleSheet(f"color: {palette.fg};")
+        source_layout.addWidget(pdb_label)
+        self._pdb_edit = QLineEdit()
+        self._pdb_edit.setPlaceholderText("e.g. 4HHB")
+        self._pdb_edit.setFixedWidth(round(90 * s))
+        source_layout.addWidget(self._pdb_edit)
+
+        uniprot_label = QLabel("UniProt")
+        uniprot_label.setStyleSheet(f"color: {palette.fg};")
+        source_layout.addWidget(uniprot_label)
+        self._uniprot_edit = QLineEdit()
+        self._uniprot_edit.setPlaceholderText("e.g. P68871")
+        self._uniprot_edit.setFixedWidth(round(90 * s))
+        source_layout.addWidget(self._uniprot_edit)
+
+        fetch_btn = QPushButton("Fetch")
+        fetch_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        fetch_btn.setToolTip("Retrieve the sequence from the RCSB (PDB) or UniProt")
+        fetch_btn.clicked.connect(self._fetch_sequence)
+        source_layout.addWidget(fetch_btn)
+        source_layout.addStretch(1)
+        layout.addWidget(source)
 
         # Mutations
         mut_label = QLabel("Target mutations (one variant per line, comma-separated within a variant)")
@@ -126,9 +165,115 @@ class InputPage(ScrollableFrame):
         layout.addWidget(actions)
         layout.addStretch(1)
 
+    # ------------------------------------------------------------------
+    # Sequence sourcing: upload, fetch (PDB / UniProt), and auto-conversion
+    # ------------------------------------------------------------------
+
+    def _upload_sequence(self) -> None:
+        """Open a file picker and load a FASTA / plain sequence into the box."""
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Upload Sequence",
+            "",
+            "Sequence files (*.fasta *.fa *.fastq *.txt *.seq);;All files (*)",
+        )
+        if not path:
+            return
+        try:
+            from pathlib import Path
+
+            raw = Path(path).read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            self._status_label.setText(f"Could not read file: {exc}")
+            return
+        self._apply_sequence(raw, source=f"file {Path(path).name}")
+
+    def _fetch_sequence(self) -> None:
+        """Fetch a sequence from the PDB code or UniProt accession (background)."""
+        from primut.core.fetch import fetch_pdb_sequences, fetch_uniprot_sequence
+
+        pdb_code = self._pdb_edit.text().strip()
+        accession = self._uniprot_edit.text().strip()
+        if not pdb_code and not accession:
+            self._status_label.setText("Enter a PDB code or a UniProt accession first.")
+            return
+        self._status_label.setText("Fetching sequence…")
+        self.update()
+
+        def _work() -> str:
+            if pdb_code:
+                sequences = fetch_pdb_sequences(pdb_code)
+                if not sequences:
+                    raise RuntimeError(f"No polypeptide chains found for PDB {pdb_code!r}.")
+                # Return the longest chain (the main polypeptide).
+                return max(sequences, key=len)
+            return fetch_uniprot_sequence(accession)
+
+        self._app._run_in_background(
+            _work,
+            lambda seq: self._apply_sequence(str(seq), source=f"{pdb_code or accession}"),
+            lambda exc: self._status_label.setText(f"Fetch failed: {exc}"),
+        )
+
+    def _apply_sequence(self, raw: str, source: str) -> None:
+        """
+        Load a raw sequence into the box, auto-converting DNA/RNA to protein.
+
+        The sequence type is detected:
+
+        - a **nucleotide** sequence is kept in the box (the workflow needs the
+          DNA to design primers) and is translated to protein using the
+          genetic-code table chosen in Settings; the protein is shown in the
+          status line so the conversion is visible.
+        - a **protein** sequence is sanitised and stored as-is (the workflow
+          requires DNA, so a protein-only input is stored for reference).
+
+        :param raw: the raw sequence text (may include a FASTA header / whitespace).
+        :param source: a short label describing where the sequence came from.
+        """
+        from primut.core.sequence import (
+            NUCLEOTIDE_ALPHABET,
+            PROTEIN_ALPHABET,
+            detect_sequence_type,
+            sanitize_sequence,
+            translate_dna_to_protein,
+        )
+
+        seq_type = detect_sequence_type(raw)
+        try:
+            if seq_type == "nucleotide":
+                table = int(self._app.config_manager.get_config().translation_table)
+                dna = sanitize_sequence(raw, alphabet="".join(sorted(NUCLEOTIDE_ALPHABET)))
+                if not dna:
+                    self._status_label.setText(f"Sequence from {source} is empty after cleaning.")
+                    return
+                # Translate with the configured table to confirm it is valid and
+                # to display the protein the user will work with.
+                protein = translate_dna_to_protein(raw, table=table)
+                self._dna_box.set_content(dna)
+                self._status_label.setText(
+                    f"Loaded DNA from {source}: {len(dna)} bp → protein {len(protein)} aa "
+                    f"(table {table}). First 10 aa: {protein[:10]}"
+                )
+            elif seq_type == "protein":
+                cleaned = sanitize_sequence(raw, alphabet="".join(sorted(PROTEIN_ALPHABET)))
+                self._dna_box.set_content(cleaned)
+                self._status_label.setText(
+                    f"Loaded protein from {source}: {len(cleaned)} aa (note: the workflow needs a DNA template)."
+                )
+            else:
+                self._dna_box.set_content(raw.strip())
+                self._status_label.setText(f"Loaded sequence from {source} (type could not be detected).")
+        except Exception as exc:
+            self._status_label.setText(f"Could not load sequence from {source}: {exc}")
+
     def _run_workflow(self) -> None:
         """Run the complete primer + protocol workflow (delegates to core)."""
-        dna = self._dna_box.get_content()
+        # Sanitise the raw box content (strips a FASTA header, whitespace, and
+        # upper-cases) so a pasted plain DNA sequence cannot crash the workflow.
+        from primut.core.sequence import sanitize_sequence
+
+        dna = sanitize_sequence(self._dna_box.get_content(), alphabet="ACGT")
         if not dna:
             self._status_label.setText("No DNA sequence provided.")
             return
