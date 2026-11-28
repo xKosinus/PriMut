@@ -11,13 +11,13 @@ backup is taken via :func:`backup_database` before any mutation.
 from __future__ import annotations
 
 import shutil
-import sqlite3
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 
+import sqlalchemy.engine.row
 from sqlalchemy import inspect, text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
 from sqlmodel import Session, SQLModel
 
 from primut.io.models import Plasmid, Variant
@@ -110,12 +110,12 @@ def backup_database(db_path: Path) -> Path:
     return backup_path
 
 
-def _read_v1_wildtypes(conn: sqlite3.Connection) -> list[tuple[str, str | None, datetime]]:
+def _read_v1_wildtypes(conn: Connection) -> list[tuple[str, str | None, datetime]]:
     """Read v1 ``wildtypesequence`` rows as (name, dna, created_at)."""
-    cursor = conn.execute("SELECT name, dna, created_at FROM wildtypesequence ORDER BY id")
+    rows = conn.execute(text("SELECT name, dna, created_at FROM wildtypesequence ORDER BY id")).mappings()
     return [
-        (str(name), dna if isinstance(dna, str) else None, _parse_timestamp(created_at))
-        for name, dna, created_at in cursor.fetchall()
+        (str(r["name"]), r["dna"] if isinstance(r["dna"], str) else None, _parse_timestamp(r["created_at"]))
+        for r in rows
     ]
 
 
@@ -124,23 +124,23 @@ class _V1VariantRow:
 
     __slots__ = ("created_at", "dna", "id", "label", "modified_at", "mutations", "wt_label")
 
-    def __init__(self, row: tuple[object, ...]) -> None:
-        self.id = row[0]
-        self.created_at = _parse_timestamp(row[1])
-        modified_at = row[2]
+    def __init__(self, row: sqlalchemy.engine.row.RowMapping) -> None:
+        self.id = row["id"]
+        self.created_at = _parse_timestamp(row["created_at"])
+        modified_at = row["modified_at"]
         self.modified_at = None if modified_at is None else _parse_timestamp(modified_at)
-        self.label = str(row[3]) if row[3] is not None else ""
-        self.mutations = str(row[4]) if row[4] is not None else ""
-        self.dna: str | None = row[5] if isinstance(row[5], str) else None
-        self.wt_label: str | None = row[6] if isinstance(row[6], str) else None
+        self.label = str(row["label"]) if row["label"] is not None else ""
+        self.mutations = str(row["mutations"]) if row["mutations"] is not None else ""
+        self.dna: str | None = row["dna"] if isinstance(row["dna"], str) else None
+        self.wt_label: str | None = row["wt_label"] if isinstance(row["wt_label"], str) else None
 
 
-def _read_v1_variants(conn: sqlite3.Connection) -> list[_V1VariantRow]:
+def _read_v1_variants(conn: Connection) -> list[_V1VariantRow]:
     """Read v1 ``variant_v1`` rows as typed row objects."""
-    cursor = conn.execute(
-        "SELECT id, created_at, modified_at, label, mutations, dna, wt_label FROM variant_v1 ORDER BY id"
-    )
-    return [_V1VariantRow(row) for row in cursor.fetchall()]
+    rows = conn.execute(
+        text("SELECT id, created_at, modified_at, label, mutations, dna, wt_label FROM variant_v1 ORDER BY id")
+    ).mappings()
+    return [_V1VariantRow(r) for r in rows]
 
 
 def migrate_v1_to_v2(engine: Engine, db_path: Path) -> None:
@@ -164,20 +164,22 @@ def migrate_v1_to_v2(engine: Engine, db_path: Path) -> None:
         if "variant" in tables and "variant_v1" not in tables:
             conn.exec_driver_sql("ALTER TABLE variant RENAME TO variant_v1")
         elif "variant" in tables:
-            # Partial run: both tables exist; recopy from variant_v1.
-            conn.exec_driver_sql("DELETE FROM variant")
+            # Mid-run state: rename and create_all already ran, but the copy
+            # did not commit. variant_v1 is the source of truth, so drop the
+            # half-migrated v2 variant table (indexes go with it) and let
+            # create_all recreate it below.
+            conn.execute(text("DROP TABLE variant"))
 
     # Create the v2 tables (new variant, plasmid, ...); create_all is
     # a no-op for tables that already exist.
     SQLModel.metadata.create_all(engine)
 
     with engine.connect() as conn:
-        sqlite = conn.connection.driver_connection
-        if sqlite is None:
-            msg = "engine has no underlying DBAPI connection"
-            raise RuntimeError(msg)
-        wt_rows = _read_v1_wildtypes(sqlite)
-        variant_rows = _read_v1_variants(sqlite)
+        wt_rows = _read_v1_wildtypes(conn)
+        variant_rows = _read_v1_variants(conn)
+        # Close out the read-only transaction before opening the write
+        # session so the pooled connection is not left holding one.
+        conn.rollback()
 
     with Session(engine, expire_on_commit=False) as session:
         wt_to_plasmid: dict[str, int] = {}

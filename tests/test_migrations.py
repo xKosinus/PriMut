@@ -91,6 +91,37 @@ def test_partial_migration_resumes(tmp_path: Path) -> None:
         assert len(session.exec(select(Variant)).all()) == 2
 
 
+def test_mid_run_crash_resumes(tmp_path: Path) -> None:
+    """
+    A crash after create_all but before the copy commits still resumes.
+
+    Simulates the mid-migration state: variant renamed to variant_v1 and the
+    v2 schema (variant table plus its indexes) already created, with no rows
+    copied yet. The next run must drop the half-migrated variant table,
+    recreate it, and copy from variant_v1.
+    """
+    import sqlite3
+
+    from sqlalchemy import create_engine
+    from sqlmodel import SQLModel
+
+    path = tmp_path / "midrun.db"
+    build_v1_database(path)
+    conn = sqlite3.connect(path)
+    conn.execute("ALTER TABLE variant RENAME TO variant_v1")
+    conn.commit()
+    conn.close()
+    tmp_engine = create_engine(f"sqlite:///{path}")
+    SQLModel.metadata.create_all(tmp_engine)
+    tmp_engine.dispose()
+
+    engine = get_engine(path)
+    assert migrations.get_schema_version(engine) == 2
+    with get_session(engine) as session:
+        assert len(session.exec(select(Variant)).all()) == 2
+        assert {v.label for v in session.exec(select(Variant)).all()} == {"v1", "v2"}
+
+
 def test_variant_without_wt_label_gets_imported_plasmid(tmp_path: Path) -> None:
     path = tmp_path / "v1.db"
     build_v1_database(path)
