@@ -1,0 +1,241 @@
+"""
+The linear sequence map view.
+
+A ``QWidget`` that draws a plasmid (or any sequence) as horizontal tracks: a
+ruler with adaptive ticks, a feature track, a primer track, and a CDS track.
+Phase 1 fits the whole sequence into the widget width; no pan or zoom yet.
+Clicking emits ``annotationActivated`` for a hit on an annotation, or
+``selectionChanged`` with a zero-length selection for a bare position.
+"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QMouseEvent, QPaintDevice, QPainter, QPen
+from PySide6.QtWidgets import QWidget
+
+from primut_plasmid_editor.model.annotations import Annotation
+from primut_plasmid_editor.model.document import PlasmidDocument
+from primut_plasmid_editor.model.selection import Selection
+from primut_plasmid_editor.render.layout import LinearGeometry
+from primut_plasmid_editor.render.palette import EditorTheme
+from primut_plasmid_editor.view.tracks import hit_test_linear
+
+#: Horizontal padding (pixels) left of ``x = 0`` and right of ``x = length``.
+_MARGIN = 30.0
+
+#: Top padding (pixels) above the ruler, and its height in pixels.
+_TOP = 8.0
+_RULER_TOP = _TOP + 12.0
+_RULER_BOTTOM = _RULER_TOP + 14.0
+
+#: Track layout (pixels): each track's top, bottom, and bar center.
+_FEATURE_TOP, _FEATURE_BOTTOM = _RULER_BOTTOM + 8.0, _RULER_BOTTOM + 28.0
+_PRIMER_TOP, _PRIMER_BOTTOM = _FEATURE_BOTTOM + 10.0, _FEATURE_BOTTOM + 30.0
+_CDS_TOP, _CDS_BOTTOM = _PRIMER_BOTTOM + 10.0, _PRIMER_BOTTOM + 30.0
+
+#: Bar and arrow sizes in pixels; CDS bars are thicker than plain features.
+_BAR_WIDTH = 10.0
+_CDS_WIDTH = 16.0
+_ARROW_SIZE = 6.0
+
+#: Alignment flags: left-center and center (Qt.AlignmentFlag).
+_ALIGN_LEFT_CENTER = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+_ALIGN_CENTER = Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter
+
+#: Minimum pixels per major tick, so labels never collide as the map shrinks.
+_MIN_TICK_SPACING = 60.0
+
+#: Powers-of-ten candidates for the major tick step, in positions.
+_TICK_STEPS = (1, 2, 5)
+
+
+class LinearMapView(QWidget):
+    """A read-only linear map of a :class:`PlasmidDocument`."""
+
+    selectionChanged = Signal(object)
+    """Emitted with the new :class:`Selection` when a bare position is clicked."""
+
+    annotationActivated = Signal(object)
+    """Emitted with the :class:`Annotation` when an annotation bar is clicked."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._document: PlasmidDocument | None = None
+        self._theme: EditorTheme = EditorTheme()
+        self._selection: Selection | None = None
+
+    def set_document(self, document: PlasmidDocument) -> None:
+        """Replace the displayed document and repaint."""
+        self._document = document
+        self.update()
+
+    def set_theme(self, theme: EditorTheme) -> None:
+        """Replace the color theme and repaint."""
+        self._theme = theme
+        self.update()
+
+    def set_selection(self, selection: Selection | None) -> None:
+        """Set (or clear) the selection marker drawn on the map, and repaint."""
+        self._selection = selection
+        self.update()
+
+    def paint_to(self, device: QPaintDevice) -> None:
+        """Paint the map onto ``device`` at the current widget size."""
+        painter = QPainter()
+        painter.begin(device)
+        self._paint(painter)
+        painter.end()
+
+    def paintEvent(self, _event: object) -> None:
+        """Paint the map into the widget."""
+        painter = QPainter(self)
+        self._paint(painter)
+        painter.end()
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        """Handle a press: activate the annotation under the cursor, or select a position."""
+        self._activate_at(event.position().x(), event.position().y())
+
+    def wheelEvent(self, _event: object) -> None:
+        """Pan/zoom is not supported in Phase 1; ignore the event."""
+
+    def _geometry(self) -> LinearGeometry:
+        """Return the linear geometry derived from the current widget size."""
+        width = max(self.width() - 2 * _MARGIN, 1.0)
+        length = len(self._document.sequence) if self._document else 1.0
+        return LinearGeometry(left=_MARGIN, width=width, length=length)
+
+    def _activate_at(self, x: float, y: float) -> None:
+        """
+        Activate whatever lies under ``(x, y)``.
+
+        A visible annotation there emits ``annotationActivated``; otherwise a
+        position within the sequence (``y`` anywhere between the ruler and the
+        last track) emits ``selectionChanged`` with a zero-length selection at
+        the position. Out-of-range points are ignored.
+        """
+        document = self._document
+        if document is None or not document.sequence:
+            return
+        if not _RULER_TOP <= y <= _CDS_BOTTOM:
+            return
+        geometry = self._geometry()
+        if x < geometry.left or x > geometry.left + geometry.width:
+            return
+        annotation = hit_test_linear(document, x, geometry)
+        if annotation is not None:
+            self.annotationActivated.emit(annotation)
+            return
+        position = round(geometry.position_for(x))
+        self._selection = Selection(position, position)
+        self.selectionChanged.emit(self._selection)
+        self.update()
+
+    def _paint(self, painter: QPainter) -> None:
+        """Draw the full map: background, ruler, tracks, and the selection marker."""
+        theme = self._theme
+        width, height = self.width(), self.height()
+        painter.fillRect(QRectF(0, 0, width, height), theme.background)
+
+        document = self._document
+        if document is None or not document.sequence:
+            return
+        geometry = self._geometry()
+        length = len(document.sequence)
+
+        # Ruler: baseline and adaptive ticks.
+        self._paint_ruler(painter, geometry, length, theme)
+
+        # Annotation tracks: features, primers, CDS.
+        for annotation in document.annotations:
+            color = QColor(annotation.color) if annotation.color else theme.color_for(annotation.kind)
+            if annotation.kind == "primer":
+                top, bottom = _PRIMER_TOP, _PRIMER_BOTTOM
+            elif annotation.kind == "cds":
+                top, bottom = _CDS_TOP, _CDS_BOTTOM
+            else:
+                top, bottom = _FEATURE_TOP, _FEATURE_BOTTOM
+            for segment in annotation.segments:
+                self._paint_bar(painter, geometry, segment.start, segment.end, top, bottom, color, annotation)
+
+        # Selection marker, if any, drawn on top of the tracks.
+        if self._selection is not None:
+            self._paint_selection(painter, geometry, theme)
+
+    def _paint_ruler(self, painter: QPainter, geometry: LinearGeometry, length: int, theme: EditorTheme) -> None:
+        """Draw the ruler baseline, adaptive ticks, and their labels."""
+        x0 = geometry.left
+        x1 = geometry.left + geometry.width
+        painter.setPen(QPen(theme.axis, 1.0))
+        painter.drawLine(QPointF(x0, _RULER_BOTTOM), QPointF(x1, _RULER_BOTTOM))
+
+        step = self._tick_step(length)
+        for position in range(0, length + 1, step):
+            x = geometry.x_for(position)
+            painter.setPen(QPen(theme.axis, 1.0))
+            painter.drawLine(QPointF(x, _RULER_TOP), QPointF(x, _RULER_BOTTOM))
+            if x1 - x >= 14.0 or x - x0 >= 14.0:
+                painter.setPen(theme.foreground)
+                label = f"{position}"
+                if length >= 1000:
+                    label = f"{position // 1000}k"
+                painter.drawText(QRectF(x - 25, _RULER_TOP - 12, 50, 12), _ALIGN_CENTER, label)
+
+    @staticmethod
+    def _tick_step(length: int) -> int:
+        """Return the major tick step (positions) so labels stay readable."""
+        for magnitude in range(0, 10):
+            for factor in _TICK_STEPS:
+                step = factor * 10**magnitude
+                if length / step <= _MIN_TICK_SPACING:
+                    return max(step, 1)
+        return max(length, 1)
+
+    def _paint_bar(
+        self,
+        painter: QPainter,
+        geometry: LinearGeometry,
+        start: float,
+        end: float,
+        top: float,
+        bottom: float,
+        color: QColor,
+        annotation: Annotation,
+    ) -> None:
+        """Draw one segment as a bar with an arrowhead for the strand direction."""
+        x0, x1 = geometry.range_for(start, end)
+        if x1 <= x0:
+            return
+        mid = (top + bottom) / 2
+        bar_width = _CDS_WIDTH if annotation.kind == "cds" else _BAR_WIDTH
+        bar = QRectF(x0, mid - bar_width / 2, x1 - x0, bar_width)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(color))
+        painter.drawRoundedRect(bar, 2.0, 2.0)
+        if x1 - x0 >= 10.0:
+            tip_x = x1 if annotation.strand > 0 else x0
+            base_x = tip_x - _ARROW_SIZE if annotation.strand > 0 else tip_x + _ARROW_SIZE
+            painter.drawPolygon(
+                [QPointF(tip_x, mid), QPointF(base_x, mid - bar_width / 2), QPointF(base_x, mid + bar_width / 2)]
+            )
+
+    def _paint_selection(self, painter: QPainter, geometry: LinearGeometry, theme: EditorTheme) -> None:
+        """Draw the current selection as a marker line spanning all tracks."""
+        selection = self._selection
+        document = self._document
+        if selection is None or document is None or not document.sequence:
+            return
+        start, end = selection.normalized(length=len(document.sequence), circular=False)
+        x0 = geometry.x_for(start)
+        x1 = geometry.x_for(end)
+        right = geometry.left + geometry.width
+        x0 = min(max(x0, geometry.left), right)
+        x1 = min(max(x1, geometry.left), right)
+        painter.setPen(QPen(theme.selection, 2.0))
+        painter.setBrush(QBrush(QColor(0, 0, 0, 0)))
+        painter.drawLine(QPointF(x0, _RULER_TOP), QPointF(x0, _CDS_BOTTOM))
+        if x1 > x0:
+            translucent = QColor(theme.selection)
+            translucent.setAlpha(64)
+            painter.fillRect(QRectF(x0, _RULER_TOP, x1 - x0, _CDS_BOTTOM - _RULER_TOP), QBrush(translucent))
