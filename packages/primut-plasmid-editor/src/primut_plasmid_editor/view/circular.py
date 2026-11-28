@@ -39,6 +39,17 @@ _CDS_WIDTH = 16.0
 _SELECTION_WIDTH = 14.0
 
 
+def qt_arc_angles(start_angle: float, span_angle: float) -> tuple[int, int]:
+    """
+    Convert editor angles (0 at top, clockwise) to ``QPainter.drawArc`` units.
+
+    ``drawArc`` takes 1/16-degree angles measured counter-clockwise from 3
+    o'clock. Editor angles are measured clockwise from 12 o'clock, so the start
+    is rotated by +90 degrees and the (clockwise-positive) span is negated.
+    """
+    return (round((90.0 - start_angle) * 16), round(-span_angle * 16))
+
+
 class CircularMapView(QWidget):
     """A read-only circular map of a :class:`PlasmidDocument`."""
 
@@ -183,10 +194,11 @@ class CircularMapView(QWidget):
             return
         painter.setPen(QPen(color, width))
         painter.setBrush(QBrush(QColor(0, 0, 0, 0)))
+        arc_start, arc_span = qt_arc_angles(start_angle, span)
         painter.drawArc(
             QRectF(geometry.center_x - radius, geometry.center_y - radius, 2 * radius, 2 * radius),
-            int(start_angle * 16),
-            int(span * 16),
+            arc_start,
+            arc_span,
         )
         if annotation is not None and span >= 4.0:
             self._paint_arrowhead(painter, geometry, start_angle, span, radius, color, annotation.strand)

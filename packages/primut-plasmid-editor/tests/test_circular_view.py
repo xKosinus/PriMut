@@ -3,7 +3,7 @@ from __future__ import annotations
 from primut_plasmid_editor.model.annotations import Annotation, Segment
 from primut_plasmid_editor.model.document import PlasmidDocument
 from primut_plasmid_editor.model.selection import Selection
-from primut_plasmid_editor.view.circular import CircularMapView
+from primut_plasmid_editor.view.circular import CircularMapView, qt_arc_angles
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 
@@ -45,3 +45,11 @@ def test_circular_view_click_on_bare_backbone_selects_position(qapp: QApplicatio
     # 12 o'clock is the origin; a point on the backbone at 0 degrees maps to position 0.
     view._activate_at(200, 200 - 160)
     assert selections and selections[0] == Selection(0, 0)
+
+
+def test_qt_arc_angles_converts_editor_angles() -> None:
+    # Editor angles are 0 at 12 o'clock, clockwise; Qt drawArc is 1/16-degree,
+    # counter-clockwise from 3 o'clock. The conversion rotates by +90 and negates the span.
+    assert qt_arc_angles(0, 90) == (1440, -1440)  # top start, quarter clockwise
+    assert qt_arc_angles(90, 90) == (0, -1440)  # 3 o'clock start
+    assert qt_arc_angles(180, 45) == (-1440, -720)  # 6 o'clock start
