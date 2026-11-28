@@ -38,7 +38,15 @@ class Plasmid(_RecordBase, table=True):
 
 
 class CodingSequence(_RecordBase, table=True):
-    """A CDS region within a plasmid."""
+    """
+    A CDS region within a plasmid.
+
+    ``start`` and ``end`` are 0-based half-open coordinates on the plasmid's
+    plus strand (``start`` inclusive, ``end`` exclusive), matching the rest of
+    the database and editor model. GenBank coordinates (1-based, inclusive)
+    are converted only at the GenBank import/export boundary of the editor,
+    never here.
+    """
 
     plasmid_id: int = Field(foreign_key="plasmid.id", index=True)
     name: str
@@ -52,14 +60,21 @@ class CodingSequence(_RecordBase, table=True):
 
 
 class Variant(_RecordBase, table=True):
-    """A saved variant in the persistent databank."""
+    """
+    A saved variant in the persistent databank.
+
+    ``sequence_hash`` is the hash of the variant's ``dna`` (see
+    :func:`primut.io.plasmid_io.sequence_hash`) when DNA was supplied. It is
+    ``""`` when no DNA is known, which means "unknown" rather than the hash of
+    an empty sequence.
+    """
 
     label: str = Field(unique=True, index=True)
     plasmid_id: int | None = Field(default=None, foreign_key="plasmid.id", index=True)
     cds_id: int | None = Field(default=None, foreign_key="codingsequence.id")
     mutations: str = Field(default="", index=True)
     dna: str | None = None
-    sequence_hash: str = Field(default="", index=True)
+    sequence_hash: str = Field(default="", index=True)  # "" = unknown/no DNA; else hash of `dna`
     status: str = Field(default="planned", index=True)
     verification: str = "none"
     origin: str = "databank"

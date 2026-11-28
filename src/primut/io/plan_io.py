@@ -49,6 +49,9 @@ STEP_STATUSES: tuple[str, ...] = (
 #: Outcomes a step execution may be recorded with.
 OUTCOMES: tuple[str, ...] = ("achieved", "partial", "failed", "skipped")
 
+#: Step statuses that no longer accept a recorded outcome.
+_READ_ONLY_STEP_STATUSES: tuple[str, ...] = ("superseded", "satisfied")
+
 
 def create_plan(
     engine: Engine,
@@ -541,7 +544,10 @@ def record_outcome(
 
     The outcome row and the step status update happen in the same
     transaction. The child variant's status is intentionally left untouched;
-    the execution/planner layer owns that decision.
+    the execution/planner layer owns that decision. An existing
+    ``achieved``/``partial``/``failed`` status may be re-recorded (a
+    correction), but a ``superseded`` or ``satisfied`` step is no longer
+    writable.
 
     :param engine: the database engine.
     :param step_id: the step the outcome belongs to.
@@ -553,7 +559,8 @@ def record_outcome(
     :param recorded_by: who recorded the outcome.
     :param note_id: optional id of a note attached to the outcome.
     :return: the new :class:`StepOutcome` row.
-    :raises ValueError: if the step does not exist or the outcome is invalid.
+    :raises ValueError: if the step does not exist, the outcome is invalid, or
+        the step is ``superseded`` or ``satisfied``.
     """
     if outcome not in OUTCOMES:
         msg = f"invalid outcome {outcome!r}; expected one of {OUTCOMES}"
@@ -562,6 +569,12 @@ def record_outcome(
         step = session.get(PlanStep, step_id)
         if step is None:
             msg = f"step {step_id} not found"
+            raise ValueError(msg)
+        if step.status in _READ_ONLY_STEP_STATUSES:
+            msg = (
+                f"step {step_id} is {step.status} and no longer writable; "
+                "record the outcome on the step of the version that supersedes it"
+            )
             raise ValueError(msg)
         row = StepOutcome(
             step_id=step_id,

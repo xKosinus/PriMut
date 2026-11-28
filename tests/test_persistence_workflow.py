@@ -35,6 +35,9 @@ def test_plan_workflow_persists(engine: Engine) -> None:
     )
     assert outcome.outcome == "partial"
     assert plan_io.get_step(engine, step.id or 0).status == "partial"  # type: ignore[union-attr]
+    reloaded_outcome = plan_io.get_outcome(engine, step.id or 0)
+    assert reloaded_outcome is not None
+    assert reloaded_outcome.observed_mutations == "K2N,N123G"
 
     version2 = plan_io.create_version(engine, plan.id or 0, reason="amend", note="L58A failed")
     plan_io.create_amendment(
@@ -67,6 +70,12 @@ def test_plan_workflow_persists(engine: Engine) -> None:
     loaded = plan_io.get_plan(engine, plan.id or 0)
     assert loaded is not None and loaded.current_version == 2
     assert len(plan_io.list_targets(engine, plan.id or 0)) == 1
-    assert len(plan_io.list_amendments(engine, plan.id or 0)) == 1
+    amendments = plan_io.list_amendments(engine, plan.id or 0)
+    assert len(amendments) == 1
+    amendment = amendments[0]
+    assert amendment.failed_step_id == step.id
+    assert amendment.restart_variant_id == salvage.id
+    assert amendment.retained_mutations == "K2N,N123G"
+    assert amendment.abandoned_mutations == "L58A"
     assert [n.id for n in note_io.list_notes(engine, "variant", str(salvage.id))] == [note.id]
     assert plan_io.list_steps(engine, version2.id or 0)[0].mutations_added == "L58A"

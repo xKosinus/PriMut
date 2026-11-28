@@ -10,6 +10,7 @@ always populated for new rows.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 from typing import cast
 
@@ -35,8 +36,8 @@ IMPORTED_CONSTRUCTS_NAME = "Imported constructs"
 #: Provenance string of the imported placeholder plasmid.
 IMPORTED_CONSTRUCTS_SOURCE = "legacy-import"
 
-#: In-memory undo stack of databank snapshots (label → mutations).
-_undo_stack: list[dict[str, str]] = []
+#: In-memory undo stack of databank snapshots (label → mutations, full state).
+_undo_stack: list[tuple[dict[str, str], dict[str, _VariantRestore]]] = []
 
 
 def canonical_mutations(mutations: str | list[str]) -> str:
@@ -326,38 +327,129 @@ def load_databank(engine: Engine) -> dict[str, str]:
         return {row.label: row.mutations for row in rows}
 
 
+@dataclass(frozen=True)
+class _VariantRestore:
+    """Snapshot of a variant row captured before an undo restores the databank."""
+
+    label: str
+    mutations: str
+    plasmid_id: int | None
+    cds_id: int | None
+    dna: str | None
+    status: str
+    verification: str
+    sequence_hash: str
+
+
 def push_undo(engine: Engine, state: dict[str, str]) -> None:
     """
-    Push a databank snapshot onto the in-memory undo stack.
+    Push a full databank snapshot onto the in-memory undo stack.
+
+    Call this *before* a mutating databank operation. The state mapping is
+    kept as-is (the GUI keys its own undo bookkeeping by it), and the current
+    variant rows are captured alongside it so a variant deleted or edited by
+    that operation can be restored with its plasmid, CDS, DNA, status,
+    verification and hash.
 
     :param engine: the database engine.
     :param state: the snapshot (label → mutations) to push.
     """
-    _undo_stack.append(state)
+    with get_session(engine) as session:
+        rows = list(session.exec(select(Variant)).all())
+    _undo_stack.append((state, {snapshot.label: snapshot for snapshot in map(_snapshot_variant, rows)}))
+
+
+def _snapshot_variant(row: Variant) -> _VariantRestore:
+    """Capture the restorable fields of a variant row."""
+    return _VariantRestore(
+        label=row.label,
+        mutations=row.mutations,
+        plasmid_id=row.plasmid_id,
+        cds_id=row.cds_id,
+        dna=row.dna,
+        status=row.status,
+        verification=row.verification,
+        sequence_hash=row.sequence_hash,
+    )
+
+
+def _resolve_plasmid_id(session: Session, snapshot: _VariantRestore) -> int:
+    """
+    Resolve the plasmid a restored variant belongs to.
+
+    The captured ``plasmid_id`` is used when that plasmid still exists;
+    otherwise the plasmid is looked up by the variant's DNA hash. The shared
+    imported placeholder is the last resort.
+
+    :param session: the open database session.
+    :param snapshot: the captured variant state.
+    :return: the plasmid id to attach the restored variant to.
+    """
+    if snapshot.plasmid_id is not None and session.get(Plasmid, snapshot.plasmid_id) is not None:
+        return snapshot.plasmid_id
+    hash_value = snapshot.sequence_hash or (sequence_hash(snapshot.dna) if snapshot.dna is not None else "")
+    if hash_value:
+        match = session.exec(
+            select(Plasmid).where(Plasmid.sequence_hash == hash_value).order_by(cast("Column[int]", Plasmid.id))
+        ).first()
+        if match is not None and match.id is not None:
+            return match.id
+    return _placeholder_plasmid_id(session)
 
 
 def apply_undo(engine: Engine) -> dict[str, str] | None:
     """
     Pop and restore the most recent databank snapshot.
 
-    The whole databank is replaced by the snapshot; the ``plasmid_id`` of a
-    restored variant is preserved when the label still exists, otherwise the
-    shared imported placeholder is used.
+    The whole databank is replaced by the snapshot taken by
+    :func:`push_undo`. Variants captured before the undo keep their plasmid,
+    CDS, DNA, status, verification and hash. Labels that were not present in
+    the captured rows (e.g. a "new" row that never existed) are attached to
+    the shared imported placeholder; when a captured row's plasmid has since
+    been deleted, the plasmid is resolved by the variant's DNA hash first.
 
     :param engine: the database engine.
     :return: the restored snapshot, or ``None`` if the stack is empty.
     """
     if not _undo_stack:
         return None
-    state = _undo_stack.pop()
+    state, snapshots = _undo_stack.pop()
     with get_session(engine) as session:
-        existing = {row.label: row for row in session.exec(select(Variant)).all()}
-        for variant in existing.values():
+        for variant in session.exec(select(Variant)).all():
             session.delete(variant)
         session.flush()
+        # Flushing the deletes expires the ORM state; the captured snapshots
+        # are plain values, so they survive expunging the session.
+        session.expunge_all()
         for label, mutations in state.items():
-            plasmid_id = existing[label].plasmid_id if label in existing else None
-            if plasmid_id is None:
-                plasmid_id = _get_or_create_imported_plasmid(session).id
-            session.add(Variant(label=label, mutations=mutations, plasmid_id=plasmid_id))
+            snapshot = snapshots.get(label)
+            if snapshot is None:
+                session.add(Variant(label=label, mutations=mutations, plasmid_id=_placeholder_plasmid_id(session)))
+                continue
+            session.add(
+                Variant(
+                    label=label,
+                    mutations=mutations,
+                    plasmid_id=_resolve_plasmid_id(session, snapshot),
+                    cds_id=snapshot.cds_id,
+                    dna=snapshot.dna,
+                    status=snapshot.status,
+                    verification=snapshot.verification,
+                    sequence_hash=snapshot.sequence_hash,
+                )
+            )
     return state
+
+
+def _placeholder_plasmid_id(session: Session) -> int:
+    """
+    Return the id of the shared imported placeholder plasmid, creating it if needed.
+
+    :param session: the open database session.
+    :return: the placeholder plasmid's id.
+    """
+    placeholder = _get_or_create_imported_plasmid(session)
+    if placeholder.id is None:
+        msg = "imported plasmid has no id after flush"
+        raise RuntimeError(msg)
+    return placeholder.id
