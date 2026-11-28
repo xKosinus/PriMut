@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "primut"
-version = "0.0.0"
+version = "0.0.1"
 description = "Site-directed mutagenesis experiment planning with a modern GUI"
 readme = "README.md"
 license = { text = "GNU General Public License v3" }
