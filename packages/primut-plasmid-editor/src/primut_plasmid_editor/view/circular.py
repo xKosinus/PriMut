@@ -1,0 +1,251 @@
+"""
+The circular plasmid map view.
+
+A ``QWidget`` that draws a plasmid as a ring: a backbone circle, per-segment
+feature arcs (gaps preserved), primer arcs just inside the backbone, CDS
+emphasis, axis ticks, and a center label. Angles are 0 at 12 o'clock,
+increasing clockwise. Clicking emits ``annotationActivated`` for a hit on an
+annotation, or ``selectionChanged`` with a zero-length selection for a bare
+position on the backbone.
+"""
+
+from __future__ import annotations
+
+import math
+
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QMouseEvent, QPaintDevice, QPainter, QPen, QPolygonF
+from PySide6.QtWidgets import QWidget
+
+from primut_plasmid_editor.model.annotations import Annotation
+from primut_plasmid_editor.model.document import PlasmidDocument
+from primut_plasmid_editor.model.selection import Selection
+from primut_plasmid_editor.render.layout import CircularGeometry
+from primut_plasmid_editor.render.palette import EditorTheme
+from primut_plasmid_editor.view.tracks import CIRCULAR_HIT_BAND, hit_test_circular
+
+#: Fraction of the smaller widget dimension used as the outer (backbone) radius.
+OUTER_RADIUS_FRACTION = 0.4
+
+#: Alignment flags: horizontally and vertically centered (Qt.AlignmentFlag).
+_ALIGN_CENTER = Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter
+
+#: Band widths (and the primer's inward offset) in pixels; CDS is drawn wider
+#: than a plain feature so it stands out on the backbone.
+_PRIMER_INSET = 12.0
+_PRIMER_WIDTH = 6.0
+_FEATURE_WIDTH = 12.0
+_CDS_WIDTH = 16.0
+_SELECTION_WIDTH = 14.0
+
+
+class CircularMapView(QWidget):
+    """A read-only circular map of a :class:`PlasmidDocument`."""
+
+    selectionChanged = Signal(object)
+    """Emitted with the new :class:`Selection` when a bare position is clicked."""
+
+    annotationActivated = Signal(object)
+    """Emitted with the :class:`Annotation` when an annotation arc is clicked."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._document: PlasmidDocument | None = None
+        self._theme: EditorTheme = EditorTheme()
+        self._selection: Selection | None = None
+
+    def set_document(self, document: PlasmidDocument) -> None:
+        """Replace the displayed document and repaint."""
+        self._document = document
+        self.update()
+
+    def set_theme(self, theme: EditorTheme) -> None:
+        """Replace the color theme and repaint."""
+        self._theme = theme
+        self.update()
+
+    def set_selection(self, selection: Selection | None) -> None:
+        """Set (or clear) the selection arc drawn over the map, and repaint."""
+        self._selection = selection
+        self.update()
+
+    def paint_to(self, device: QPaintDevice) -> None:
+        """Paint the map onto ``device`` at the current widget size."""
+        painter = QPainter()
+        painter.begin(device)
+        self._paint(painter)
+        painter.end()
+
+    def paintEvent(self, _event: object) -> None:
+        """Paint the map into the widget."""
+        painter = QPainter(self)
+        self._paint(painter)
+        painter.end()
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        """Handle a press: activate the annotation under the cursor, or select a position."""
+        self._activate_at(event.position().x(), event.position().y())
+
+    def wheelEvent(self, _event: object) -> None:
+        """Rotation/zoom is not supported in Phase 1; ignore the event."""
+
+    def _geometry(self) -> CircularGeometry:
+        """Return the circle geometry derived from the current widget size."""
+        side = min(self.width(), self.height())
+        return CircularGeometry(
+            center_x=self.width() / 2,
+            center_y=self.height() / 2,
+            radius=side * OUTER_RADIUS_FRACTION,
+        )
+
+    def _activate_at(self, x: float, y: float) -> None:
+        """
+        Activate whatever lies under ``(x, y)``.
+
+        A visible annotation there emits ``annotationActivated``; otherwise a
+        point on the backbone (within the hit band) emits ``selectionChanged``
+        with a zero-length selection at the position. The center and anything
+        outside the band is ignored.
+        """
+        document = self._document
+        if document is None or not document.sequence:
+            return
+        geometry = self._geometry()
+        annotation = hit_test_circular(document, x, y, geometry)
+        if annotation is not None:
+            self.annotationActivated.emit(annotation)
+            return
+        # No annotation: select the position if the point lies on the backbone.
+        dx = x - geometry.center_x
+        dy = y - geometry.center_y
+        distance = math.hypot(dx, dy)
+        if geometry.radius - CIRCULAR_HIT_BAND <= distance <= geometry.radius + CIRCULAR_HIT_BAND:
+            angle = math.degrees(math.atan2(dx, -dy)) % 360.0
+            position = int(angle * len(document.sequence) / 360.0)
+            self._selection = Selection(position, position)
+            self.selectionChanged.emit(self._selection)
+            self.update()
+
+    def _paint(self, painter: QPainter) -> None:
+        """Draw the full map: background, backbone, arcs, ticks, and the center label."""
+        theme = self._theme
+        width, height = self.width(), self.height()
+        painter.fillRect(QRectF(0, 0, width, height), theme.background)
+
+        document = self._document
+        if document is None or not document.sequence:
+            return
+        geometry = self._geometry()
+        length = len(document.sequence)
+        radius = geometry.radius
+
+        # Backbone circle.
+        painter.setPen(QPen(theme.foreground, 2.0))
+        painter.setBrush(QBrush(QColor(0, 0, 0, 0)))
+        painter.drawEllipse(QRectF(geometry.center_x - radius, geometry.center_y - radius, 2 * radius, 2 * radius))
+
+        # Axis ticks and labels at every 1/12 of the map.
+        self._paint_ticks(painter, geometry, length, theme)
+
+        # Annotation arcs: features on the backbone, primers just inside, CDS emphasized.
+        for annotation in document.annotations:
+            color = QColor(annotation.color) if annotation.color else theme.color_for(annotation.kind)
+            if annotation.kind == "primer":
+                band_radius, band_width = radius - _PRIMER_INSET, _PRIMER_WIDTH
+            elif annotation.kind == "cds":
+                band_radius, band_width = radius, _CDS_WIDTH
+            else:
+                band_radius, band_width = radius, _FEATURE_WIDTH
+            for start_angle, span in geometry.arcs_for(annotation, length):
+                self._paint_arc(painter, geometry, start_angle, span, band_radius, band_width, color, annotation)
+
+        # Selection arc, if any, drawn on top of the feature arcs.
+        if self._selection is not None:
+            self._paint_selection(painter, geometry, length, theme)
+
+        # Center label: name and length.
+        painter.setPen(theme.foreground)
+        painter.drawText(QRectF(0, 0, width, height), _ALIGN_CENTER, f"{document.name}\n{length} bp")
+
+    def _paint_arc(
+        self,
+        painter: QPainter,
+        geometry: CircularGeometry,
+        start_angle: float,
+        span: float,
+        radius: float,
+        width: float,
+        color: QColor,
+        annotation: Annotation | None,
+    ) -> None:
+        """Draw one feature arc with an arrowhead for the strand direction."""
+        if span <= 0:
+            return
+        painter.setPen(QPen(color, width))
+        painter.setBrush(QBrush(QColor(0, 0, 0, 0)))
+        painter.drawArc(
+            QRectF(geometry.center_x - radius, geometry.center_y - radius, 2 * radius, 2 * radius),
+            int(start_angle * 16),
+            int(span * 16),
+        )
+        if annotation is not None and span >= 4.0:
+            self._paint_arrowhead(painter, geometry, start_angle, span, radius, color, annotation.strand)
+
+    def _paint_arrowhead(
+        self,
+        painter: QPainter,
+        geometry: CircularGeometry,
+        start_angle: float,
+        span: float,
+        radius: float,
+        color: QColor,
+        strand: int,
+    ) -> None:
+        """Draw the arrowhead at the arc's 3-prime end, pointing along the strand."""
+        end_angle = start_angle + span if strand > 0 else start_angle
+        angle = math.radians(end_angle % 360.0)
+        cx, cy = geometry.center_x, geometry.center_y
+        size = max(4.0, radius * 0.06)
+        tip_x = cx + radius * math.sin(angle)
+        tip_y = cy - radius * math.cos(angle)
+        # Tangent (clockwise-positive) and outward radial unit vectors at the tip.
+        tx, ty = math.cos(angle), math.sin(angle)
+        rx, ry = math.sin(angle), -math.cos(angle)
+        direction = 1 if strand > 0 else -1
+        back_x = tip_x - direction * size * tx
+        back_y = tip_y - direction * size * ty
+        wing1 = QPointF(back_x + size * 0.6 * rx, back_y + size * 0.6 * ry)
+        wing2 = QPointF(back_x - size * 0.6 * rx, back_y - size * 0.6 * ry)
+        painter.setBrush(QBrush(color))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawPolygon(QPolygonF([QPointF(tip_x, tip_y), wing1, wing2]))
+
+    def _paint_selection(self, painter: QPainter, geometry: CircularGeometry, length: int, theme: EditorTheme) -> None:
+        """Draw the current selection as an arc on the backbone."""
+        selection = self._selection
+        if selection is None or selection.length == 0:
+            return
+        start_angle = geometry.angle_for(min(selection.start, selection.end), length)
+        end_angle = geometry.angle_for(max(selection.start, selection.end), length)
+        span = (end_angle - start_angle) % 360.0
+        if span <= 0:
+            return
+        self._paint_arc(painter, geometry, start_angle, span, geometry.radius, _SELECTION_WIDTH, theme.selection, None)
+
+    def _paint_ticks(self, painter: QPainter, geometry: CircularGeometry, length: int, theme: EditorTheme) -> None:
+        """Draw 12 axis ticks, labelled with their position for 12-divisible lengths."""
+        painter.setPen(QPen(theme.axis, 1.0))
+        outer = geometry.radius + 6
+        inner = geometry.radius - 4
+        for i in range(12):
+            angle = math.radians(i * 30.0)
+            sin_a, cos_a = math.sin(angle), math.cos(angle)
+            x1 = geometry.center_x + inner * sin_a
+            y1 = geometry.center_y - inner * cos_a
+            x2 = geometry.center_x + outer * sin_a
+            y2 = geometry.center_y - outer * cos_a
+            painter.drawLine(QPointF(x1, y1), QPointF(x2, y2))
+            if length % 12 == 0:
+                label_x = geometry.center_x + (outer + 10) * sin_a
+                label_y = geometry.center_y - (outer + 10) * cos_a
+                painter.drawText(QRectF(label_x - 20, label_y - 8, 40, 16), _ALIGN_CENTER, str(i * length // 12))
