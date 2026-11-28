@@ -1,0 +1,255 @@
+"""
+The sequence text view.
+
+A ``QWidget`` that draws the sequence as monospace text: 60 bases per row,
+one line of base letters per row, with translucent background bands marking
+feature, primer, and CDS annotations, a selection highlight, and a caret line.
+Phase 1 paints every row; scrolling and row virtualization arrive in Phase 2.
+Clicking maps the cursor to a base index and emits ``caretMoved``.
+"""
+
+from __future__ import annotations
+
+import math
+
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QMouseEvent, QPaintDevice, QPainter, QPen
+from PySide6.QtWidgets import QWidget
+
+from primut_plasmid_editor.model.document import PlasmidDocument
+from primut_plasmid_editor.model.selection import Selection
+from primut_plasmid_editor.render.palette import EditorTheme
+
+#: Number of bases drawn on each text row.
+_BASES_PER_ROW = 60
+
+#: Left padding (pixels) before the first base letter.
+_LEFT = 8.0
+
+#: Top padding (pixels) above the first row.
+_TOP = 4.0
+
+#: Alignment flag for the row text (left, vertically centered).
+_ALIGN_LEFT_CENTER = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+
+#: Per-row annotation bands: ``(top, bottom)`` pixels within a row.
+_BAND_FEATURE = (2.0, 9.0)
+_BAND_PRIMER = (9.0, 14.0)
+_BAND_CDS = (14.0, 17.0)
+
+
+class SequenceView(QWidget):
+    """A read-only monospace text view of a :class:`PlasmidDocument`."""
+
+    #: Height of one text row, in pixels.
+    ROW_HEIGHT = 18
+
+    selectionChanged = Signal(object)
+    """Emitted with the new :class:`Selection` when a bare position is clicked."""
+
+    caretMoved = Signal(int)
+    """Emitted with the new caret position (a base index) when the cursor moves."""
+
+    def __init__(self) -> None:
+        """Create the view with no document and the default dark theme."""
+        super().__init__()
+        self._document: PlasmidDocument | None = None
+        self._theme: EditorTheme = EditorTheme()
+        self._selection: Selection | None = None
+        self._caret: int = -1
+        self.setMinimumHeight(self.ROW_HEIGHT)
+
+    def set_document(self, document: PlasmidDocument) -> None:
+        """Replace the displayed document, refresh the height hint, and repaint."""
+        self._document = document
+        self._caret = -1
+        self.setMinimumHeight(self.minimum_height_for(len(document.sequence)))
+        self.update()
+
+    def set_theme(self, theme: EditorTheme) -> None:
+        """Replace the color theme and repaint."""
+        self._theme = theme
+        self.update()
+
+    def set_selection(self, selection: Selection | None) -> None:
+        """Set (or clear) the selection highlight, and repaint."""
+        self._selection = selection
+        self.update()
+
+    def set_caret(self, position: int) -> None:
+        """Move the caret to ``position`` and repaint."""
+        self._caret = position
+        self.update()
+
+    @staticmethod
+    def minimum_height_for(length: int) -> int:
+        """
+        Return the widget height needed to show ``length`` bases.
+
+        ``ceil(length / 60)`` rows of :attr:`ROW_HEIGHT`, at least one row.
+        """
+        return max(1, math.ceil(length / _BASES_PER_ROW)) * SequenceView.ROW_HEIGHT
+
+    def paint_to(self, device: QPaintDevice) -> None:
+        """Paint the text onto ``device`` at the current widget size."""
+        painter = QPainter()
+        painter.begin(device)
+        self._paint(painter)
+        painter.end()
+
+    def paintEvent(self, _event: object) -> None:
+        """Paint the text into the widget."""
+        painter = QPainter(self)
+        self._paint(painter)
+        painter.end()
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        """
+        Handle a press: move the caret and select a zero-length selection.
+
+        Emits ``selectionChanged`` with the zero-length selection at the base
+        under the cursor (matching the other views), then ``caretMoved``.
+        """
+        document = self._document
+        if document is None or not document.sequence:
+            return
+        self._move_caret_to(event.position().x(), event.position().y())
+        if 0 <= self._caret < len(document.sequence):
+            self._selection = Selection(self._caret, self._caret)
+            self.selectionChanged.emit(self._selection)
+            self.update()
+
+    def _move_caret_to(self, x: float, y: float) -> None:
+        """
+        Move the caret to the base index under ``(x, y)``.
+
+        The point's row and column select the index; the index is clamped to a
+        valid position. Emits ``caretMoved`` and repaints. Points outside the
+        sequence are ignored.
+        """
+        document = self._document
+        if document is None or not document.sequence:
+            return
+        length = len(document.sequence)
+        row = (y - _TOP) // self.ROW_HEIGHT
+        column = self._column_for_x(x)
+        position = int(row * _BASES_PER_ROW + column)
+        position = min(max(position, 0), length - 1)
+        self._caret = position
+        self.caretMoved.emit(position)
+        self.update()
+
+    def _column_for_x(self, x: float) -> int:
+        """Return the base column (0-based) containing ``x`` on a row."""
+        metrics = self._font_metrics()
+        column = round((x - _LEFT) / metrics.horizontalAdvance("A"))
+        return min(max(column, 0), _BASES_PER_ROW - 1)
+
+    def _font_metrics(self) -> QFontMetrics:
+        """Return metrics for the monospace font used by this view."""
+        return QFontMetrics(self._font())
+
+    def _font(self) -> QFont:
+        """Return the view's monospace font (re-derived when the row height changes)."""
+        font = QFont()
+        font.setFamily("monospace")
+        font.setPointSize(max(1, int(self.ROW_HEIGHT * 0.65)))
+        return font
+
+    def _paint(self, painter: QPainter) -> None:
+        """Draw the full text: background, annotation bands, base letters, selection, caret."""
+        theme = self._theme
+        width, height = self.width(), self.height()
+        painter.fillRect(QRectF(0, 0, width, height), theme.background)
+
+        document = self._document
+        if document is None or not document.sequence:
+            return
+        sequence = document.sequence
+        length = len(sequence)
+        font = self._font()
+        metrics = QFontMetrics(font)
+        painter.setFont(font)
+
+        # Annotation bands behind the text.
+        for annotation in document.annotations:
+            color = QColor(annotation.color) if annotation.color else theme.color_for(annotation.kind)
+            top, bottom = self._band_for_kind(annotation.kind)
+            for segment in annotation.segments:
+                self._paint_band(painter, segment.start, segment.end, top, bottom, color)
+
+        # Selection highlight, if any.
+        if self._selection is not None:
+            self._paint_selection(painter, metrics, length, theme)
+
+        # Base letters, row by row.
+        for row in range(math.ceil(length / _BASES_PER_ROW)):
+            row_top = _TOP + row * self.ROW_HEIGHT
+            painter.setPen(theme.foreground)
+            painter.drawText(
+                QRectF(0, row_top, width, self.ROW_HEIGHT),
+                _ALIGN_LEFT_CENTER,
+                sequence[row * _BASES_PER_ROW : (row + 1) * _BASES_PER_ROW],
+            )
+
+        # Caret line on top of everything.
+        if 0 <= self._caret < length:
+            self._paint_caret(painter, metrics, theme)
+
+    @staticmethod
+    def _band_for_kind(kind: str) -> tuple[float, float]:
+        """Return the ``(top, bottom)`` row band for an annotation kind."""
+        match kind:
+            case "primer":
+                return _BAND_PRIMER
+            case "cds":
+                return _BAND_CDS
+            case _:
+                return _BAND_FEATURE
+
+    def _paint_band(self, painter: QPainter, start: int, end: int, top: float, bottom: float, color: QColor) -> None:
+        """Draw a translucent ``color`` band over ``[start, end)`` on every row it spans."""
+        band_color = QColor(color)
+        band_color.setAlpha(80)
+        metrics = self._font_metrics()
+        advance = metrics.horizontalAdvance("A")
+        for row in range(math.ceil(end / _BASES_PER_ROW)):
+            row_start = row * _BASES_PER_ROW
+            first = max(start, row_start)
+            last = min(end, row_start + _BASES_PER_ROW)
+            if first >= last:
+                continue
+            row_top = _TOP + row * self.ROW_HEIGHT
+            x0 = _LEFT + (first - row_start) * advance
+            x1 = _LEFT + (last - row_start) * advance
+            painter.fillRect(QRectF(x0, row_top + top, x1 - x0, bottom - top), QBrush(band_color))
+
+    def _paint_selection(self, painter: QPainter, metrics: QFontMetrics, length: int, theme: EditorTheme) -> None:
+        """Draw the current selection as a translucent block behind the base letters."""
+        selection = self._selection
+        if selection is None:
+            return
+        start, end = selection.normalized(length=length, circular=False)
+        highlight = QColor(theme.selection)
+        highlight.setAlpha(64)
+        for row in range(math.ceil(end / _BASES_PER_ROW)):
+            row_start = row * _BASES_PER_ROW
+            first = max(start, row_start)
+            last = min(end, row_start + _BASES_PER_ROW)
+            if first >= last:
+                continue
+            row_top = _TOP + row * self.ROW_HEIGHT
+            x0 = _LEFT + (first - row_start) * metrics.horizontalAdvance("A")
+            x1 = _LEFT + (last - row_start) * metrics.horizontalAdvance("A")
+            painter.fillRect(QRectF(x0, row_top, x1 - x0, self.ROW_HEIGHT), QBrush(highlight))
+
+    def _paint_caret(self, painter: QPainter, metrics: QFontMetrics, theme: EditorTheme) -> None:
+        """Draw the caret as a vertical line at the base index ``self._caret``."""
+        caret = self._caret
+        row = caret // _BASES_PER_ROW
+        column = caret % _BASES_PER_ROW
+        row_top = _TOP + row * self.ROW_HEIGHT
+        x = _LEFT + column * metrics.horizontalAdvance("A")
+        painter.setPen(QPen(theme.foreground, 1.0))
+        painter.setBrush(QBrush(QColor(0, 0, 0, 0)))
+        painter.drawLine(QPointF(x, row_top + 1), QPointF(x, row_top + self.ROW_HEIGHT - 1))
