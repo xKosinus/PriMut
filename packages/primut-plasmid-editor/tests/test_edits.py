@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from primut_plasmid_editor.commands.undo import UndoStack
-from primut_plasmid_editor.model.annotations import Annotation, Segment
+from primut_plasmid_editor.model.annotations import Annotation, PrimerAnnotation, Segment
 from primut_plasmid_editor.model.document import PlasmidDocument
 from primut_plasmid_editor.model.edits import (
     DeleteRange,
@@ -20,6 +20,10 @@ def _doc() -> PlasmidDocument:
 def test_selection_normalizes() -> None:
     assert Selection(5, 2).normalized(10) == (2, 5)
     assert Selection(8, 2).normalized(10, circular=True) == (8, 12)
+
+
+def _primer() -> PrimerAnnotation:
+    return PrimerAnnotation(id="pr", name="pr", sequence="ATG", segments=[Segment(4, 7)], binding_site=Segment(4, 7))
 
 
 def test_insert_shifts_annotations() -> None:
@@ -53,3 +57,45 @@ def test_undo_redo_round_trip() -> None:
     assert stack.undo().sequence == original.sequence
     assert stack.can_redo is True
     assert stack.redo().sequence != original.sequence
+
+
+def test_delete_splits_spanning_segment() -> None:
+    doc = PlasmidDocument.from_sequence("p", "ATGAAATAGAAATAG").add_annotation(
+        Annotation(id="f", name="f", kind="feature", segments=[Segment(2, 10)])
+    )
+    result = DeleteRange(5, 7).apply(doc)
+    assert result.sequence == "ATGAAAGAAATAG"
+    assert [
+        (segment.start, segment.end)
+        for segment in result.get_annotation("f").segments  # type: ignore[union-attr]
+    ] == [(2, 5), (5, 8)]
+
+
+def test_primer_insertion_before_binding_site_shifts() -> None:
+    doc = _doc().add_annotation(_primer())
+    result = InsertBases(1, "G").apply(doc)
+    primer = result.get_annotation("pr")
+    assert isinstance(primer, PrimerAnnotation)
+    assert primer.binding_site == Segment(5, 8)
+    assert primer.sequence == "ATG"
+
+
+def test_primer_insertion_inside_binding_site_drops() -> None:
+    doc = _doc().add_annotation(_primer())
+    result = InsertBases(5, "G").apply(doc)
+    assert result.get_annotation("pr") is None
+
+
+def test_primer_deletion_overlapping_binding_site_drops() -> None:
+    doc = _doc().add_annotation(_primer())
+    result = DeleteRange(3, 5).apply(doc)
+    assert result.get_annotation("pr") is None
+
+
+def test_primer_deletion_before_binding_site_shifts() -> None:
+    doc = _doc().add_annotation(_primer())
+    result = DeleteRange(0, 2).apply(doc)
+    primer = result.get_annotation("pr")
+    assert isinstance(primer, PrimerAnnotation)
+    assert primer.binding_site == Segment(2, 5)
+    assert primer.sequence == "ATG"

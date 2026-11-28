@@ -5,11 +5,12 @@ Each command is an immutable value object describing one edit and implements
 ``apply(document) -> PlasmidDocument``: it never mutates the input document and
 returns a new one. Sequence edits keep annotation segments consistent with the
 sequence: ``InsertBases`` shifts segments after the insertion point and extends
-segments spanning it; ``DeleteRange`` trims partially overlapping segments to
-their left part (original coordinates), shifts segments entirely after the
-deletion left by the deleted length, and drops annotations left without any
-segment; ``ReplaceRange`` composes a delete followed by an insert and returns
-one new document.
+segments spanning it; ``DeleteRange`` splits segments that span the deleted
+range into a left remainder (original coordinates) and a right remainder
+(shifted left by the deleted length), shifts segments entirely after the range,
+and drops annotations left without any segment. Primers whose binding site is
+touched by an edit are dropped rather than altered. ``ReplaceRange`` composes a
+delete followed by an insert and returns one new document.
 
 Commands deliberately have no ``revert`` method in Phase 1: ``UndoStack``
 stores document snapshots instead.
@@ -66,61 +67,75 @@ def _rebuild_annotation(annotation: Annotation, segments: list[Segment]) -> Anno
     Return a copy of ``annotation`` with ``segments`` substituted.
 
     The concrete class is preserved via the tagged-dict machinery so that
-    ``PrimerAnnotation``/``CDSAnnotation`` fields survive the edit. For a
-    ``PrimerAnnotation`` the contiguous ``binding_site`` is kept in sync with
-    the first (and only) surviving segment, and the primer sequence is
-    padded or truncated with ``N`` bases so the length invariant holds.
+    ``PrimerAnnotation``/``CDSAnnotation`` fields survive the edit. Callers are
+    responsible for keeping a ``PrimerAnnotation`` valid: only a purely shifted
+    binding site may be passed (the primer sequence is never altered).
     """
     data = annotation.model_dump()
     data["segments"] = [segment.model_dump() for segment in segments]
     if isinstance(annotation, PrimerAnnotation) and segments:
-        binding_site = segments[0]
-        data["binding_site"] = binding_site.model_dump()
-        site_len = binding_site.length()
-        primer_seq = annotation.sequence
-        if len(primer_seq) < site_len:
-            primer_seq = primer_seq + "N" * (site_len - len(primer_seq))
-        elif len(primer_seq) > site_len:
-            primer_seq = primer_seq[:site_len]
-        data["sequence"] = primer_seq
+        data["binding_site"] = segments[0].model_dump()
     return type(annotation).model_validate(data)
 
 
 def _insert_annotations(document: PlasmidDocument, position: int, count: int) -> list[Annotation]:
-    """Return the document's annotations after an insertion of ``count`` bases at ``position``."""
-    return [
-        _rebuild_annotation(
-            annotation, [_insert_into_segment(segment, position, count) for segment in annotation.segments]
+    """
+    Return the document's annotations after an insertion of ``count`` bases at ``position``.
+
+    Primers whose binding site strictly contains the insertion point are
+    dropped: an insertion inside the site breaks the primer's binding. An
+    insertion at or before the site's start shifts it; one at or after its
+    end leaves it unchanged.
+    """
+    result: list[Annotation] = []
+    for annotation in document.annotations:
+        if isinstance(annotation, PrimerAnnotation) and annotation.binding_site.contains(position):
+            continue
+        result.append(
+            _rebuild_annotation(
+                annotation, [_insert_into_segment(segment, position, count) for segment in annotation.segments]
+            )
         )
-        for annotation in document.annotations
-    ]
+    return result
 
 
-def _delete_from_segment(segment: Segment, del_start: int, del_end: int) -> Segment | None:
-    """Return ``segment`` adjusted for deleting ``del_start .. del_end - 1``, or ``None`` if fully covered."""
-    if del_end <= segment.start:
-        # Entirely after the deleted range: shift left by the deleted length.
-        return segment.shift(del_start - del_end)
-    if del_start >= segment.end:
-        # Entirely before the deleted range: unchanged.
-        return segment
-    # Overlaps: trim at the deletion bounds and keep the left part at its
-    # original coordinates (the right part is covered by the deletion).
-    new_end = min(segment.end, del_start)
-    if new_end <= segment.start:
-        return None
-    return Segment(start=segment.start, end=new_end)
+def _delete_from_segment(segment: Segment, del_start: int, del_end: int) -> list[Segment]:
+    """
+    Return the surviving parts of ``segment`` after deleting ``del_start .. del_end - 1``.
+
+    A segment that spans the deleted range is split into a left remainder at
+    its original coordinates and a right remainder shifted left by the deleted
+    length. A segment entirely before the range is unchanged; one entirely
+    after it shifts left. An empty list is returned when the segment is fully
+    covered by the deletion.
+    """
+    s, e = segment.start, segment.end
+    parts: list[Segment] = []
+    if s < del_start:
+        # Left remainder, kept at its original coordinates.
+        parts.append(Segment(start=s, end=min(e, del_start)))
+    if e > del_end:
+        # Right remainder, shifted left by the deleted length.
+        parts.append(Segment(start=max(s, del_end) - (del_end - del_start), end=e - (del_end - del_start)))
+    return parts
 
 
 def _delete_annotations(document: PlasmidDocument, start: int, end: int) -> list[Annotation]:
-    """Return the document's annotations after deleting ``start .. end - 1``."""
+    """
+    Return the document's annotations after deleting ``start .. end - 1``.
+
+    Surviving segment parts are flattened, so a feature spanning the deleted
+    range becomes multi-segment. Primers whose binding site is touched are
+    dropped.
+    """
     result: list[Annotation] = []
     for annotation in document.annotations:
-        segments = [
-            segment
-            for segment in (_delete_from_segment(segment, start, end) for segment in annotation.segments)
-            if segment is not None
-        ]
+        if isinstance(annotation, PrimerAnnotation) and annotation.binding_site.overlaps(Segment(start, end)):
+            # The binding site is touched: the primer no longer binds.
+            continue
+        segments: list[Segment] = []
+        for segment in annotation.segments:
+            segments.extend(_delete_from_segment(segment, start, end))
         if segments:
             result.append(_rebuild_annotation(annotation, segments))
     return result
