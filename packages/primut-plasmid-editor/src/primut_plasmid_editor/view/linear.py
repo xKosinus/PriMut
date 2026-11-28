@@ -19,7 +19,7 @@ from primut_plasmid_editor.model.document import PlasmidDocument
 from primut_plasmid_editor.model.selection import Selection
 from primut_plasmid_editor.render.layout import LinearGeometry
 from primut_plasmid_editor.render.palette import EditorTheme
-from primut_plasmid_editor.view.tracks import hit_test_linear
+from primut_plasmid_editor.view.tracks import TrackVisibility, hit_test_linear
 
 #: Horizontal padding (pixels) left of ``x = 0`` and right of ``x = length``.
 _MARGIN = 30.0
@@ -48,6 +48,39 @@ _MIN_TICK_SPACING = 60.0
 
 #: Powers-of-ten candidates for the major tick step, in positions.
 _TICK_STEPS = (1, 2, 5)
+
+
+def _bar_arrow_points(x0: float, x1: float, mid_y: float, strand: int, size: float = 6.0) -> list[tuple[float, float]]:
+    """
+    Return the notch-triangle points for a bar's strand arrowhead.
+
+    The triangle is cut out of the bar's 3' end: the tip sits at ``x1`` for the
+    plus strand and at ``x0`` for the minus strand, with the base ``size``
+    pixels inside the bar, so every point stays within the bar's x-range.
+    """
+    if strand > 0:
+        tip_x, base_x = x1, x1 - size
+    else:
+        tip_x, base_x = x0, x0 + size
+    return [(tip_x, mid_y), (base_x, mid_y - _BAR_WIDTH / 2), (base_x, mid_y + _BAR_WIDTH / 2)]
+
+
+def _track_for_y(y: float) -> str | None:
+    """
+    Return the annotation kind whose track band contains ``y``.
+
+    Returns ``"feature"``, ``"primer"``, or ``"cds"``, or ``None`` when ``y``
+    lies in the ruler, in a gap between tracks, or below the last track.
+    """
+    match y:
+        case _ if _FEATURE_TOP <= y <= _FEATURE_BOTTOM:
+            return "feature"
+        case _ if _PRIMER_TOP <= y <= _PRIMER_BOTTOM:
+            return "primer"
+        case _ if _CDS_TOP <= y <= _CDS_BOTTOM:
+            return "cds"
+        case _:
+            return None
 
 
 class LinearMapView(QWidget):
@@ -110,7 +143,9 @@ class LinearMapView(QWidget):
         """
         Activate whatever lies under ``(x, y)``.
 
-        A visible annotation there emits ``annotationActivated``; otherwise a
+        An annotation on the track band containing ``y`` emits
+        ``annotationActivated`` (annotations on other tracks are ignored, so a
+        feature and a primer at the same position never collide); otherwise a
         position within the sequence (``y`` anywhere between the ruler and the
         last track) emits ``selectionChanged`` with a zero-length selection at
         the position. Out-of-range points are ignored.
@@ -123,7 +158,9 @@ class LinearMapView(QWidget):
         geometry = self._geometry()
         if x < geometry.left or x > geometry.left + geometry.width:
             return
-        annotation = hit_test_linear(document, x, geometry)
+        kind = _track_for_y(y)
+        visibility = TrackVisibility(features=kind == "feature", primers=kind == "primer", cds=kind == "cds")
+        annotation = hit_test_linear(document, x, geometry, visibility=visibility)
         if annotation is not None:
             self.annotationActivated.emit(annotation)
             return
@@ -203,7 +240,14 @@ class LinearMapView(QWidget):
         color: QColor,
         annotation: Annotation,
     ) -> None:
-        """Draw one segment as a bar with an arrowhead for the strand direction."""
+        """
+        Draw one segment as a bar with a notch arrowhead for the strand direction.
+
+        The arrowhead is cut out of the bar's 3' end: a background-colored
+        triangle with its tip at the end and its base ``_ARROW_SIZE`` pixels
+        inside, so the plus and minus strands read differently even on short
+        bars.
+        """
         x0, x1 = geometry.range_for(start, end)
         if x1 <= x0:
             return
@@ -214,11 +258,9 @@ class LinearMapView(QWidget):
         painter.setBrush(QBrush(color))
         painter.drawRoundedRect(bar, 2.0, 2.0)
         if x1 - x0 >= 10.0:
-            tip_x = x1 if annotation.strand > 0 else x0
-            base_x = tip_x - _ARROW_SIZE if annotation.strand > 0 else tip_x + _ARROW_SIZE
-            painter.drawPolygon(
-                [QPointF(tip_x, mid), QPointF(base_x, mid - bar_width / 2), QPointF(base_x, mid + bar_width / 2)]
-            )
+            points = [QPointF(px, py) for px, py in _bar_arrow_points(x0, x1, mid, annotation.strand, _ARROW_SIZE)]
+            painter.setBrush(QBrush(self._theme.background))
+            painter.drawPolygon(points)
 
     def _paint_selection(self, painter: QPainter, geometry: LinearGeometry, theme: EditorTheme) -> None:
         """Draw the current selection as a marker line spanning all tracks."""
