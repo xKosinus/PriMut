@@ -6,7 +6,7 @@
 
 **Architecture:** Split SQLModel table definitions into `io/models.py`, keep `io/db.py` as the engine/session facade, and add focused repositories (`plasmid_io`, `variant_io`, `plan_io`, `note_io`, `primer_db`). `variant_io` replaces the databank internals while `databank_io` remains a compatibility wrapper, so the current GUI and tests keep working. A versioned migration runner in `io/migrations.py` boots new databases at schema version 2 and migrates v1 databases after taking a backup.
 
-**Tech Stack:** Python 3.13, SQLModel/SQLAlchemy over SQLite, pydantic v2, pytest, ruff, mypy.
+**Tech Stack:** Python 3.13, SQLModel over SQLite, pydantic v2, pytest, ruff, zuban.
 
 **Spec:** `docs/development/PriMut_software_specification.md` (v2.0; especially §4.5, §7.2, §7.7, §8.4, §10).
 
@@ -1544,15 +1544,21 @@ Expected: no remaining errors.
 Run: `uv run ruff format .`
 Expected: files formatted.
 
-- [ ] **Step 3: Run mypy**
+- [ ] **Step 3: Run zuban**
 
-Run: `uv run mypy`
+Run: `uv run zuban check src/primut tests`
 Expected: no errors. Fix `# type: ignore` comments only where SQLModel's generated types genuinely require them.
 
 - [ ] **Step 4: Run the full test suite**
 
 Run: `uv run pytest -q`
-Expected: all tests pass. If GUI tests fail because of the environment, run with `QT_QPA_PLATFORM=offscreen` and report the distinction.
+Expected: all tests pass. If GUI tests fail because the environment lacks `libGL.so.1`, run the non-GUI suite and report the GUI limitation separately:
+
+```bash
+uv run pytest -q --ignore=tests/test_dialogs.py --ignore=tests/test_gui_app.py \
+  --ignore=tests/test_selection_page.py --ignore=tests/test_gui_smoke.py \
+  --ignore=tests/test_theme.py
+```
 
 - [ ] **Step 5: Commit any fixes**
 
