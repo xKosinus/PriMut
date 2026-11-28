@@ -1,50 +1,58 @@
 """
-SQLModel ORM layer for the PriMut persistent variant databank and WT sequences.
+SQLModel ORM layer for the PriMut persistent databank.
 
 All persistence goes through SQLModel over SQLite (the stdlib ``sqlite3``
-driver). Two table models, :class:`Variant` and :class:`WildtypeSequence`, share
-the common :class:`_RecordBase` base (id, created_at, modified_at).
+driver). The v2 table models live in :mod:`primut.io.models` and are
+re-exported here so that ``from primut.io.db import Variant`` keeps working.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime
 from pathlib import Path
 
 from sqlalchemy.engine import Engine
-from sqlmodel import Field, Session, SQLModel, create_engine
+from sqlmodel import Session, SQLModel, create_engine
+
+from primut.io.models import (
+    Amendment,
+    CodingSequence,
+    MutagenesisPlan,
+    Note,
+    PlanStep,
+    PlanTarget,
+    PlanVersion,
+    Plasmid,
+    Primer,
+    StepOutcome,
+    Variant,
+    WildtypeSequence,
+    _RecordBase,
+)
+
+__all__ = [
+    "Amendment",
+    "CodingSequence",
+    "MutagenesisPlan",
+    "Note",
+    "PlanStep",
+    "PlanTarget",
+    "PlanVersion",
+    "Plasmid",
+    "Primer",
+    "StepOutcome",
+    "Variant",
+    "WildtypeSequence",
+    "_RecordBase",
+    "get_engine",
+    "get_session",
+]
 
 
 def _default_db_path() -> Path:
     """Return the default database path (``~/.primut/primut.db``)."""
     return Path.home() / ".primut" / "primut.db"
-
-
-class _RecordBase(SQLModel):
-    """Common audit fields shared by all persisted records."""
-
-    id: int | None = Field(default=None, primary_key=True)
-    created_at: datetime = Field(default_factory=datetime.now)
-    modified_at: datetime | None = Field(default=None)
-
-
-class Variant(_RecordBase, table=True):
-    """A saved variant in the persistent databank."""
-
-    label: str = Field(index=True, unique=True)
-    mutations: str = Field(default="", index=True)
-    dna: str | None = Field(default=None)
-    wt_label: str | None = Field(default=None)
-
-
-class WildtypeSequence(_RecordBase, table=True):
-    """A saved wild-type sequence (DNA and/or protein)."""
-
-    name: str = Field(index=True, unique=True)
-    dna: str | None = Field(default=None)
-    protein: str | None = Field(default=None)
 
 
 def get_engine(db_path: Path | str | None = None) -> Engine:
