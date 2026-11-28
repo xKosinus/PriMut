@@ -7,8 +7,9 @@ Coordinates are 0-based half-open: a segment covers positions
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from itertools import pairwise
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -64,58 +65,19 @@ class Segment(BaseModel):
         return self.start <= position < self.end
 
 
-class _SegmentStore:
-    """Mixin providing a class-level slot for pending segment data during validation."""
-
-    _pending_segments: list[Segment] | None = None
-
-
-class Annotation(_SegmentStore, BaseModel):
+class Annotation(BaseModel):
     """A named annotation spanning one or more ordered, non-overlapping segments."""
 
     model_config = ConfigDict(frozen=True)
 
     id: str = Field(min_length=1)
     name: str
+    segments: list[Segment] = Field(min_length=1)
     strand: int = 1
     color: str | None = None
     notes: str = ""
     qualifiers: dict[str, str] = Field(default_factory=dict)
     kind: AnnotationKind = "feature"
-
-    def __init__(
-        self,
-        id: str,
-        name: str,
-        segments: list[Segment] | None = None,
-        strand: int = 1,
-        color: str | None = None,
-        notes: str = "",
-        qualifiers: dict[str, str] | None = None,
-        kind: AnnotationKind = "feature",
-    ) -> None:
-        """Create an annotation, accepting ``segments`` as the segment keyword."""
-        type(self)._pending_segments = segments
-        super().__init__(  # type: ignore[call-arg]
-            id=id,
-            name=name,
-            strand=strand,
-            color=color,
-            notes=notes,
-            qualifiers=qualifiers if qualifiers is not None else {},
-            kind=kind,
-        )
-        if segments is not None:
-            object.__setattr__(self, "_segment_list", segments)
-
-    def model_post_init(self, __context: object) -> None:
-        """Validate segments after the instance is fully initialised."""
-        segments = type(self)._pending_segments
-        if segments is not None:
-            if not segments:
-                msg = "segments must not be empty"
-                raise ValueError(msg)
-            _validate_segment_order(segments)
 
     @field_validator("strand")
     @classmethod
@@ -126,10 +88,11 @@ class Annotation(_SegmentStore, BaseModel):
             raise ValueError(msg)
         return value
 
-    @property
-    def segments(self) -> list[Segment]:
-        """Return the ordered, non-overlapping segments."""
-        return list(self._segment_list)  # type: ignore[attr-defined]
+    @model_validator(mode="after")
+    def _validate_segments(self) -> Annotation:
+        """Require segments to be ordered by start and non-overlapping."""
+        _validate_segment_order(self.segments)
+        return self
 
     @property
     def start(self) -> int:
@@ -159,40 +122,32 @@ class PrimerAnnotation(Annotation):
     binding_site: Segment
     tm: float | None = None
     gc: float | None = None
+    kind: AnnotationKind = "primer"
 
-    def __init__(
-        self,
-        id: str,
-        name: str,
-        sequence: str,
-        binding_site: Segment,
-        strand: int = 1,
-        color: str | None = None,
-        notes: str = "",
-        qualifiers: dict[str, str] | None = None,
-        tm: float | None = None,
-        gc: float | None = None,
-    ) -> None:
-        """Create a primer; ``segments`` is ignored in favour of ``binding_site``."""
-        type(self)._pending_segments = None
-        BaseModel.__init__(  # type: ignore[call-arg]
-            self,
-            id=id,
-            name=name,
-            strand=strand,
-            color=color,
-            notes=notes,
-            qualifiers=qualifiers if qualifiers is not None else {},
-            kind="primer",
-            sequence=sequence.upper(),
-            binding_site=binding_site,
-            tm=tm,
-            gc=gc,
-        )
+    @model_validator(mode="before")
+    @classmethod
+    def _inject_segments(cls, data: Any) -> Any:  # type: ignore[operator]
+        """Derive ``segments`` from ``binding_site`` and default ``kind`` to ``primer``."""
+        if isinstance(data, Mapping):
+            data = dict(data)
+            if "binding_site" in data:
+                data["segments"] = [data["binding_site"]]
+            if "kind" not in data:
+                data["kind"] = "primer"
+            elif data["kind"] != "primer":
+                msg = f"primer annotation kind must be 'primer', got {data['kind']!r}"
+                raise ValueError(msg)
+        return data
+
+    @field_validator("sequence")
+    @classmethod
+    def _uppercase_sequence(cls, value: str) -> str:
+        """Store the primer sequence uppercased."""
+        return value.upper()
 
     @model_validator(mode="after")
-    def _validate_binding_site(self) -> PrimerAnnotation:
-        """Require the sequence to match the binding site length."""
+    def _validate_binding_site_length(self) -> PrimerAnnotation:
+        """Require the sequence length to match the binding site length."""
         if len(self.sequence) != self.binding_site.length():
             msg = (
                 f"primer sequence length {len(self.sequence)} "
@@ -200,14 +155,6 @@ class PrimerAnnotation(Annotation):
             )
             raise ValueError(msg)
         return self
-
-    @property
-    def segments(self) -> list[Segment]:
-        """Return the single binding-site segment."""
-        return [self.binding_site]
-
-    def model_post_init(self, __context: object) -> None:
-        """Primer segments are derived from ``binding_site``; no extra validation needed."""
 
 
 class CDSAnnotation(Annotation):
@@ -217,39 +164,7 @@ class CDSAnnotation(Annotation):
     protein: str = ""
     start_codon: str = ""
     stop_codon: str = ""
-
-    def __init__(
-        self,
-        id: str,
-        name: str,
-        segments: list[Segment] | None = None,
-        strand: int = 1,
-        color: str | None = None,
-        notes: str = "",
-        qualifiers: dict[str, str] | None = None,
-        frame: int = 0,
-        protein: str = "",
-        start_codon: str = "",
-        stop_codon: str = "",
-    ) -> None:
-        """Create a CDS annotation."""
-        type(self)._pending_segments = segments
-        BaseModel.__init__(  # type: ignore[call-arg]
-            self,
-            id=id,
-            name=name,
-            strand=strand,
-            color=color,
-            notes=notes,
-            qualifiers=qualifiers if qualifiers is not None else {},
-            kind="cds",
-            frame=frame,
-            protein=protein,
-            start_codon=start_codon,
-            stop_codon=stop_codon,
-        )
-        if segments is not None:
-            object.__setattr__(self, "_segment_list", segments)
+    kind: AnnotationKind = "cds"
 
     @field_validator("frame")
     @classmethod
@@ -259,3 +174,16 @@ class CDSAnnotation(Annotation):
             msg = f"frame must be 0, 1, or 2, got {value}"
             raise ValueError(msg)
         return value
+
+    @model_validator(mode="before")
+    @classmethod
+    def _default_kind(cls, data: Any) -> Any:  # type: ignore[operator]
+        """Default ``kind`` to ``cds`` and reject a contradictory explicit value."""
+        if isinstance(data, Mapping):
+            data = dict(data)
+            if "kind" not in data:
+                data["kind"] = "cds"
+            elif data["kind"] != "cds":
+                msg = f"CDS annotation kind must be 'cds', got {data['kind']!r}"
+                raise ValueError(msg)
+        return data
