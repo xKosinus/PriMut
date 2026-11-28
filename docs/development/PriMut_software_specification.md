@@ -472,12 +472,14 @@ from pydantic import BaseModel, Field
 
 class Segment(BaseModel):
     """A 0-based half-open interval on the plus strand."""
+
     start: int
     end: int
 
 
 class Annotation(BaseModel):
     """A feature, primer, CDS, ORF, or part on a plasmid."""
+
     id: str
     name: str
     kind: Literal["feature", "primer", "cds", "orf", "part"]
@@ -490,6 +492,7 @@ class Annotation(BaseModel):
 
 class PrimerAnnotation(Annotation):
     """A primer with an explicit 5'->3' sequence and binding site."""
+
     kind: Literal["primer"] = "primer"
     sequence: str
     binding_site: Segment
@@ -499,6 +502,7 @@ class PrimerAnnotation(Annotation):
 
 class CDSAnnotation(Annotation):
     """A coding sequence with frame and translation."""
+
     kind: Literal["cds"] = "cds"
     frame: int = 0
     protein: str = ""
@@ -508,6 +512,7 @@ class CDSAnnotation(Annotation):
 
 class PlasmidDocument(BaseModel):
     """The complete editable state of one plasmid."""
+
     id: str
     name: str
     sequence: str
@@ -662,8 +667,9 @@ The editor is also the best place to see what a plan will do. An overlay is a re
 ```python
 class MutationMark(BaseModel):
     """One amino-acid mutation rendered on the plasmid."""
-    mutation: str                 # "N123G"
-    codon_start: int              # 0-based, half-open
+
+    mutation: str  # "N123G"
+    codon_start: int  # 0-based, half-open
     codon_end: int
     wt_codon: str
     mutant_codon: str
@@ -674,6 +680,7 @@ class MutationMark(BaseModel):
 
 class PrimerMark(BaseModel):
     """A primer binding site rendered on the plasmid."""
+
     name: str
     sequence: str
     binding_start: int
@@ -684,6 +691,7 @@ class PrimerMark(BaseModel):
 
 class NoteMark(BaseModel):
     """A note marker rendered at a position or annotation."""
+
     note_id: str
     position: int
     excerpt: str
@@ -692,6 +700,7 @@ class NoteMark(BaseModel):
 
 class EditorOverlay(BaseModel):
     """Read-only plan/variant information drawn over the document."""
+
     cds_id: str | None = None
     mutations: list[MutationMark] = []
     primers: list[PrimerMark] = []
@@ -724,10 +733,10 @@ The application embeds the editor through a small, typed API. The editor never k
 class PlasmidEditorWidget(QWidget):
     """Embeddable Qt plasmid editor."""
 
-    documentChanged = Signal(object)          # PlasmidDocument
-    selectionChanged = Signal(object)         # Selection
-    annotationActivated = Signal(object)      # Annotation | None
-    saveRequested = Signal(object)            # PlasmidDocument
+    documentChanged = Signal(object)  # PlasmidDocument
+    selectionChanged = Signal(object)  # Selection
+    annotationActivated = Signal(object)  # Annotation | None
+    saveRequested = Signal(object)  # PlasmidDocument
     statusMessage = Signal(str)
 
     def set_document(self, document: PlasmidDocument, *, read_only: bool = False) -> None: ...
@@ -927,7 +936,7 @@ class PlannerInput:
     targets: list[TargetVariant]
     available_constructs: list[AvailableConstruct]  # achieved/verified, databank + other plans
     primer_settings: PrimerSettings
-    max_primer_groups_per_step: int = 1          # 1 or 2 primer pairs per reaction
+    max_primer_groups_per_step: int = 1  # 1 or 2 primer pairs per reaction
     mode: ProtocolMode = ProtocolMode.STANDARD
     reuse: bool = True
     label_prefix: str = ""
@@ -1251,10 +1260,7 @@ def amend(plan, version, failed_step, observed, restart, targets):
     new_version = version.clone(reason="amend")
     new_version.mark_superseded(failed_step, descendants=True)
 
-    remaining_targets = [
-        target for target in targets
-        if not target.mutations.issubset(root.mutations)
-    ]
+    remaining_targets = [target for target in targets if not target.mutations.issubset(root.mutations)]
     graph = planner.plan(
         root=root,
         targets=remaining_targets,
@@ -1432,6 +1438,7 @@ When a variant requires multiple sequential primer sets, each subsequent primer 
 ```python
 class PrimerSet(BaseModel):
     """One SDM primer pair covering one or more mutations."""
+
     forward: str
     reverse: str
     forward_tm: float
@@ -1471,6 +1478,7 @@ from sqlmodel import Field, SQLModel
 
 class _RecordBase(SQLModel):
     """Common audit fields shared by all persisted records."""
+
     id: int | None = Field(default=None, primary_key=True)
     created_at: datetime = Field(default_factory=datetime.now)
     modified_at: datetime | None = None
@@ -1478,12 +1486,13 @@ class _RecordBase(SQLModel):
 
 class Plasmid(_RecordBase, table=True):
     """A DNA molecule with annotations (base plasmid, backbone, or construct)."""
+
     name: str = Field(index=True)
     sequence: str
-    topology: str = "circular"                 # circular | linear
-    annotations_json: str = "[]"               # editor document annotations
+    topology: str = "circular"  # circular | linear
+    annotations_json: str = "[]"  # editor document annotations
     description: str = ""
-    source: str = ""                           # file, fetch, composed, databank
+    source: str = ""  # file, fetch, composed, databank
     sequence_hash: str = Field(index=True)
     revision: int = 1
     parent_plasmid_id: int | None = Field(default=None, foreign_key="plasmid.id")
@@ -1492,38 +1501,41 @@ class Plasmid(_RecordBase, table=True):
 
 class CodingSequence(_RecordBase, table=True):
     """A CDS annotation on a plasmid; one may be the target of a plan."""
+
     plasmid_id: int = Field(foreign_key="plasmid.id", index=True)
     name: str
-    start: int                                 # 0-based, half-open
+    start: int  # 0-based, half-open
     end: int
-    strand: int = 1                            # +1 | -1
+    strand: int = 1  # +1 | -1
     frame: int = 0
     protein: str | None = None
     is_target: bool = False
-    is_active: bool = True                       # false = retired projection, kept for history
+    is_active: bool = True  # false = retired projection, kept for history
 
 
 class Variant(_RecordBase, table=True):
     """A construct with a defined mutation set, planned or achieved."""
+
     label: str = Field(index=True, unique=True)
     plasmid_id: int = Field(foreign_key="plasmid.id", index=True)
     cds_id: int | None = Field(default=None, foreign_key="codingsequence.id")
-    mutations: str = Field(default="", index=True)   # canonical "K2N,L58A"
+    mutations: str = Field(default="", index=True)  # canonical "K2N,L58A"
     dna: str | None = None
     sequence_hash: str = Field(default="", index=True)
     status: str = Field(default="planned", index=True)  # planned|in_progress|achieved|verified|failed|salvage|abandoned
-    verification: str = "none"                 # none | sequenced | phenotype
-    origin: str = "databank"                   # databank | plan | amendment | branch | import
-    notes: str = ""                            # quick note; full notes in Note
+    verification: str = "none"  # none | sequenced | phenotype
+    origin: str = "databank"  # databank | plan | amendment | branch | import
+    notes: str = ""  # quick note; full notes in Note
 
 
 class Primer(_RecordBase, table=True):
     """A saved primer that can be reused across plans."""
+
     name: str = Field(index=True)
     sequence: str = Field(index=True)
     tm: float | None = None
     gc: float | None = None
-    source: str = "manual"                     # manual | plan | import
+    source: str = "manual"  # manual | plan | import
     notes: str = ""
 ```
 
@@ -1532,6 +1544,7 @@ class Primer(_RecordBase, table=True):
 ```python
 class MutagenesisPlan(_RecordBase, table=True):
     """A mutagenesis campaign."""
+
     name: str = Field(index=True)
     base_plasmid_id: int = Field(foreign_key="plasmid.id")
     target_cds_id: int = Field(foreign_key="codingsequence.id")
@@ -1540,21 +1553,23 @@ class MutagenesisPlan(_RecordBase, table=True):
     fork_variant_id: int | None = Field(default=None, foreign_key="variant.id")
     status: str = Field(default="draft", index=True)
     description: str = ""
-    settings_json: str = "{}"                  # primer settings, mode, prefix, output dir
-    current_version: int = 1                   # version number, resolved through PlanVersion
+    settings_json: str = "{}"  # primer settings, mode, prefix, output dir
+    current_version: int = 1  # version number, resolved through PlanVersion
 
 
 class PlanVersion(_RecordBase, table=True):
     """An immutable snapshot of a plan graph."""
+
     plan_id: int = Field(foreign_key="mutagenesisplan.id", index=True)
     version: int
     parent_version_id: int | None = Field(default=None, foreign_key="planversion.id")
-    reason: str = "initial"                    # initial | amend | replan | import
+    reason: str = "initial"  # initial | amend | replan | import
     note: str = ""
 
 
 class PlanTarget(_RecordBase, table=True):
     """A target variant of a plan."""
+
     plan_id: int = Field(foreign_key="mutagenesisplan.id", index=True)
     variant_id: int = Field(foreign_key="variant.id")
     target_index: int = 0
@@ -1562,23 +1577,27 @@ class PlanTarget(_RecordBase, table=True):
 
 class PlanStep(_RecordBase, table=True):
     """One SDM reaction in a plan version."""
+
     plan_version_id: int = Field(foreign_key="planversion.id", index=True)
     round_number: int = 1
     order_in_round: int = 0
     parent_variant_id: int | None = Field(default=None, foreign_key="variant.id")  # None = base plasmid
     child_variant_id: int = Field(foreign_key="variant.id")
-    mutations_added: str = ""                  # canonical, comma-separated
+    mutations_added: str = ""  # canonical, comma-separated
     primer_set_json: str = "{}"
-    mode: str = "standard"                     # standard | colony_based
-    status: str = Field(default="planned", index=True)  # planned|running|achieved|partial|failed|skipped|superseded|satisfied
+    mode: str = "standard"  # standard | colony_based
+    status: str = Field(
+        default="planned", index=True
+    )  # planned|running|achieved|partial|failed|skipped|superseded|satisfied
     notes: str = ""
 
 
 class StepOutcome(_RecordBase, table=True):
     """What actually happened in a step."""
+
     step_id: int = Field(foreign_key="planstep.id", index=True)
-    outcome: str = "achieved"                  # achieved | partial | failed | skipped
-    observed_mutations: str = ""               # confirmed in the clone
+    outcome: str = "achieved"  # achieved | partial | failed | skipped
+    observed_mutations: str = ""  # confirmed in the clone
     unexpected_mutations: str = ""
     sequence_verified: bool = False
     clone_label: str = ""
@@ -1588,6 +1607,7 @@ class StepOutcome(_RecordBase, table=True):
 
 class Amendment(_RecordBase, table=True):
     """A recorded amendment of a plan after a failed/partial step."""
+
     plan_id: int = Field(foreign_key="mutagenesisplan.id", index=True)
     base_version_id: int = Field(foreign_key="planversion.id")
     new_version_id: int = Field(foreign_key="planversion.id")
@@ -1603,11 +1623,12 @@ class Amendment(_RecordBase, table=True):
 ```python
 class Note(_RecordBase, table=True):
     """A timestamped remark attached to a plan, variant, step, plasmid, or annotation."""
-    subject_type: str = Field(index=True)      # plan | variant | step | plasmid | annotation
-    subject_id: str = Field(index=True)        # decimal row id, or annotation UUID
+
+    subject_type: str = Field(index=True)  # plan | variant | step | plasmid | annotation
+    subject_id: str = Field(index=True)  # decimal row id, or annotation UUID
     body: str
     author: str = ""
-    tags: str = ""                             # comma-separated
+    tags: str = ""  # comma-separated
     pinned: bool = False
     archived: bool = False
 ```

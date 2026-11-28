@@ -212,13 +212,22 @@ from primut.protocol_model import ExistingVariant, Protocol, ProtocolRound, Prot
 from primut.protocol_html import render_html
 from primut.protocol_pdf import render_pdf
 from primut.core.sequence import (
-    GENETIC_CODE, AMINO_ACID_MAP, STOP_CODONS,
-    reverse_complement, translate_dna_to_protein,
-    calculate_tm, calculate_gc_content, check_gc_content, primer3_available,
+    GENETIC_CODE,
+    AMINO_ACID_MAP,
+    STOP_CODONS,
+    reverse_complement,
+    translate_dna_to_protein,
+    calculate_tm,
+    calculate_gc_content,
+    check_gc_content,
+    primer3_available,
 )
 from primut.core.mutation import (
-    parse_mutation, mutation_position, natural_sort_key,
-    normalize_mutations, variant_key,
+    parse_mutation,
+    mutation_position,
+    natural_sort_key,
+    normalize_mutations,
+    variant_key,
 )
 from primut.core.alignment import needleman_wunsch, find_mutations_from_alignment
 ```
@@ -270,12 +279,14 @@ class PrimerGenerator:
 ```python
 from pydantic.dataclasses import dataclass
 
+
 @dataclass(frozen=True)
 class PrimerSet:
     """A forward/reverse primer pair for one mutation sub-group."""
+
     set_id: str
     depends_on: list[str]
-    mutations: list[str]              # mutations introduced by this primer set
+    mutations: list[str]  # mutations introduced by this primer set
     all_covered_mutations: list[str]  # all mutations covered up to and including this set
     overlap_sequence: str
     overlap_tm: float
@@ -348,6 +359,7 @@ class PrimerSet:
 ```python
 from pydantic.dataclasses import dataclass
 
+
 @dataclass(frozen=True)
 class SLiCEFragment:
     name: str
@@ -355,6 +367,7 @@ class SLiCEFragment:
     end: int
     sequence: str
     is_insert: bool = True
+
 
 @dataclass(frozen=True)
 class SLiCEPrimer:
@@ -373,10 +386,17 @@ class SLiCEPrimer:
 
 ```python
 class SLiCEPrimerDesigner:
-    def __init__(self, overlap_length_range=(15,25), overlap_tm_range=(55,65),
-                 primer_tm_target=60.0, primer_tm_range=(58.0,62.0)) -> None: ...
+    def __init__(
+        self,
+        overlap_length_range=(15, 25),
+        overlap_tm_range=(55, 65),
+        primer_tm_target=60.0,
+        primer_tm_range=(58.0, 62.0),
+    ) -> None: ...
     def find_optimal_overlap(self, seq1: str, seq2: str, circular: bool = False) -> tuple[str, int, float]: ...
-    def extend_to_tm(self, template: str, start_pos: int, direction: str, target_tm: float, max_length: int = 30) -> tuple[str, float]: ...
+    def extend_to_tm(
+        self, template: str, start_pos: int, direction: str, target_tm: float, max_length: int = 30
+    ) -> tuple[str, float]: ...
     def design_primers(self, fragments: list[SLiCEFragment], circular: bool = True) -> list[SLiCEPrimer]: ...
     def validate_assembly(self, fragments: list[SLiCEFragment], circular: bool = True) -> dict: ...
 ```
@@ -395,13 +415,23 @@ class SLiCEPrimerDesigner:
 from Bio.Restriction import RestrictionBatch
 from Bio import Seq
 
+
 class PlasmidAnnotator:
     """Annotate a plasmid sequence for restriction sites and regulatory features."""
+
     # Non-restriction features (promoters, terminators, ori) detected by regex
-    REGEX_FEATURES: dict[str, list[tuple[str, str]]] = { ... }
+    REGEX_FEATURES: dict[str, list[tuple[str, str]]] = {...}
     # Common restriction enzymes to check (from Bio.Restriction)
     RESTRICTION_ENZYMES: tuple[str, ...] = (
-        "EcoRI", "BamHI", "HindIII", "PstI", "SalI", "NheI", "NdeI", "BsaI", "AarI",
+        "EcoRI",
+        "BamHI",
+        "HindIII",
+        "PstI",
+        "SalI",
+        "NheI",
+        "NdeI",
+        "BsaI",
+        "AarI",
     )
 
     @staticmethod
@@ -430,16 +460,19 @@ class PlasmidAnnotator:
 ```python
 from pydantic.dataclasses import dataclass
 
+
 @dataclass
 class Config:
     """Application configuration, persisted as JSON."""
+
     output_dir: str = str(Path.home() / "Mutagenesis")
     appearance_mode: str = "dark"
     color_theme: str = "blue"
 
+
 class ConfigManager:
     def __init__(self, config_dir: Path | None = None) -> None: ...
-    def get_config(self) -> Config: ...       # Config.model_validate_json()
+    def get_config(self) -> Config: ...  # Config.model_validate_json()
     def save_config(self, config: Config) -> None: ...  # Config.model_dump_json()
 ```
 
@@ -472,10 +505,10 @@ class BuildOrderPlanner:
 
     def __init__(
         self,
-        variant_input: list[list[str]],      # target variants (list of mutation lists)
-        max_mutations_per_step: int,         # 1 or 2
+        variant_input: list[list[str]],  # target variants (list of mutation lists)
+        max_mutations_per_step: int,  # 1 or 2
         variant_prefix: str,
-        primer_sets: list[PrimerSet],        # primer sets from PrimerGenerator
+        primer_sets: list[PrimerSet],  # primer sets from PrimerGenerator
         existing_databank: dict[str, str] | None = None,  # label → mutation string (loaded from the SQLModel databank)
         skip_databank: bool = False,
     ) -> None: ...
@@ -541,17 +574,21 @@ class BuildOrderPlanner:
 ```python
 from pydantic.dataclasses import dataclass
 
+
 @dataclass
 class Variant:
     label: str
     mutations: list[str] = []
+
     def sorted_mutations(self) -> list[str]: ...
     def mutations_str(self) -> str: ...
+
 
 @dataclass
 class ExistingVariant:
     target_mutations: str
     existing_label: str
+
 
 @dataclass
 class ProtocolStep:
@@ -559,10 +596,12 @@ class ProtocolStep:
     parent_variant: str
     mutations_added: list[str] = []
 
+
 @dataclass
 class ProtocolRound:
     round_number: int
     steps: list[ProtocolStep] = []
+
 
 @dataclass
 class Protocol:
@@ -574,9 +613,10 @@ class Protocol:
     all_variants: list[Variant] = []
     generated_at: str | None = None
     mode: str = "standard"  # "standard" or "colony_based"
+
     def is_empty(self) -> bool: ...
-    def to_dict(self) -> dict[str, Any]: ...       # pydantic model_dump()
-    def to_json(self, indent: int = 2) -> str: ... # pydantic model_dump_json()
+    def to_dict(self) -> dict[str, Any]: ...  # pydantic model_dump()
+    def to_json(self, indent: int = 2) -> str: ...  # pydantic model_dump_json()
 ```
 
 **Note:** `pydantic` dataclasses provide `model_dump()`, `model_validate()`, and `model_dump_json()` out of the box, so the legacy `to_dict()` / `to_json()` methods become thin wrappers (or can be replaced by the pydantic methods directly). The `mode` field is added for the colony-based protocol (Phase 7).
@@ -668,6 +708,7 @@ from datetime import datetime
 from pathlib import Path
 from sqlmodel import Field, Session, SQLModel, create_engine
 
+
 # Shared audit/base fields — keeps the two table models DRY without merging them.
 # (Non-table base: `table=False` so this is NOT its own table.)
 class _RecordBase(SQLModel):
@@ -675,18 +716,23 @@ class _RecordBase(SQLModel):
     created_at: datetime = Field(default_factory=datetime.now)
     modified_at: datetime | None = None
 
+
 class Variant(_RecordBase, SQLModel, table=True):
     """One constructed mutant in the databank (derived from a wild-type)."""
-    label: str = Field(unique=True, index=True)      # e.g. "3FCR-4M-001"
-    mutations: str = Field(default="", index=True)    # comma-separated, e.g. "N123G, P18A"
+
+    label: str = Field(unique=True, index=True)  # e.g. "3FCR-4M-001"
+    mutations: str = Field(default="", index=True)  # comma-separated, e.g. "N123G, P18A"
     dna: str | None = None
-    wt_label: str | None = None                       # -> WildtypeSequence.name
+    wt_label: str | None = None  # -> WildtypeSequence.name
+
 
 class WildtypeSequence(_RecordBase, SQLModel, table=True):
     """A stored wild-type (template) DNA sequence — the reference frame."""
-    name: str = Field(unique=True, index=True)        # e.g. "3FCR_WT"
+
+    name: str = Field(unique=True, index=True)  # e.g. "3FCR_WT"
     dna: str
     protein: str | None = None
+
 
 def get_engine(db_path: Path | None = None) -> Engine:
     """Create (or return the cached) SQLModel engine for ``primut.db``."""
@@ -695,6 +741,7 @@ def get_engine(db_path: Path | None = None) -> Engine:
     engine = create_engine(f"sqlite:///{path}")
     SQLModel.metadata.create_all(engine)  # idempotent schema bootstrap
     return engine
+
 
 @contextmanager
 def get_session(engine: Engine) -> Iterator[Session]:
@@ -793,6 +840,7 @@ The GUI follows these design principles (see spec §5A):
 from pydantic.dataclasses import dataclass
 from enum import Enum
 
+
 class ColorScheme(str, Enum):
     DARK = "dark"
     LIGHT = "light"
@@ -802,36 +850,44 @@ class ColorScheme(str, Enum):
     TRITANOPIA_SAFE = "tritanopia_safe"
     ACHROMATOPIA_SAFE = "achromatopsia_safe"
 
+
 @dataclass(frozen=True)
 class ColorPalette:
     """A complete colour palette for one scheme."""
+
     name: ColorScheme
-    bg: str                  # background
-    bg_secondary: str        # card / panel background
-    fg: str                  # primary text
-    fg_secondary: str        # secondary / muted text
-    accent: str              # primary action buttons
+    bg: str  # background
+    bg_secondary: str  # card / panel background
+    fg: str  # primary text
+    fg_secondary: str  # secondary / muted text
+    accent: str  # primary action buttons
     accent_hover: str
-    success: str             # GC optimal, success status
-    warning: str             # GC acceptable, warnings
-    error: str               # GC warning, errors
-    modified: str            # modified variant highlight
-    repair: str              # repair variant highlight
+    success: str  # GC optimal, success status
+    warning: str  # GC acceptable, warnings
+    error: str  # GC warning, errors
+    modified: str  # modified variant highlight
+    repair: str  # repair variant highlight
     border: str
     border_focused: str
     # ... (additional colours as needed)
 
+
 #: The built-in palettes. Colourblind-safe palettes are validated against
 #: CVDsim to ensure adjacent colours are distinguishable under the target CVD.
-PALETTES: dict[ColorScheme, ColorPalette] = { ... }
+PALETTES: dict[ColorScheme, ColorPalette] = {...}
+
 
 def get_palette(scheme: ColorScheme) -> ColorPalette: ...
 def build_qss(palette: ColorPalette) -> str:
     """Build a Qt stylesheet (QSS) carrying the palette's colours into the widgets."""
     ...
+
+
 def apply_palette(app: object, scheme: ColorScheme) -> None:
     """Apply the scheme to a QApplication (QPalette + QSS). No-op for non-Qt objects."""
     ...
+
+
 def colorblind_safe(scheme: ColorScheme) -> bool:
     """Return True if the scheme is a colourblind-safe palette."""
     ...
@@ -873,9 +929,9 @@ def colorblind_safe(scheme: ColorScheme) -> bool:
 ```python
 class MutagenesisApp(QMainWindow):
     def __init__(self) -> None: ...
-    def _build_layout(self) -> None: ...          # sidebar + QStackedWidget + QStatusBar
+    def _build_layout(self) -> None: ...  # sidebar + QStackedWidget + QStatusBar
     def show_frame(self, page_class_name: str) -> None: ...
-    def get_databank(self) -> dict[str, str]: ...   # from the SQLModel databank
+    def get_databank(self) -> dict[str, str]: ...  # from the SQLModel databank
     def save_databank(self, databank: dict[str, str]) -> None: ...  # to the SQLModel databank
     def mark_variants_modified(self, updated_ids: set, new_repair_ids: set) -> None: ...
     def is_variant_modified(self, variant_id: str) -> bool: ...
@@ -906,12 +962,14 @@ A **pre-flight display probe** (`check_display` / `diagnose_display` in `primut/
 # primut/main.py
 def launch_gui() -> int:
     from primut.gui.display import check_display
+
     if check_display() != 0:
         return 1
     try:
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QApplication
         from primut.gui.app import MutagenesisApp
+
         app = QApplication.instance()
         if app is None:
             # High-DPI scaling so the whole UI (widgets + fonts) scales with the
@@ -1118,6 +1176,7 @@ def _run_workflow(self) -> None:
 ```python
 class LabelPrintingSystem:
     """Herma 10900 barcode label PDF generator (pure stdlib)."""
+
     def __init__(self) -> None: ...
     def generate_labels_pdf(self, variants: list[str], start_row: int, start_col: int, output_path: Path) -> None: ...
 ```

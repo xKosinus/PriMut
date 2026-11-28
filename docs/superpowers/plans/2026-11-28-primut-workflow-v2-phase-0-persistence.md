@@ -269,7 +269,7 @@ class Variant(_RecordBase, table=True):
     verification: str = "none"
     origin: str = "databank"
     notes: str = ""
-    wt_label: str | None = None          # legacy compatibility
+    wt_label: str | None = None  # legacy compatibility
 
 
 class Primer(_RecordBase, table=True):
@@ -357,6 +357,7 @@ class Note(_RecordBase, table=True):
 
 class WildtypeSequence(_RecordBase, table=True):
     """Legacy v1 table, kept until the GUI migrates to Plasmid."""
+
     name: str = Field(index=True, unique=True)
     dna: str | None = None
     protein: str | None = None
@@ -491,9 +492,7 @@ def set_schema_version(engine: Engine, version: int) -> None:
 def ensure_schema(engine: Engine, db_path: Path | None = None) -> None:
     version = get_schema_version(engine)
     if version > CURRENT_SCHEMA_VERSION:
-        raise SchemaVersionError(
-            f"database schema version {version} is newer than supported {CURRENT_SCHEMA_VERSION}"
-        )
+        raise SchemaVersionError(f"database schema version {version} is newer than supported {CURRENT_SCHEMA_VERSION}")
     if version == 0:
         # v1 migration is added in Task 3; for now this is a new/empty database.
         SQLModel.metadata.create_all(engine)
@@ -749,9 +748,7 @@ from primut.io import plasmid_io, variant_io
 
 
 def test_create_and_get_plasmid(engine: Engine) -> None:
-    plasmid = plasmid_io.create_plasmid(
-        engine, name="pET", sequence="ATGAAATAG", topology="circular", source="test"
-    )
+    plasmid = plasmid_io.create_plasmid(engine, name="pET", sequence="ATGAAATAG", topology="circular", source="test")
     assert plasmid.id is not None
     assert plasmid.sequence_hash == plasmid_io.sequence_hash("ATGAAATAG")
     assert plasmid_io.get_plasmid(engine, plasmid.id or 0) == plasmid
@@ -917,9 +914,7 @@ def test_delete_referenced_variant_is_blocked(engine: Engine) -> None:
         cds = CodingSequence(plasmid_id=plasmid.id or 0, name="cds", start=0, end=6)
         session.add(cds)
         session.flush()
-        plan = MutagenesisPlan(
-            name="p", base_plasmid_id=plasmid.id or 0, target_cds_id=cds.id or 0
-        )
+        plan = MutagenesisPlan(name="p", base_plasmid_id=plasmid.id or 0, target_cds_id=cds.id or 0)
         session.add(plan)
         session.flush()
         session.add(PlanTarget(plan_id=plan.id or 0, variant_id=variant.id or 0))
@@ -1017,9 +1012,7 @@ def _setup(engine: Engine):
 
 def test_create_plan_creates_version_one(engine: Engine) -> None:
     plasmid, cds = _setup(engine)
-    plan = plan_io.create_plan(
-        engine, name="round 1", base_plasmid_id=plasmid.id or 0, target_cds_id=cds.id or 0
-    )
+    plan = plan_io.create_plan(engine, name="round 1", base_plasmid_id=plasmid.id or 0, target_cds_id=cds.id or 0)
     assert plan.id is not None
     assert plan.current_version == 1
     version = plan_io.get_version(engine, plan.id or 0, 1)
@@ -1145,9 +1138,23 @@ def test_duplicate_child_in_one_version_is_rejected(engine: Engine) -> None:
     plan = plan_io.create_plan(engine, name="p", base_plasmid_id=plasmid.id or 0, target_cds_id=cds.id or 0)
     version = plan_io.get_version(engine, plan.id or 0, 1)
     child = variant_io.add_variant(engine, "V1", "K2N", plasmid_id=plasmid.id)
-    plan_io.add_step(engine, version.id or 0, round_number=1, parent_variant_id=None, child_variant_id=child.id or 0, mutations_added="K2N")
+    plan_io.add_step(
+        engine,
+        version.id or 0,
+        round_number=1,
+        parent_variant_id=None,
+        child_variant_id=child.id or 0,
+        mutations_added="K2N",
+    )
     with pytest.raises(ValueError, match="child"):
-        plan_io.add_step(engine, version.id or 0, round_number=1, parent_variant_id=None, child_variant_id=child.id or 0, mutations_added="K2N")
+        plan_io.add_step(
+            engine,
+            version.id or 0,
+            round_number=1,
+            parent_variant_id=None,
+            child_variant_id=child.id or 0,
+            mutations_added="K2N",
+        )
 
 
 def test_record_partial_outcome_updates_step(engine: Engine) -> None:
@@ -1155,7 +1162,14 @@ def test_record_partial_outcome_updates_step(engine: Engine) -> None:
     plan = plan_io.create_plan(engine, name="p", base_plasmid_id=plasmid.id or 0, target_cds_id=cds.id or 0)
     version = plan_io.get_version(engine, plan.id or 0, 1)
     child = variant_io.add_variant(engine, "V1", "K2N,L58A", plasmid_id=plasmid.id)
-    step = plan_io.add_step(engine, version.id or 0, round_number=1, parent_variant_id=None, child_variant_id=child.id or 0, mutations_added="K2N,L58A")
+    step = plan_io.add_step(
+        engine,
+        version.id or 0,
+        round_number=1,
+        parent_variant_id=None,
+        child_variant_id=child.id or 0,
+        mutations_added="K2N,L58A",
+    )
     outcome = plan_io.record_outcome(
         engine,
         step.id or 0,
@@ -1461,9 +1475,7 @@ def test_plan_workflow_persists(engine: Engine) -> None:
     target = variant_io.add_variant(engine, "V3", "N123G,L58A,K2N", plasmid_id=plasmid.id)
     salvage = variant_io.add_variant(engine, "V3s", "N123G,K2N", plasmid_id=plasmid.id, status="salvage")
 
-    plan = plan_io.create_plan(
-        engine, name="round 1", base_plasmid_id=plasmid.id or 0, target_cds_id=cds.id or 0
-    )
+    plan = plan_io.create_plan(engine, name="round 1", base_plasmid_id=plasmid.id or 0, target_cds_id=cds.id or 0)
     plan_io.add_target(engine, plan.id or 0, target.id or 0)
     version1 = plan_io.get_version(engine, plan.id or 0, 1)
     step = plan_io.add_step(
