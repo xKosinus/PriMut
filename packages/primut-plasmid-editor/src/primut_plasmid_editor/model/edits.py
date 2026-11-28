@@ -82,14 +82,18 @@ def _insert_annotations(document: PlasmidDocument, position: int, count: int) ->
     """
     Return the document's annotations after an insertion of ``count`` bases at ``position``.
 
-    Primers whose binding site strictly contains the insertion point are
-    dropped: an insertion inside the site breaks the primer's binding. An
-    insertion at or before the site's start shifts it; one at or after its
-    end leaves it unchanged.
+    A primer is dropped only when the insertion point lies strictly inside its
+    binding site (``start < position < end``): that breaks the primer's
+    binding. An insertion at or before the site's start shifts it (including
+    exactly at ``start``, which moves the whole site right); one at or after
+    the site's end leaves it unchanged.
     """
     result: list[Annotation] = []
     for annotation in document.annotations:
-        if isinstance(annotation, PrimerAnnotation) and annotation.binding_site.contains(position):
+        if (
+            isinstance(annotation, PrimerAnnotation)
+            and annotation.binding_site.start < position < annotation.binding_site.end
+        ):
             continue
         result.append(
             _rebuild_annotation(
@@ -97,6 +101,29 @@ def _insert_annotations(document: PlasmidDocument, position: int, count: int) ->
             )
         )
     return result
+
+
+def _coalesce_segments(segments: list[Segment]) -> list[Segment]:
+    """
+    Return ``segments`` sorted by start with adjacent pieces merged.
+
+    Two pieces are adjacent when the next one starts exactly where the previous
+    one ends (``next.start == prev.end``); they are merged into a single
+    contiguous segment. This restores features whose middle gap was removed by
+    a deletion, so the coverage is not inflated by a spurious boundary.
+    """
+    if not segments:
+        return []
+    ordered = sorted(segments, key=lambda segment: segment.start)
+    coalesced: list[Segment] = [ordered[0]]
+    for segment in ordered[1:]:
+        previous = coalesced[-1]
+        if segment.start <= previous.end:
+            # Adjacent or overlapping: extend the previous piece.
+            coalesced[-1] = Segment(start=previous.start, end=max(previous.end, segment.end))
+        else:
+            coalesced.append(segment)
+    return coalesced
 
 
 def _delete_from_segment(segment: Segment, del_start: int, del_end: int) -> list[Segment]:
@@ -124,9 +151,10 @@ def _delete_annotations(document: PlasmidDocument, start: int, end: int) -> list
     """
     Return the document's annotations after deleting ``start .. end - 1``.
 
-    Surviving segment parts are flattened, so a feature spanning the deleted
-    range becomes multi-segment. Primers whose binding site is touched are
-    dropped.
+    Surviving segment parts are flattened and coalesced, so a feature spanning
+    the deleted range becomes multi-segment, and pieces that become adjacent
+    when a middle gap is removed merge back into one segment. Primers whose
+    binding site is touched are dropped.
     """
     result: list[Annotation] = []
     for annotation in document.annotations:
@@ -136,6 +164,7 @@ def _delete_annotations(document: PlasmidDocument, start: int, end: int) -> list
         segments: list[Segment] = []
         for segment in annotation.segments:
             segments.extend(_delete_from_segment(segment, start, end))
+        segments = _coalesce_segments(segments)
         if segments:
             result.append(_rebuild_annotation(annotation, segments))
     return result
@@ -174,6 +203,9 @@ class InsertBases(EditCommand):
     def apply(self, document: PlasmidDocument) -> PlasmidDocument:
         """Return a new document with ``bases`` inserted at ``position``."""
         _validate_insert_position(self.position, len(document.sequence))
+        if not self.bases:
+            # A zero-length insertion is a no-op: return the document unchanged.
+            return document
         sequence = document.sequence[: self.position] + self.bases + document.sequence[self.position :]
         annotations = _insert_annotations(document, self.position, len(self.bases))
         return _replace_fields(document, sequence=sequence, annotations=annotations)

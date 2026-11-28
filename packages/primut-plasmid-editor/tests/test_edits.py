@@ -65,10 +65,12 @@ def test_delete_splits_spanning_segment() -> None:
     )
     result = DeleteRange(5, 7).apply(doc)
     assert result.sequence == "ATGAAAGAAATAG"
+    # Left [2,5) and right [5,8) are adjacent after the shift, so they coalesce
+    # to a single segment [2,8) preserving the original 8-base coverage.
     assert [
         (segment.start, segment.end)
         for segment in result.get_annotation("f").segments  # type: ignore[union-attr]
-    ] == [(2, 5), (5, 8)]
+    ] == [(2, 8)]
 
 
 def test_primer_insertion_before_binding_site_shifts() -> None:
@@ -98,4 +100,44 @@ def test_primer_deletion_before_binding_site_shifts() -> None:
     primer = result.get_annotation("pr")
     assert isinstance(primer, PrimerAnnotation)
     assert primer.binding_site == Segment(2, 5)
+    assert primer.sequence == "ATG"
+
+
+def test_delete_multi_segment_gap_coalesces() -> None:
+    doc = PlasmidDocument.from_sequence("p", "ATGAAATAGAAATAG").add_annotation(
+        Annotation(id="f", name="f", kind="feature", segments=[Segment(2, 5), Segment(6, 10)])
+    )
+    result = DeleteRange(4, 7).apply(doc)
+    assert result.sequence == "ATGAAGAAATAG"
+    # Segment [2,5) loses [4,5) -> [2,4); segment [6,10) is entirely after the
+    # delete and shifts left by 3 -> [3,7). The survivors [2,4) and [3,7) are
+    # adjacent/overlapping after the shift and coalesce to [2,7).
+    assert [
+        (segment.start, segment.end)
+        for segment in result.get_annotation("f").segments  # type: ignore[union-attr]
+    ] == [(2, 7)]
+
+
+def test_zero_length_insert_leaves_document_unchanged() -> None:
+    doc = _doc().add_annotation(_primer())
+    result = InsertBases(4, "").apply(doc)
+    assert result is doc
+    assert result.get_annotation("pr") is doc.get_annotation("pr")
+
+
+def test_insert_at_primer_left_edge_shifts() -> None:
+    doc = _doc().add_annotation(_primer())
+    result = InsertBases(4, "G").apply(doc)
+    primer = result.get_annotation("pr")
+    assert isinstance(primer, PrimerAnnotation)
+    assert primer.binding_site == Segment(5, 8)
+    assert primer.sequence == "ATG"
+
+
+def test_insert_at_primer_right_edge_unchanged() -> None:
+    doc = _doc().add_annotation(_primer())
+    result = InsertBases(7, "G").apply(doc)
+    primer = result.get_annotation("pr")
+    assert isinstance(primer, PrimerAnnotation)
+    assert primer.binding_site == Segment(4, 7)
     assert primer.sequence == "ATG"
