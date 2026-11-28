@@ -169,6 +169,7 @@ class CDSAnnotation(Annotation):
     protein: str = ""
     start_codon: str = ""
     stop_codon: str = ""
+    is_target: bool = False
     kind: AnnotationKind = "cds"
 
     @field_validator("frame")
