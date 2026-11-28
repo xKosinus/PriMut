@@ -74,7 +74,12 @@ def get_session(engine: Engine) -> Iterator[Session]:
     """
     Provide a transactional database session.
 
-    Commits on success and rolls back on error, always closing the session.
+    Commits on clean exit and rolls back if the context body raises, always
+    closing the session.
+
+    Note: if a caller catches a database exception (e.g. ``IntegrityError``)
+    inside the context, it must call ``session.rollback()`` before leaving;
+    otherwise the commit on exit raises ``PendingRollbackError``.
 
     :param engine: the engine to use.
     :yield: an open :class:`~sqlmodel.Session`.
