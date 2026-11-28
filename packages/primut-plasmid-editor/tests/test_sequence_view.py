@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from primut_plasmid_editor.model.document import PlasmidDocument
+from primut_plasmid_editor.view import sequence as sequence_view
 from primut_plasmid_editor.view.sequence import SequenceView
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
@@ -27,3 +28,31 @@ def test_sequence_view_click_maps_to_position(qapp: QApplication) -> None:
     view.caretMoved.connect(positions.append)
     view._move_caret_to(200, 30)
     assert positions and 0 <= positions[0] < 120
+
+
+def test_minimum_height_for_rows(qapp: QApplication) -> None:
+    assert SequenceView.minimum_height_for(180) == 3 * SequenceView.ROW_HEIGHT
+    assert SequenceView.minimum_height_for(0) == SequenceView.ROW_HEIGHT
+
+
+def test_column_for_x_floor_maps_to_cells(qapp: QApplication) -> None:
+    view = SequenceView()
+    view.resize(800, 300)
+    advance = view._font_metrics().horizontalAdvance("A")
+    left = sequence_view._LEFT
+    assert view._column_for_x(left) == 0
+    assert view._column_for_x(left + 0.9 * advance) == 0
+    assert view._column_for_x(left + 1.1 * advance) == 1
+    assert view._column_for_x(-1000) == 0
+    assert view._column_for_x(10_000) == sequence_view._BASES_PER_ROW - 1
+
+
+def test_click_in_row_one_first_base_maps_to_index_60(qapp: QApplication) -> None:
+    doc = PlasmidDocument.from_sequence("p", "A" * 120)
+    view = SequenceView()
+    view.resize(800, 300)
+    view.set_document(doc)
+    positions: list[int] = []
+    view.caretMoved.connect(positions.append)
+    view._move_caret_to(sequence_view._LEFT, sequence_view._TOP + SequenceView.ROW_HEIGHT + 5)
+    assert positions == [60]

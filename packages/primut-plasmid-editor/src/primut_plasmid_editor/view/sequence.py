@@ -32,10 +32,8 @@ _TOP = 4.0
 #: Alignment flag for the row text (left, vertically centered).
 _ALIGN_LEFT_CENTER = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
 
-#: Per-row annotation bands: ``(top, bottom)`` pixels within a row.
-_BAND_FEATURE = (2.0, 9.0)
-_BAND_PRIMER = (9.0, 14.0)
-_BAND_CDS = (14.0, 17.0)
+#: Per-kind annotation band opacity (0-255) for the full-row background bands.
+_BAND_ALPHA: dict[str, int] = {"feature": 40, "primer": 80, "cds": 60}
 
 
 class SequenceView(QWidget):
@@ -123,7 +121,8 @@ class SequenceView(QWidget):
         """
         Move the caret to the base index under ``(x, y)``.
 
-        The point's row and column select the index; the index is clamped to a
+        The point's row and column select the index (the column is the base
+        whose cell ``x`` falls in, floor-mapped); the index is clamped to a
         valid position. Emits ``caretMoved`` and repaints. Points outside the
         sequence are ignored.
         """
@@ -140,9 +139,15 @@ class SequenceView(QWidget):
         self.update()
 
     def _column_for_x(self, x: float) -> int:
-        """Return the base column (0-based) containing ``x`` on a row."""
+        """
+        Return the base column (0-based) whose cell contains ``x`` on a row.
+
+        Floor-mapped from the first letter at ``_LEFT``: clicks left of the
+        first letter map to column 0, and clicks past the last cell clamp to
+        the last column.
+        """
         metrics = self._font_metrics()
-        column = round((x - _LEFT) / metrics.horizontalAdvance("A"))
+        column = int((x - _LEFT) // metrics.horizontalAdvance("A"))
         return min(max(column, 0), _BASES_PER_ROW - 1)
 
     def _font_metrics(self) -> QFontMetrics:
@@ -174,9 +179,9 @@ class SequenceView(QWidget):
         # Annotation bands behind the text.
         for annotation in document.annotations:
             color = QColor(annotation.color) if annotation.color else theme.color_for(annotation.kind)
-            top, bottom = self._band_for_kind(annotation.kind)
+            alpha = _BAND_ALPHA.get(annotation.kind, _BAND_ALPHA["feature"])
             for segment in annotation.segments:
-                self._paint_band(painter, segment.start, segment.end, top, bottom, color)
+                self._paint_band(painter, segment.start, segment.end, alpha, color)
 
         # Selection highlight, if any.
         if self._selection is not None:
@@ -187,7 +192,7 @@ class SequenceView(QWidget):
             row_top = _TOP + row * self.ROW_HEIGHT
             painter.setPen(theme.foreground)
             painter.drawText(
-                QRectF(0, row_top, width, self.ROW_HEIGHT),
+                QRectF(_LEFT, row_top, width - _LEFT, self.ROW_HEIGHT),
                 _ALIGN_LEFT_CENTER,
                 sequence[row * _BASES_PER_ROW : (row + 1) * _BASES_PER_ROW],
             )
@@ -196,21 +201,10 @@ class SequenceView(QWidget):
         if 0 <= self._caret < length:
             self._paint_caret(painter, metrics, theme)
 
-    @staticmethod
-    def _band_for_kind(kind: str) -> tuple[float, float]:
-        """Return the ``(top, bottom)`` row band for an annotation kind."""
-        match kind:
-            case "primer":
-                return _BAND_PRIMER
-            case "cds":
-                return _BAND_CDS
-            case _:
-                return _BAND_FEATURE
-
-    def _paint_band(self, painter: QPainter, start: int, end: int, top: float, bottom: float, color: QColor) -> None:
-        """Draw a translucent ``color`` band over ``[start, end)`` on every row it spans."""
+    def _paint_band(self, painter: QPainter, start: int, end: int, alpha: int, color: QColor) -> None:
+        """Draw a full-row translucent ``color`` band over ``[start, end)``, on every row it spans."""
         band_color = QColor(color)
-        band_color.setAlpha(80)
+        band_color.setAlpha(alpha)
         metrics = self._font_metrics()
         advance = metrics.horizontalAdvance("A")
         for row in range(math.ceil(end / _BASES_PER_ROW)):
@@ -222,7 +216,7 @@ class SequenceView(QWidget):
             row_top = _TOP + row * self.ROW_HEIGHT
             x0 = _LEFT + (first - row_start) * advance
             x1 = _LEFT + (last - row_start) * advance
-            painter.fillRect(QRectF(x0, row_top + top, x1 - x0, bottom - top), QBrush(band_color))
+            painter.fillRect(QRectF(x0, row_top, x1 - x0, self.ROW_HEIGHT), QBrush(band_color))
 
     def _paint_selection(self, painter: QPainter, metrics: QFontMetrics, length: int, theme: EditorTheme) -> None:
         """Draw the current selection as a translucent block behind the base letters."""
