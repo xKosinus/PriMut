@@ -70,6 +70,12 @@ def create_plan(
         if cds is None or cds.plasmid_id != base_plasmid_id:
             msg = f"target CDS {target_cds_id} not found on plasmid {base_plasmid_id}"
             raise ValueError(msg)
+        if parent_plan_id is not None and session.get(MutagenesisPlan, parent_plan_id) is None:
+            msg = f"parent plan {parent_plan_id} not found"
+            raise ValueError(msg)
+        if fork_variant_id is not None and session.get(Variant, fork_variant_id) is None:
+            msg = f"fork variant {fork_variant_id} not found"
+            raise ValueError(msg)
         plan = MutagenesisPlan(
             name=name,
             base_plasmid_id=base_plasmid_id,
@@ -185,9 +191,10 @@ def create_version(
     :param reason: why the version was created.
     :param note: free-form note attached to the version.
     :param parent_version_id: explicit parent version; defaults to the plan's
-        current version.
+        current version (which must exist).
     :return: the new :class:`PlanVersion` row.
-    :raises ValueError: if the plan does not exist.
+    :raises ValueError: if the plan does not exist, the explicit parent version
+        does not belong to the plan, or the plan's current version row is missing.
     """
     with get_session(engine) as session:
         plan = session.get(MutagenesisPlan, plan_id)
@@ -203,7 +210,15 @@ def create_version(
             current = session.exec(
                 select(PlanVersion).where(PlanVersion.plan_id == plan_id, PlanVersion.version == plan.current_version)
             ).first()
-            parent_version_id = current.id if current is not None else None
+            if current is None:
+                msg = f"plan {plan_id} has no version {plan.current_version} to branch from"
+                raise ValueError(msg)
+            parent_version_id = current.id
+        else:
+            parent = session.get(PlanVersion, parent_version_id)
+            if parent is None or parent.plan_id != plan_id:
+                msg = f"parent version {parent_version_id} not found on plan {plan_id}"
+                raise ValueError(msg)
         version = PlanVersion(
             plan_id=plan_id,
             version=next_version,

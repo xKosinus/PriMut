@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy.engine import Engine
 
 from primut.io import plan_io, plasmid_io, variant_io
+from primut.io.db import MutagenesisPlan, get_session
 
 
 def _setup(engine: Engine):
@@ -68,3 +69,49 @@ def test_invalid_plan_reference_rolls_back(engine: Engine) -> None:
     with pytest.raises(ValueError, match="plasmid"):
         plan_io.create_plan(engine, name="bad", base_plasmid_id=9999, target_cds_id=9999)
     assert plan_io.list_plans(engine) == []
+
+
+def test_create_plan_with_missing_parent_plan_raises(engine: Engine) -> None:
+    plasmid, cds = _setup(engine)
+    with pytest.raises(ValueError, match="parent plan"):
+        plan_io.create_plan(
+            engine,
+            name="fork",
+            base_plasmid_id=plasmid.id or 0,
+            target_cds_id=cds.id or 0,
+            parent_plan_id=9999,
+        )
+    assert plan_io.list_plans(engine) == []
+
+
+def test_create_plan_with_missing_fork_variant_raises(engine: Engine) -> None:
+    plasmid, cds = _setup(engine)
+    with pytest.raises(ValueError, match="fork variant"):
+        plan_io.create_plan(
+            engine,
+            name="fork",
+            base_plasmid_id=plasmid.id or 0,
+            target_cds_id=cds.id or 0,
+            fork_variant_id=9999,
+        )
+    assert plan_io.list_plans(engine) == []
+
+
+def test_create_version_with_missing_parent_version_raises(engine: Engine) -> None:
+    plasmid, cds = _setup(engine)
+    plan = plan_io.create_plan(engine, name="p", base_plasmid_id=plasmid.id or 0, target_cds_id=cds.id or 0)
+    with pytest.raises(ValueError, match="parent version"):
+        plan_io.create_version(engine, plan.id or 0, reason="amend", parent_version_id=9999)
+    assert plan_io.list_versions(engine, plan.id or 0)[0].version == 1
+
+
+def test_create_version_without_current_version_row_raises(engine: Engine) -> None:
+    plasmid, cds = _setup(engine)
+    plan = plan_io.create_plan(engine, name="p", base_plasmid_id=plasmid.id or 0, target_cds_id=cds.id or 0)
+    # Point current_version at a version row that does not exist.
+    with get_session(engine) as session:
+        row = session.get(MutagenesisPlan, plan.id or 0)
+        row.current_version = 42
+        session.add(row)
+    with pytest.raises(ValueError, match="plan"):
+        plan_io.create_version(engine, plan.id or 0, reason="amend")
