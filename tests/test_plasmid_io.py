@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 from sqlalchemy.engine import Engine
 
-from primut.io import plasmid_io
-from primut.io.db import Variant, get_session
+from primut.io import plasmid_io, variant_io
+from primut.io.db import get_session
 
 EMPTY_HASH = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
@@ -15,22 +15,6 @@ def plasmid_id(plasmid: object) -> int:
     """Return the plasmid's database id (never ``None`` in these tests)."""
     assert plasmid.id is not None
     return plasmid.id
-
-
-def _add_variant_with_plasmid(engine: Engine, label: str, plasmid_id: int | None) -> Variant:
-    """
-    Insert a variant row with an explicit plasmid reference (v2 style).
-
-    The full v2 ``variant_io`` repository (Task 5) does not exist yet, so the
-    brief's ``variant_io.add_variant(engine, "V1", "K2N", plasmid_id=...)`` call
-    is emulated with a direct model insert, which exercises the same
-    ``Variant.plasmid_id`` column that ``is_referenced`` must see.
-    """
-    with get_session(engine) as session:
-        variant = Variant(label=label, mutations="K2N", plasmid_id=plasmid_id)
-        session.add(variant)
-        session.flush()
-        return variant
 
 
 def test_create_and_get_plasmid(engine: Engine) -> None:
@@ -57,7 +41,7 @@ def test_create_revision_copies_and_links(engine: Engine) -> None:
 
 def test_referenced_plasmid_cannot_be_deleted(engine: Engine) -> None:
     plasmid = plasmid_io.create_plasmid(engine, name="pET", sequence="ATGAAA")
-    _add_variant_with_plasmid(engine, "V1", plasmid.id)
+    variant_io.add_variant(engine, "V1", "K2N", plasmid_id=plasmid.id)
     assert plasmid_io.is_referenced(engine, plasmid.id or 0) is True
     with pytest.raises(ValueError, match="referenced"):
         plasmid_io.delete_plasmid(engine, plasmid.id or 0)

@@ -11,7 +11,8 @@ class TestDatabank:
     def test_add_and_load(self, engine: Engine) -> None:
         databank_io.add_variant(engine, "3FCR-4M-01", "N123G,L58A")
         databank = databank_io.load_databank(engine)
-        assert databank["3FCR-4M-01"] == "N123G,L58A"
+        # v2 canonicalizes mutations by position (Task 5).
+        assert databank["3FCR-4M-01"] == "L58A,N123G"
 
     def test_get_variant(self, engine: Engine) -> None:
         databank_io.add_variant(engine, "v1", "A1B")
