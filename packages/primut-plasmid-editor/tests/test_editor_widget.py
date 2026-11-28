@@ -19,12 +19,16 @@ def test_editor_opens_selects_edits_undoes_saves(qapp: QApplication, tmp_path: P
 
     editor.select_range(3, 6)
     editor.delete_range(3, 6)
-    assert len(editor.document().sequence) == 24
+    document = editor.document()
+    assert document is not None
+    assert len(document.sequence) == 24
     assert editor.can_undo is True
 
     editor.undo()
-    assert editor.document().sequence == original.sequence
-    assert editor.document().annotations == original.annotations
+    document = editor.document()
+    assert document is not None
+    assert document.sequence == original.sequence
+    assert document.annotations == original.annotations
 
     out = tmp_path / "edited.gb"
     editor.save_file(out, fmt="genbank")
@@ -36,4 +40,6 @@ def test_editor_read_only_blocks_edits(qapp: QApplication) -> None:
     editor.open_file(FIXTURE)
     editor.set_read_only(True)
     editor.delete_range(0, 3)
-    assert len(editor.document().sequence) == 27
+    document = editor.document()
+    assert document is not None
+    assert len(document.sequence) == 27
