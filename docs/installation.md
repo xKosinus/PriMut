@@ -39,11 +39,11 @@ uv sync             # runtime + dev dependencies into .venv
 ```
 
 `uv sync` reads `pyproject.toml` and the pinned `uv.lock`, creates `.venv`, and
-installs the package in editable mode. The dev tools (ruff, mypy, pytest) come from
+installs the package in editable mode. The dev tools (ruff, zuban, pytest) come from
 the `dev` dependency group; `pycrucible` lives in the `packaging` group:
 
 ```bash
-uv sync --group dev          # dev tools (ruff, mypy, pytest)
+uv sync --group dev          # dev tools (ruff, zuban, pytest)
 uv sync --group packaging    # pycrucible (standalone builds)
 ```
 
@@ -51,7 +51,7 @@ Verify the environment:
 
 ```bash
 uv run ruff check src/primut/ tests/
-uv run mypy src/primut/
+uv run zuban check src/primut tests
 uv run pytest
 ```
 

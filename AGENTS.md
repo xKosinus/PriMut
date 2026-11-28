@@ -19,10 +19,19 @@
 - Ignored rules: `D203`, `D212`, `D100`, `D104`, `D107`, `D401` — use D211 / D213 docstring style.
 - Test files (`tests/**`) may omit docstrings and use `assert` freely (`S101` ignored there).
 
+## Code Optimization
+
+- Prefer modern Python 3.13+ features and idioms.
+- Avoid unnecessary imports, variables, or functions.
+- Suggest more efficient algorithms or data structures when applicable.
+- Find common patterns and abstract them into reusable functions or classes (adhering the DRY principle).
+
 ## Type Annotations
 
 - Add type hints to all function signatures and variables where inferable.
-- Verify with `uv run mypy`; the project enforces `disallow_untyped_defs = true`.
+- Verify with `uv run zuban check` ([zuban](https://github.com/zubanls/zuban/) );
+  configuration lives in `[tool.zuban]` in `pyproject.toml` (it type-checks `src/` and
+  `tests/`, targeting Python 3.13). Keep the check clean before committing.
 
 ## Docstrings
 

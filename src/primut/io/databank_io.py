@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import cast
 
+from sqlalchemy import Column
 from sqlalchemy.engine import Engine
 from sqlmodel import select
 
@@ -50,8 +51,6 @@ def search_variants(engine: Engine, query: str, mutation_count: int | None = Non
     with get_session(engine) as session:
         statement = select(Variant)
         if query:
-            from sqlalchemy import Column
-
             label_column = cast("Column[str]", Variant.label)
             statement = statement.where(label_column.ilike(f"%{query}%"))
         rows = list(session.exec(statement).all())

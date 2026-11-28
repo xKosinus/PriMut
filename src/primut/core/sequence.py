@@ -9,12 +9,15 @@ PriMut adds only the thin wrappers and the GC-content status classification.
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import Any
 
 from Bio.Seq import Seq
 
+_primer3: Any
 try:  # primer3-py is a hard dependency but we validate it once at import time.
-    import primer3 as _primer3
+    import primer3 as _primer3_impl
 
+    _primer3 = _primer3_impl
     _test_tm = _primer3.calc_tm("ATCGATCGATCGATCGATCGATCGATCG")
     _PRIMER3_OK: bool = _test_tm is not None and _test_tm > 10.0
 except Exception:  # pragma: no cover - platform-dependent primer3 load failure

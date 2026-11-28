@@ -20,7 +20,7 @@ The plan is organised into **ten phases**, each with concrete tasks, deliverable
 | **`pydantic` dataclasses for all boundary data structures** | `PrimerSet`, `SLiCEPrimer`, `Protocol`, `Variant`, `ProtocolStep`, `ExportResult`, and all I/O structures are `pydantic` dataclasses — validated at construction, type-safe, and serialisable to/from JSON with `model_dump()` / `model_validate_json()`. |
 | **`SQLModel` ORM for the database** | The variant databank + WT store are `SQLModel` table models (Pydantic + SQLAlchemy), not raw `sqlite3` calls. Rows are validated Pydantic instances; queries use the typed SQLAlchemy query builder; the engine is SQLite. |
 | **PyCrucible + `uv` for packaging** | Standalone executables are built with the PyCrucible framework driven by `uv`. No manual PyInstaller `.spec` file. The compiled extensions of `biopython`, `primer3-py`, and `pydantic` are collected automatically. |
-| **`mypy` strict mode, `ruff` linting** | Enforced in CI. The plan includes explicit typing tasks for every new module. |
+| **`zuban` strict mode, `ruff` linting** | Enforced in CI. The plan includes explicit typing tasks for every new module. |
 
 ### Module map (new `src/primut/`)
 
@@ -145,7 +145,7 @@ src/primut/
 
 **Acceptance criteria:**
 - [ ] `uv run ruff check src/primut/core/sequence.py` passes
-- [ ] `uv run mypy src/primut/core/sequence.py` passes
+- [ ] `uv run zuban check src/primut/core/sequence.py` passes
 - [ ] Unit tests cover: reverse complement round-trip, GC content edge cases (all-A, all-GC, empty), Tm with/without primer3 (mock), translation with stop codon, `check_gc_content` boundary values (40 %, 60 %, 70 %)
 
 ### 1.4 `src/primut/core/mutation.py`
@@ -1130,7 +1130,7 @@ The GUI is difficult to unit-test. Strategy:
 - [ ] **Theme tests**: `tests/test_theme.py` — verify all 7 colour schemes are defined, that colourblind-safe palettes pass CVDsim validation (adjacent colours distinguishable under the target CVD), and that switching schemes at runtime does not raise exceptions.
 - [ ] **GUI tests**: `tests/test_gui_app.py` — instantiate the full `MutagenesisApp` on Qt's `offscreen` platform (headless CI), verify window creation, page navigation, palette application, and SVG diagram rendering. Qt's `offscreen` plugin means these run on any machine, no display required.
 - [ ] **Manual test checklist** in `docs/development/PriMut_manual_test_checklist.md`.
-- [ ] The GUI is fully typed; `PySide6` ships complete type stubs, so no `mypy` exclusions are needed.
+- [ ] The GUI is fully typed; `PySide6` ships complete type stubs, so no `zuban` exclusions are needed.
 
 ### 6.17 Tests
 
@@ -1281,7 +1281,7 @@ Update `.github/workflows/ci.yml`:
 
 - [x] **Test matrix:** Python 3.13 only (spec targets 3.13), all three OSes
 - [x] **Lint:** `ruff check` + `ruff format --check`
-- [x] **Type check:** `mypy src/primut/`
+- [x] **Type check:** `zuban check src/primut tests`
 - [x] **Test:** `uv run pytest` with coverage
 - [x] **Wheel build:** `uv build` on Python 3.13
 - [x] **PyCrucible build (on push to main):**
@@ -1293,7 +1293,7 @@ Update `.github/workflows/ci.yml`:
 `.github/workflows/ci.yml` runs, on every push/PR:
 
 - **`lint`** — `uv run --group dev ruff check` + `ruff format --check` (uv-based, `--frozen` against `uv.lock`).
-- **`type-check`** — `uv run mypy src/primut/`.
+- **`type-check`** — `uv run zuban check src/primut tests`.
 - **`commitlint`** — Conventional Commits validation.
 - **`test`** — `uv run pytest` with coverage, Python **3.13 only** (the project targets `requires-python == "3.13.*"`), on ubuntu/windows/macos.
 - **`build`** — `uv build` (wheel + sdist), uploaded as an artifact.
@@ -1346,7 +1346,7 @@ The repo has `docker/` files. Verify they work with the new structure:
 - [x] `uv build` produces installable wheel (`dist/primut-*.{whl,tar.gz}`)
 - [x] `uv run pytest` passes with coverage ≥ 80% (82.3%)
 - [x] `uv run ruff check .` and `uv run ruff format --check .` pass
-- [x] `uv run mypy src/primut/` passes
+- [x] `uv run zuban check src/primut tests` passes
 
 ---
 
@@ -1372,7 +1372,7 @@ The repo has `docker/` files. Verify they work with the new structure:
 
 - [x] All `uv run pytest` pass (208 passed)
 - [x] `uv run ruff check --fix .` and `uv run ruff format .` pass
-- [x] `uv run mypy src/primut/` passes (42 source files)
+- [x] `uv run zuban check src/primut tests` passes (42 source files)
 - [x] Coverage ≥ 80% (82.3%; core modules all ≥ 84%, several ≥ 95%)
 - [x] `uv build` produces a valid wheel (`dist/primut-*.{whl,tar.gz}`)
 - [x] CLI works: `primut --cli primer --template ... --mutations ...`
@@ -1435,7 +1435,7 @@ Phases 1–4 are the critical path. Phases 5–6 can partially overlap (I/O laye
 | Risk | Impact | Mitigation |
 |---|---|---|
 | `primer3-py` C extension fails to load on some platforms | Tm returns 0.0, primer design degraded | Already handled: `_PRIMER3_OK` flag + GUI warning banner. CLI shows a warning. |
-| `PySide6` ships full type stubs | — | The GUI is fully typed; no `mypy` exclusions are required. |
+| `PySide6` ships full type stubs | — | The GUI is fully typed; no `zuban` exclusions are required. |
 | Legacy algorithm has subtle bugs | Incorrect primer design or build order | The 20-variant example (46 reactions) is a known-good test case. All legacy tests are ported and must pass. |
 | Pure-stdlib PDF writer has edge cases with long labels | PDF rendering issues | Thorough testing with long labels, special characters, non-Latin-1 text. |
 | GUI is hard to test in headless CI | Reduced test coverage | Focus test effort on core logic (Phases 1–5). GUI smoke tests with skip-if-no-display. |
@@ -1452,7 +1452,7 @@ The implementation is complete when:
 
 1. **All tests pass:** `uv run pytest` with ≥ 80% coverage
 2. **Linting passes:** `uv run ruff check .` and `uv run ruff format --check .`
-3. **Type checking passes:** `uv run mypy src/primut/`
+3. **Type checking passes:** `uv run zuban check src/primut tests`
 4. **Wheel build works:** `uv build` produces a valid wheel
 5. **PyCrucible build works:** `uv run pycrucible build` produces a standalone executable that runs on all three OSes (Windows, macOS, Linux)
 6. **CLI works:** `uv run primut` with `primer`, `protocol`, and `export` subcommands

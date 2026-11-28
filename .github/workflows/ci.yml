@@ -22,15 +22,15 @@ jobs:
       - run: uv run --group dev --frozen ruff format --check src/primut/ tests/
 
   type-check:
-    name: Type check (mypy)
+    name: Type check (zuban)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      # Install the project (runtime deps) plus the dev group so mypy can
+      # Install the project (runtime deps) plus the dev group so zuban can
       # resolve imports; the PySide6 stubs come with the PySide6 wheel.
       - run: uv sync --group dev --frozen
-      - run: uv run --frozen mypy src/primut/
+      - run: uv run --frozen zuban check src/primut tests
 
   # Make sure commit messages follow the conventional commits convention:
   # https://www.conventionalcommits.org

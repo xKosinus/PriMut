@@ -50,8 +50,11 @@ repos:
     rev: v2.4.2
     hooks:
       - id: codespell
-  - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v1.20.0
+  - repo: local
     hooks:
-      - id: mypy
-        additional_dependencies: []
+      - id: zuban
+        name: zuban
+        entry: uv run zuban check
+        language: system
+        types: [python]
+        pass_filenames: false

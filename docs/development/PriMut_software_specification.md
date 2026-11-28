@@ -2125,7 +2125,7 @@ jobs:
 
 - `uv run ruff check --fix .`
 - `uv run ruff format .`
-- `uv run mypy`
+- `uv run zuban check src/primut tests`
 - `uv run pytest` with coverage report
 - Headless GUI tests in CI (`QT_QPA_PLATFORM=offscreen`)
 - No test may require network access; PDB/UniProt fetches are mocked.

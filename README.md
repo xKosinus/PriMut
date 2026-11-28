@@ -131,10 +131,10 @@ See [docs/usage.md](docs/usage.md) for details.
 ## Development
 
 ```bash
-uv sync --group dev          # install dev tools (ruff, mypy, pytest)
+uv sync --group dev          # install dev tools (ruff, zuban, pytest)
 uv run ruff check src/primut/ tests/
 uv run ruff format src/primut/ tests/
-uv run mypy src/primut/
+uv run zuban check src/primut tests
 uv run pytest                # runs the full suite with coverage
 uv build                     # build wheel + sdist into dist/
 ```
