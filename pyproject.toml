@@ -134,7 +134,7 @@ addopts = """\
     -v
     -Wdefault
     --import-mode=importlib
-    --cov=primut
+    --cov
     --cov-report=term-missing
     --cov-report=xml
     """
@@ -145,10 +145,14 @@ norecursedirs = [ "src/PriMut_old", "*.egg-info", ".git", "build", "dist" ]
 
 [tool.coverage.run]
 branch = true
+# Report coverage for both workspace members. The package tests run under the
+# same pytest invocation, so the editor's source is measured as well.
+source = [ "primut", "primut_plasmid_editor" ]
 
 [tool.coverage.paths]
 source = [
   "src",
+  "packages/primut-plasmid-editor/src",
   ".tox/**/site-packages",
 ]
 

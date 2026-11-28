@@ -18,8 +18,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       # ruff is pinned in the dev dependency group; --frozen uses uv.lock.
-      - run: uv run --group dev --frozen ruff check src/primut/ tests/
-      - run: uv run --group dev --frozen ruff format --check src/primut/ tests/
+      # The editor package lives in packages/primut-plasmid-editor; its sources
+      # and tests are linted alongside the root package (the malformed
+      # jupyter/ notebook is excluded intentionally — see Task 13 gate report).
+      - run: uv run --group dev --frozen ruff check src/primut/ tests/ packages/primut-plasmid-editor/
+      - run: uv run --group dev --frozen ruff format --check src/primut/ tests/ packages/primut-plasmid-editor/
 
   type-check:
     name: Type check (zuban)
