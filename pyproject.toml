@@ -34,6 +34,7 @@ dependencies = [
   "pydantic>=2.5",
   "sqlmodel>=0.0.21",
   "PySide6>=6.6",
+  "primut-plasmid-editor",
 ]
 
 [project.scripts]
@@ -68,13 +69,11 @@ docs = [
 packaging = [
   "pycrucible>=0.4",
 ]
-# [tool.uv.sources]
-# my_lib = { workspace = true }
+[tool.uv.workspace]
+members = ["packages/*"]
 
-# [tool.uv.workspace]
-# members = [
-#   #"packages/my-lib",
-# ]
+[tool.uv.sources]
+primut-plasmid-editor = { workspace = true }
 
 [tool.ruff]
 line-length = 120
@@ -117,19 +116,31 @@ lint.per-file-ignores."tests/**/*" = [
   "S318",
   "RUF059",
 ]
+lint.per-file-ignores."packages/primut-plasmid-editor/tests/**/*" = [
+  "D100",
+  "D101",
+  "D102",
+  "D103",
+  "D104",
+  "S101",
+  "S108",
+  "S318",
+  "RUF059",
+]
 lint.isort.known-first-party = [ "primut", "tests" ]
 
 [tool.pytest.ini_options]
 addopts = """\
     -v
     -Wdefault
+    --import-mode=importlib
     --cov=primut
     --cov-report=term-missing
     --cov-report=xml
     """
 
 pythonpath = [ "src" ]
-testpaths = [ "tests" ]
+testpaths = [ "tests", "packages/primut-plasmid-editor/tests" ]
 norecursedirs = [ "src/PriMut_old", "*.egg-info", ".git", "build", "dist" ]
 
 [tool.coverage.run]

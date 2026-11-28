@@ -30,7 +30,7 @@ jobs:
       # Install the project (runtime deps) plus the dev group so zuban can
       # resolve imports; the PySide6 stubs come with the PySide6 wheel.
       - run: uv sync --group dev --frozen
-      - run: uv run --frozen zuban check src/primut tests
+      - run: uv run --frozen zuban check src/primut packages/primut-plasmid-editor/src packages/primut-plasmid-editor/tests
 
   # Make sure commit messages follow the conventional commits convention:
   # https://www.conventionalcommits.org

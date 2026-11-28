@@ -2,6 +2,12 @@ version = 1
 revision = 5
 requires-python = "==3.13.*"
 
+[manifest]
+members = [
+    "primut",
+    "primut-plasmid-editor",
+]
+
 [[package]]
 name = "accessible-pygments"
 version = "0.0.5"
@@ -560,6 +566,7 @@ source = { editable = "." }
 dependencies = [
     { name = "biopython" },
     { name = "primer3-py" },
+    { name = "primut-plasmid-editor" },
     { name = "pydantic" },
     { name = "pyside6" },
     { name = "sqlmodel" },
@@ -592,6 +599,7 @@ packaging = [
 requires-dist = [
     { name = "biopython", specifier = ">=1.84" },
     { name = "primer3-py", specifier = ">=2.0" },
+    { name = "primut-plasmid-editor", editable = "packages/primut-plasmid-editor" },
     { name = "pydantic", specifier = ">=2.5" },
     { name = "pyside6", specifier = ">=6.6" },
     { name = "sqlmodel", specifier = ">=0.0.21" },
@@ -617,6 +625,23 @@ docs = [
     { name = "sphinx-autobuild", specifier = ">=2024.10.3" },
 ]
 packaging = [{ name = "pycrucible", specifier = ">=0.4" }]
+
+[[package]]
+name = "primut-plasmid-editor"
+version = "0.1.0"
+source = { editable = "packages/primut-plasmid-editor" }
+dependencies = [
+    { name = "biopython" },
+    { name = "pydantic" },
+    { name = "pyside6" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "biopython", specifier = ">=1.88" },
+    { name = "pydantic", specifier = ">=2.5" },
+    { name = "pyside6", specifier = ">=6.6" },
+]
 
 [[package]]
 name = "pycrucible"
