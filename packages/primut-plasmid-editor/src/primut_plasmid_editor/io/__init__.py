@@ -36,9 +36,9 @@ def _open_fasta(path: Path) -> PlasmidDocument:
 
 def _open_native_json(path: Path) -> PlasmidDocument:
     """Open a native JSON document file."""
-    from primut_plasmid_editor.io.native import read_document
+    from primut_plasmid_editor.io.native_json import read_native
 
-    return read_document(path)
+    return read_native(path)
 
 
 def _open_snapgene(path: Path) -> PlasmidDocument:
@@ -57,9 +57,9 @@ def _save_fasta(document: PlasmidDocument, path: Path) -> Path:
 
 def _save_native_json(document: PlasmidDocument, path: Path) -> Path:
     """Save ``document`` as a native JSON file."""
-    from primut_plasmid_editor.io.native import write_document
+    from primut_plasmid_editor.io.native_json import write_native
 
-    return write_document(document, path)
+    return write_native(document, path)
 
 
 def open_document(path: str | Path) -> PlasmidDocument:

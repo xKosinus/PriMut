@@ -191,6 +191,11 @@ def _location_for_annotation(annotation: Annotation) -> SimpleLocation | Compoun
 def _feature_for_annotation(annotation: Annotation) -> SeqFeature:
     """Convert one editor annotation to the matching GenBank feature."""
     qualifiers: dict[str, list[str]] = {key: [value] for key, value in annotation.qualifiers.items()}
+    # Always carry the display name as /label so it survives a round-trip:
+    # CDS/primer re-export under a fixed feature type and generic features as
+    # "misc_feature", so the name must come from the label, not the type.
+    if annotation.name:
+        qualifiers["label"] = [annotation.name]
     if annotation.notes:
         qualifiers["note"] = [annotation.notes]
     if annotation.color:
@@ -206,7 +211,9 @@ def _feature_for_annotation(annotation: Annotation) -> SeqFeature:
         qualifiers["sequence"] = [annotation.sequence]
         feature_type = "primer_bind"
     else:
-        feature_type = "feature"
+        # "feature" is not a valid GenBank feature key; generic features use
+        # "misc_feature". The display name is preserved via the /label qualifier.
+        feature_type = "misc_feature"
 
     location = _location_for_annotation(annotation)
     return SeqFeature(location, feature_type, qualifiers=qualifiers)

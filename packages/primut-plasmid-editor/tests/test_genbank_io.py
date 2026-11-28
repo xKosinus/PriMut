@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from Bio import SeqIO
 from primut_plasmid_editor.io.genbank import read_genbank, write_genbank
-from primut_plasmid_editor.model.annotations import CDSAnnotation, PrimerAnnotation
+from primut_plasmid_editor.model.annotations import Annotation, CDSAnnotation, PrimerAnnotation, Segment
+from primut_plasmid_editor.model.document import PlasmidDocument
 
 FIXTURE = Path(__file__).parent / "fixtures" / "example.gb"
 
@@ -34,3 +36,14 @@ def test_genbank_round_trip(tmp_path: Path) -> None:
     assert {(a.name, a.kind, a.start, a.end) for a in reopened.annotations} == {
         (a.name, a.kind, a.start, a.end) for a in original.annotations
     }
+
+
+def test_generic_annotation_exports_as_misc_feature(tmp_path: Path) -> None:
+    doc = PlasmidDocument.from_sequence("pGen", "ATGAAATAGATGAAATAGATGAAATAG").add_annotation(
+        Annotation(id="f1", name="my_feature", kind="feature", segments=[Segment(2, 7)])  # type: ignore[call-arg]
+    )
+    out = write_genbank(doc, tmp_path / "out.gb")
+    record = SeqIO.read(out, "genbank")
+    misc = [f for f in record.features if f.type == "misc_feature"]
+    assert len(misc) == 1
+    assert misc[0].qualifiers["label"] == ["my_feature"]
