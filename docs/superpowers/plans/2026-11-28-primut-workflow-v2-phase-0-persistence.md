@@ -628,7 +628,8 @@ def test_v1_migration_is_idempotent(tmp_path: Path) -> None:
     get_engine(path)
     engine = get_engine(path)
     with get_session(engine) as session:
-        assert len(session.exec(select(Plasmid)).all()) == 2
+        # 2 legacy WTs + 1 "Imported constructs" placeholder for the NULL wt_label.
+        assert len(session.exec(select(Plasmid)).all()) == 3
         assert len(session.exec(select(Variant)).all()) == 2
 
 
@@ -689,7 +690,7 @@ if is_v1:
 2. Call `SQLModel.metadata.create_all(engine)` to create `plasmid`, the new `variant`, and all other v2 tables.
 3. Read `wildtypesequence` rows with the stdlib `sqlite3` module; for each, create a `Plasmid` with `name`, `sequence=dna or ""`, `topology="linear"`, `source="legacy"`, `is_reference=True`, `sequence_hash=sha256((dna or "").upper())`, `revision=1`.
 4. Build `{wt_name: plasmid_id}`.
-5. Read `variant_v1` rows; for each, resolve `wt_label` to a plasmid id. If missing/unknown, use/create a single `"Imported constructs"` plasmid (`source="legacy-import"`, `is_reference=False`, sequence from the variant's `dna` or `""`).
+5. Read `variant_v1` rows; for each, resolve `wt_label` to a plasmid id. If missing/unknown, use/create a single `"Imported constructs"` plasmid (`source="legacy-import"`, `is_reference=False`, sequence `""`; the variant keeps its own `dna`).
 6. Create the new `Variant` rows with `label`, `mutations`, `dna`, `wt_label`, `plasmid_id`, `status="achieved"`, `verification="none"`, `origin="databank"`, and `sequence_hash` from `dna`.
 7. Drop `variant_v1` after the copy succeeds. Keep `wildtypesequence` for legacy imports.
 8. Commit once. On exception, roll back and leave the backup in place; the next run resumes from `variant_v1`.
@@ -947,7 +948,7 @@ Expected: FAIL with `ModuleNotFoundError` or `TypeError` from the new signature.
 Rules:
 
 - `canonical_mutations` splits on commas/whitespace, strips, drops empty and `"(none)"`, sorts with `core.mutation.mutation_position`, and joins with commas.
-- `add_variant` without `plasmid_id` calls a private `_get_or_create_imported_plasmid(engine, dna)`: find a plasmid named `"Imported constructs"`; create one with `source="legacy-import"`, `is_reference=False`, sequence=`dna or ""`, `sequence_hash` from `plasmid_io.sequence_hash`.
+- `add_variant` without `plasmid_id` calls a private `_get_or_create_imported_plasmid(engine)`: find a plasmid named `"Imported constructs"`; create one with `source="legacy-import"`, `is_reference=False`, sequence `""`, `sequence_hash` from `plasmid_io.sequence_hash("")`.
 - `add_variant` sets `sequence_hash` from `dna` when provided.
 - `search_variants` keeps the existing label-substring and mutation-count behaviour, plus status/plasmid filters.
 - `delete_variants` raises `ValueError("variant is referenced ...")` if any label is referenced by `PlanStep.parent_variant_id`, `PlanStep.child_variant_id`, `PlanTarget.variant_id`, `MutagenesisPlan.fork_variant_id`, or `Amendment.restart_variant_id`; otherwise deletes.
