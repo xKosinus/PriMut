@@ -13,8 +13,9 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from sqlalchemy.engine import Engine
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session, create_engine
 
+from primut.io.migrations import ensure_schema
 from primut.io.models import (
     Amendment,
     CodingSequence,
@@ -65,7 +66,7 @@ def get_engine(db_path: Path | str | None = None) -> Engine:
     path = Path(db_path) if db_path else _default_db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     engine = create_engine(f"sqlite:///{path}")
-    SQLModel.metadata.create_all(engine)
+    ensure_schema(engine, path)
     return engine
 
 
