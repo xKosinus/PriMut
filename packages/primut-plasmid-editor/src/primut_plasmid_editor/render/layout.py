@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from primut_plasmid_editor.model.annotations import Annotation
+from primut_plasmid_editor.model.annotations import Annotation, Segment
 
 
 @dataclass(frozen=True)
@@ -40,20 +40,29 @@ class CircularGeometry:
         angle = math.radians(self.angle_for(position, length))
         return (self.center_x + radius * math.sin(angle), self.center_y - radius * math.cos(angle))
 
-    def arc_for(self, annotation: Annotation, length: float) -> tuple[float, float]:
+    def arc_for(self, segment: Segment, length: float) -> tuple[float, float]:
         """
-        Return the arc for ``annotation`` as ``(start_angle, span_angle)`` in degrees.
+        Return the arc for one ``segment`` as ``(start_angle, span_angle)`` in degrees.
 
-        The start angle is the first segment's start; the span covers clockwise
-        from the first segment's start to the last segment's end, wrapping past
-        0 when the annotation does.
+        The start angle is the segment's start; the span covers clockwise to
+        the segment's end, wrapping past 0 when the segment does. An
+        origin-spanning annotation is not representable as a single segment;
+        render it with :meth:`arcs_for` instead.
         """
-        start_angle = self.angle_for(annotation.start, length)
-        end_angle = self.angle_for(annotation.end, length)
+        start_angle = self.angle_for(segment.start, length)
+        end_angle = self.angle_for(segment.end, length)
         span = end_angle - start_angle
         if span < 0:
             span += 360.0
         return (start_angle, span)
+
+    def arcs_for(self, annotation: Annotation, length: float) -> list[tuple[float, float]]:
+        """
+        Return one ``(start_angle, span_angle)`` arc per segment, in order.
+
+        Gaps between segments are preserved, matching the hit-testing behaviour.
+        """
+        return [self.arc_for(segment, length) for segment in annotation.segments]
 
 
 @dataclass(frozen=True)

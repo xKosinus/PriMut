@@ -38,3 +38,30 @@ def test_hit_test_circular_selects_feature_by_angle() -> None:
     point = geometry.point_for(5, 100, 80)
     assert hit_test_circular(doc, *point, geometry) is not None
     assert hit_test_circular(doc, 100, 100, geometry) is None
+
+
+def test_arcs_for_multi_segment_annotation_yields_one_arc_per_segment() -> None:
+    geometry = CircularGeometry(100, 100, 80)
+    annotation = Annotation(id="f", name="f", kind="feature", segments=[Segment(5, 10), Segment(30, 40)])
+    arcs = geometry.arcs_for(annotation, 100)
+    assert len(arcs) == 2
+    assert arcs[0] == (18.0, 18.0)
+    assert arcs[1] == (108.0, 36.0)
+
+
+def test_arcs_for_preserves_gap_between_segments() -> None:
+    geometry = CircularGeometry(100, 100, 80)
+    annotation = Annotation(id="f", name="f", kind="feature", segments=[Segment(5, 10), Segment(30, 40)])
+    (start, span), (_, _) = geometry.arcs_for(annotation, 100)
+    gap_start = start + span  # 36.0 degrees
+    gap_end = 108.0  # start of the second arc
+    assert 0.0 < gap_start < gap_end < 360.0
+    # The gap is not covered by either arc: nothing is drawn at its midpoint.
+    gap_mid = (gap_start + gap_end) / 2
+    for arc_start, arc_span in geometry.arcs_for(annotation, 100):
+        assert not arc_start <= gap_mid < arc_start + arc_span
+
+
+def test_arc_for_single_segment() -> None:
+    geometry = CircularGeometry(100, 100, 80)
+    assert geometry.arc_for(Segment(0, 25), 100) == (0.0, 90.0)
