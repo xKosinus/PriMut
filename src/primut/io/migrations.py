@@ -4,17 +4,28 @@ Schema versioning and bootstrap for the PriMut database.
 The database's schema version is stored in SQLite's ``PRAGMA user_version``.
 :func:`ensure_schema` bootstraps a new database at
 :data:`CURRENT_SCHEMA_VERSION` and validates the version of existing ones.
-The v1-to-v2 data migration is added in Task 3.
+A v1 database is migrated to v2 by :func:`migrate_v1_to_v2`; a timestamped
+backup is taken via :func:`backup_database` before any mutation.
 """
 
 from __future__ import annotations
 
+import shutil
+import sqlite3
+from datetime import datetime
+from hashlib import sha256
 from pathlib import Path
 
+from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
-from sqlmodel import SQLModel
+from sqlmodel import Session, SQLModel
+
+from primut.io.models import Plasmid, Variant
 
 CURRENT_SCHEMA_VERSION = 2
+
+#: Plasmid name assigned to variants whose ``wt_label`` is missing or unknown.
+IMPORTED_PLASMID_NAME = "Imported constructs"
 
 
 class SchemaVersionError(RuntimeError):
@@ -43,28 +54,239 @@ def set_schema_version(engine: Engine, version: int) -> None:
         conn.exec_driver_sql(f"PRAGMA user_version = {int(version)}")
 
 
+def _sequence_hash(sequence: str) -> str:
+    """Return the SHA-256 hex digest of an uppercased DNA sequence."""
+    return sha256(sequence.upper().encode("utf-8")).hexdigest()
+
+
+def _parse_timestamp(value: object) -> datetime:
+    """
+    Parse a v1 timestamp stored as ISO string or datetime.
+
+    :param value: the stored timestamp (``str``, ``datetime`` or ``None``).
+    :return: a :class:`~datetime.datetime`, or now() when unparseable.
+    """
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str) and value:
+        try:
+            return datetime.fromisoformat(value)
+        except ValueError:
+            return datetime.now()
+    return datetime.now()
+
+
+def _v1_tables(engine: Engine) -> set[str]:
+    """Return the set of table names present in the database."""
+    return set(inspect(engine).get_table_names())
+
+
+def _is_v1_database(engine: Engine, version: int) -> bool:
+    """
+    Decide whether an unversioned database is a v1 database.
+
+    Detection looks at the table shape: a leftover ``variant_v1`` marks a
+    partially completed migration; otherwise the v1 ``variant`` table must
+    exist and the v2 ``plasmid`` table must not.
+
+    :param engine: the engine to inspect.
+    :param version: the schema version read from the database.
+    :return: ``True`` when the database should be migrated from v1.
+    """
+    existing = _v1_tables(engine)
+    return version == 0 and ("variant_v1" in existing or ("variant" in existing and "plasmid" not in existing))
+
+
+def backup_database(db_path: Path) -> Path:
+    """
+    Copy the database file to a timestamped backup next to it.
+
+    :param db_path: the database file to back up.
+    :return: the path of the created backup file.
+    """
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup_path = db_path.with_name(f"{db_path.name}.bak-{timestamp}")
+    shutil.copy2(db_path, backup_path)
+    return backup_path
+
+
+def _read_v1_wildtypes(conn: sqlite3.Connection) -> list[tuple[str, str | None, datetime]]:
+    """Read v1 ``wildtypesequence`` rows as (name, dna, created_at)."""
+    cursor = conn.execute("SELECT name, dna, created_at FROM wildtypesequence ORDER BY id")
+    return [
+        (str(name), dna if isinstance(dna, str) else None, _parse_timestamp(created_at))
+        for name, dna, created_at in cursor.fetchall()
+    ]
+
+
+class _V1VariantRow:
+    """One row of the v1 ``variant_v1`` table."""
+
+    __slots__ = ("created_at", "dna", "id", "label", "modified_at", "mutations", "wt_label")
+
+    def __init__(self, row: tuple[object, ...]) -> None:
+        self.id = row[0]
+        self.created_at = _parse_timestamp(row[1])
+        modified_at = row[2]
+        self.modified_at = None if modified_at is None else _parse_timestamp(modified_at)
+        self.label = str(row[3]) if row[3] is not None else ""
+        self.mutations = str(row[4]) if row[4] is not None else ""
+        self.dna: str | None = row[5] if isinstance(row[5], str) else None
+        self.wt_label: str | None = row[6] if isinstance(row[6], str) else None
+
+
+def _read_v1_variants(conn: sqlite3.Connection) -> list[_V1VariantRow]:
+    """Read v1 ``variant_v1`` rows as typed row objects."""
+    cursor = conn.execute(
+        "SELECT id, created_at, modified_at, label, mutations, dna, wt_label FROM variant_v1 ORDER BY id"
+    )
+    return [_V1VariantRow(row) for row in cursor.fetchall()]
+
+
+def migrate_v1_to_v2(engine: Engine, db_path: Path) -> None:
+    """
+    Migrate a v1 database to schema v2.
+
+    The old ``variant`` table lacks the v2 columns, so it is renamed to
+    ``variant_v1`` and the new v2 tables are created from the SQLModel
+    metadata; rows are then copied over. The legacy ``wildtypesequence``
+    table is kept for legacy imports, its rows are additionally copied into
+    :class:`~primut.io.models.Plasmid`. A partially completed migration
+    (leftover ``variant_v1``) is resumed by re-copying from it.
+
+    :param engine: the engine pointing at the v1 database.
+    :param db_path: the database file path (accepted for the public interface;
+        the rows are read through the engine).
+    """
+    del db_path
+    with engine.begin() as conn:
+        tables = _v1_tables(engine)
+        if "variant" in tables and "variant_v1" not in tables:
+            conn.exec_driver_sql("ALTER TABLE variant RENAME TO variant_v1")
+        elif "variant" in tables:
+            # Partial run: both tables exist; recopy from variant_v1.
+            conn.exec_driver_sql("DELETE FROM variant")
+
+    # Create the v2 tables (new variant, plasmid, ...); create_all is
+    # a no-op for tables that already exist.
+    SQLModel.metadata.create_all(engine)
+
+    with engine.connect() as conn:
+        sqlite = conn.connection.driver_connection
+        if sqlite is None:
+            msg = "engine has no underlying DBAPI connection"
+            raise RuntimeError(msg)
+        wt_rows = _read_v1_wildtypes(sqlite)
+        variant_rows = _read_v1_variants(sqlite)
+
+    with Session(engine, expire_on_commit=False) as session:
+        wt_to_plasmid: dict[str, int] = {}
+        for name, dna, created_at in wt_rows:
+            sequence = dna or ""
+            plasmid = Plasmid(
+                name=name,
+                sequence=sequence,
+                topology="linear",
+                source="legacy",
+                sequence_hash=_sequence_hash(sequence),
+                revision=1,
+                is_reference=True,
+                created_at=created_at,
+            )
+            session.add(plasmid)
+            session.flush()
+            if plasmid.id is None:
+                msg = f"plasmid {name!r} has no id after flush"
+                raise RuntimeError(msg)
+            wt_to_plasmid[name] = plasmid.id
+
+        imported_id: int | None = None
+
+        def imported_plasmid_id(dna: str | None) -> int:
+            """
+            Return the id of the shared "Imported constructs" plasmid.
+
+            Created on first use with the first variant's DNA (or an empty
+            sequence), then reused for all unresolvable variants.
+
+            :param dna: the variant's DNA, used only on creation.
+            :return: the plasmid's id.
+            """
+            nonlocal imported_id
+            if imported_id is None:
+                sequence = dna or ""
+                imported = Plasmid(
+                    name=IMPORTED_PLASMID_NAME,
+                    sequence=sequence,
+                    topology="linear",
+                    source="legacy-import",
+                    sequence_hash=_sequence_hash(sequence),
+                    revision=1,
+                    is_reference=False,
+                )
+                session.add(imported)
+                session.flush()
+                if imported.id is None:
+                    msg = "imported plasmid has no id after flush"
+                    raise RuntimeError(msg)
+                imported_id = imported.id
+            return imported_id
+
+        for row in variant_rows:
+            if row.wt_label in wt_to_plasmid:
+                plasmid_id = wt_to_plasmid[row.wt_label]
+            else:
+                # Missing/unknown wild type: every migrated variant still
+                # needs a plasmid (spec §10.7).
+                plasmid_id = imported_plasmid_id(row.dna)
+            variant = Variant(
+                label=row.label,
+                plasmid_id=plasmid_id,
+                mutations=row.mutations,
+                dna=row.dna,
+                sequence_hash=_sequence_hash(row.dna or ""),
+                status="achieved",
+                verification="none",
+                origin="databank",
+                wt_label=row.wt_label,
+                created_at=row.created_at,
+                modified_at=row.modified_at,
+            )
+            session.add(variant)
+            session.flush()
+
+        # The copy succeeded; only now is the v1 table dropped.
+        session.execute(text("DROP TABLE variant_v1"))
+        session.commit()
+
+
 def ensure_schema(engine: Engine, db_path: Path | None = None) -> None:
     """
     Ensure the database schema matches :data:`CURRENT_SCHEMA_VERSION`.
 
-    A new (version 0) database is created at the current version. A database
-    older than the current version needs a data migration; until that
-    migration exists, a :class:`SchemaVersionError` is raised. A database
-    newer than the current version is rejected.
+    A new (version 0) database is created at the current version. A v1
+    database is migrated to v2 after a timestamped backup is taken. A
+    database newer than the current version is rejected.
 
     :param engine: the engine whose schema to ensure.
-    :param db_path: the database file path (unused for now, kept for the
-        v1 migration which reads the file for backup).
+    :param db_path: the database file path, required for v1 migration
+        (used to create the timestamped backup).
     """
-    del db_path
     version = get_schema_version(engine)
     if version > CURRENT_SCHEMA_VERSION:
         raise SchemaVersionError(f"database schema version {version} is newer than supported {CURRENT_SCHEMA_VERSION}")
+    if _is_v1_database(engine, version):
+        if db_path is None:
+            raise SchemaVersionError("v1 database migration requires a file path")
+        backup_database(db_path)
+        migrate_v1_to_v2(engine, db_path)
+        set_schema_version(engine, CURRENT_SCHEMA_VERSION)
+        return
     if version == 0:
-        # v1 migration is added in Task 3; for now this is a new/empty database.
+        # New/empty database: bootstrap at the current version.
         SQLModel.metadata.create_all(engine)
         set_schema_version(engine, CURRENT_SCHEMA_VERSION)
         return
     SQLModel.metadata.create_all(engine)
     if version < CURRENT_SCHEMA_VERSION:
-        raise SchemaVersionError(f"database schema version {version} needs migration (Task 3)")
+        raise SchemaVersionError(f"database schema version {version} needs migration")
