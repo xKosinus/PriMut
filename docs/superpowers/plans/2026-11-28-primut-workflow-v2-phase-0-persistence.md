@@ -815,6 +815,8 @@ Key rules:
 - `create_plasmid` rejects empty names and invalid topology (`circular`/`linear`), and computes `sequence_hash`.
 - `create_revision` copies `name`, `description`, `source`, `is_reference`, and the omitted fields from the parent; sets `revision = parent.revision + 1`, `parent_plasmid_id = parent.id`, and a new hash if the sequence changed.
 - `is_referenced` queries `Variant.plasmid_id`, `MutagenesisPlan.base_plasmid_id`, and `CodingSequence.plasmid_id`.
+- `create_plasmid` rejects empty names and topology outside `circular`/`linear`, but **allows an empty sequence** for legacy/imported placeholders; do not add an empty-sequence rejection.
+- `update_plasmid_metadata` edits only `name`/`description` on any row. Referenced revisions remain immutable for `sequence`, `annotations_json`, and `topology`; those go through `create_revision`. Add/keep a test for metadata edits if useful.
 - `delete_plasmid` raises `ValueError("plasmid is referenced ...")` if `is_referenced` or any CDS exists; otherwise deletes the row.
 - `add_cds` validates `0 <= start < end <= len(plasmid.sequence)`; for circular plasmids it still requires `end <= len(sequence)` (origin-spanning CDS is represented by segments in the editor, not here).
 - `set_target_cds` clears `is_target` on all CDS rows of the plasmid, then sets it on the chosen row; returns `None` if the CDS does not belong to the plasmid.
@@ -840,6 +842,7 @@ git commit -m "feat(db): add plasmid and CDS repository"
 **Files:**
 - Create: `src/primut/io/variant_io.py`
 - Modify: `src/primut/io/databank_io.py`
+- Modify: `tests/test_plasmid_io.py` (replace the direct `Variant` insert in `test_referenced_plasmid_cannot_be_deleted` with `variant_io.add_variant`)
 - Test: `tests/test_variant_io.py`
 - Keep passing: `tests/test_databank_io.py`
 
@@ -955,6 +958,7 @@ Rules:
 - `archive_variants` sets `status="abandoned"` and returns the count.
 - `apply_undo` keeps the existing whole-databank restore behaviour; it must preserve `plasmid_id` by resolving the label to its existing row. If a label no longer exists, use the imported placeholder.
 - `databank_io.py` imports and re-exports all public functions from `variant_io`; keep the module docstring and `_undo_stack` behaviour in `variant_io`.
+- Update `tests/test_plasmid_io.py::test_referenced_plasmid_cannot_be_deleted` to use `variant_io.add_variant` instead of its temporary direct `Variant` insert; this removes the Task 4 bridge now that the real repository exists.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
