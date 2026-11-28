@@ -182,3 +182,35 @@ def test_create_version_without_current_version_row_raises(engine: Engine) -> No
         session.add(row)
     with pytest.raises(ValueError, match="plan"):
         plan_io.create_version(engine, plan.id or 0, reason="amend")
+
+
+def test_create_amendment_links_versions(engine: Engine) -> None:
+    plasmid, cds = _setup(engine)
+    plan = plan_io.create_plan(engine, name="p", base_plasmid_id=plasmid.id or 0, target_cds_id=cds.id or 0)
+    base = plan_io.get_version(engine, plan.id or 0, 1)
+    new = plan_io.create_version(engine, plan.id or 0, reason="amend")
+    amendment = plan_io.create_amendment(
+        engine,
+        plan_id=plan.id or 0,
+        base_version_id=base.id or 0,
+        new_version_id=new.id or 0,
+        retained_mutations="K2N",
+        abandoned_mutations="L58A",
+        reason="L58A not present",
+    )
+    assert amendment.new_version_id == new.id
+    assert plan_io.list_amendments(engine, plan.id or 0) == [amendment]
+
+
+def test_amendment_rejects_version_from_other_plan(engine: Engine) -> None:
+    plasmid, cds = _setup(engine)
+    first = plan_io.create_plan(engine, name="a", base_plasmid_id=plasmid.id or 0, target_cds_id=cds.id or 0)
+    second = plan_io.create_plan(engine, name="b", base_plasmid_id=plasmid.id or 0, target_cds_id=cds.id or 0)
+    other_version = plan_io.get_version(engine, second.id or 0, 1)
+    with pytest.raises(ValueError, match="plan"):
+        plan_io.create_amendment(
+            engine,
+            plan_id=first.id or 0,
+            base_version_id=other_version.id or 0,
+            new_version_id=other_version.id or 0,
+        )

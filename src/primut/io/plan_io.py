@@ -18,6 +18,7 @@ from sqlalchemy.engine import Engine
 from sqlmodel import select
 
 from primut.io.db import (
+    Amendment,
     CodingSequence,
     MutagenesisPlan,
     PlanStep,
@@ -598,3 +599,97 @@ def get_outcome(engine: Engine, step_id: int) -> StepOutcome | None:
             .order_by(cast("Column[int | None]", StepOutcome.id).desc())
             .limit(1)
         ).first()
+
+
+def create_amendment(
+    engine: Engine,
+    *,
+    plan_id: int,
+    base_version_id: int,
+    new_version_id: int,
+    failed_step_id: int | None = None,
+    restart_variant_id: int | None = None,
+    retained_mutations: str = "",
+    abandoned_mutations: str = "",
+    reason: str = "",
+) -> Amendment:
+    """
+    Record an amendment: a new plan version created from a base version.
+
+    Validates that both versions belong to the plan, that they are different
+    versions, that the failed step (if given) belongs to the base version, and
+    that the restart variant (if given) exists. The retained and abandoned
+    mutations are canonicalised. No version is created here; the caller is
+    expected to have created the new version first.
+
+    :param engine: the database engine.
+    :param plan_id: the plan being amended.
+    :param base_version_id: id of the version the amendment branches from.
+    :param new_version_id: id of the new version the amendment points to.
+    :param failed_step_id: optional id of the step that failed, on the base version.
+    :param restart_variant_id: optional id of the variant to restart from.
+    :param retained_mutations: mutations kept across the amendment (canonicalised).
+    :param abandoned_mutations: mutations dropped by the amendment (canonicalised).
+    :param reason: free-form reason for the amendment.
+    :return: the new :class:`Amendment` row.
+    :raises ValueError: if the plan, either version, the failed step, or the
+        restart variant does not exist or does not belong to the given plan or
+        base version, or if the two versions are the same.
+    """
+    with get_session(engine) as session:
+        if session.get(MutagenesisPlan, plan_id) is None:
+            msg = f"plan {plan_id} not found"
+            raise ValueError(msg)
+        base = session.get(PlanVersion, base_version_id)
+        if base is None or base.plan_id != plan_id:
+            msg = f"base version {base_version_id} not found on plan {plan_id}"
+            raise ValueError(msg)
+        new_version = session.get(PlanVersion, new_version_id)
+        if new_version is None or new_version.plan_id != plan_id:
+            msg = f"new version {new_version_id} not found on plan {plan_id}"
+            raise ValueError(msg)
+        if base_version_id == new_version_id:
+            msg = f"base and new version must differ, both are {base_version_id}"
+            raise ValueError(msg)
+        if failed_step_id is not None:
+            step = session.get(PlanStep, failed_step_id)
+            if step is None or step.plan_version_id != base_version_id:
+                msg = f"failed step {failed_step_id} not found on base version {base_version_id}"
+                raise ValueError(msg)
+        if restart_variant_id is not None and session.get(Variant, restart_variant_id) is None:
+            msg = f"restart variant {restart_variant_id} not found"
+            raise ValueError(msg)
+        amendment = Amendment(
+            plan_id=plan_id,
+            base_version_id=base_version_id,
+            new_version_id=new_version_id,
+            failed_step_id=failed_step_id,
+            restart_variant_id=restart_variant_id,
+            retained_mutations=canonical_mutations(retained_mutations),
+            abandoned_mutations=canonical_mutations(abandoned_mutations),
+            reason=reason,
+        )
+        session.add(amendment)
+        session.flush()
+        return amendment
+
+
+def list_amendments(engine: Engine, plan_id: int) -> list[Amendment]:
+    """
+    List the amendments of a plan, oldest first.
+
+    :param engine: the database engine.
+    :param plan_id: the plan id.
+    :return: the plan's :class:`Amendment` records, ordered by creation time.
+    """
+    with get_session(engine) as session:
+        return list(
+            session.exec(
+                select(Amendment)
+                .where(Amendment.plan_id == plan_id)
+                .order_by(
+                    cast("Column[datetime]", Amendment.created_at),
+                    cast("Column[int | None]", Amendment.id),
+                )
+            ).all()
+        )
