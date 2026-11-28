@@ -89,7 +89,10 @@ class PlasmidDocument(BaseModel):
         if isinstance(annotation, Mapping):
             annotation = dict(annotation)
             name = annotation.pop("__type__", "Annotation")
-            cls_ = ANNOTATION_CLASSES.get(name, Annotation)
+            cls_ = ANNOTATION_CLASSES.get(name)
+            if cls_ is None:
+                msg = f"unknown annotation type {name!r}; expected one of {sorted(ANNOTATION_CLASSES)}"
+                raise ValueError(msg)
             return cls_.model_validate(annotation)
         return annotation
 
@@ -210,12 +213,20 @@ class PlasmidDocument(BaseModel):
         Return a new document with the annotation ``annotation_id`` updated.
 
         Only the fields present in ``changes`` are replaced; the result is
-        re-validated against the sequence.
+        re-validated against the sequence. Changing ``id`` is allowed only to
+        an id not used by another annotation (a unique rename); reusing one
+        raises ``ValueError``.
         """
         existing = self.get_annotation(annotation_id)
         if existing is None:
             msg = f"no annotation with ID {annotation_id!r}"
             raise KeyError(msg)
+        new_id = changes.get("id", annotation_id)
+        if new_id != annotation_id and any(
+            annotation.id == new_id for annotation in self.annotations if annotation.id != annotation_id
+        ):
+            msg = f"annotation ID {new_id!r} is already in use"
+            raise ValueError(msg)
         updated = type(existing).model_validate({**existing.model_dump(), **changes})
         return self._replace_annotations(
             [updated if annotation.id == annotation_id else annotation for annotation in self.annotations]

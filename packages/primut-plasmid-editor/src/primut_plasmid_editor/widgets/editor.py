@@ -95,6 +95,10 @@ class PlasmidEditorWidget(QWidget):
         self._toolbar.undoRequested.connect(self.undo)
         self._toolbar.redoRequested.connect(self.redo)
 
+        # Surface every status message (file open/save results, edit errors) in
+        # the embedded status bar, not just on the signal.
+        self.statusMessage.connect(self._status.set_message)
+
         self._refresh_views()
         self._refresh_toolbar()
         self._refresh_status()
@@ -122,11 +126,13 @@ class PlasmidEditorWidget(QWidget):
 
     # -------------------------------------------------------------- document
 
-    def set_document(self, document: PlasmidDocument, read_only: bool = False) -> None:
+    def set_document(self, document: PlasmidDocument, *, read_only: bool = False) -> None:
         """
         Replace the document and its undo history.
 
-        ``read_only`` also sets the read-only flag. Emits ``documentChanged``.
+        ``read_only`` also sets the read-only flag. The previous selection is
+        cleared and all views are refreshed with the new document and the
+        empty selection. Emits ``documentChanged``.
         """
         self._document = document
         self._stack = UndoStack(document)
@@ -160,8 +166,23 @@ class PlasmidEditorWidget(QWidget):
         self.selectionChanged.emit(self._selection)
 
     def select_range(self, start: int, end: int) -> None:
-        """Set the selection to the half-open range ``start .. end - 1``."""
-        self._selection = Selection(start, end)
+        """
+        Set the selection to the half-open range ``start .. end - 1``.
+
+        Both bounds are clamped into ``[0, len(sequence)]``. The drag order is
+        kept (``start > end`` stays a wrapping selection for circular maps);
+        fully out-of-range bounds collapse to a zero-length selection at the
+        nearest sequence edge.
+        """
+        length = len(self._document.sequence) if self._document is not None else 0
+        clamped_start = min(max(start, 0), length)
+        clamped_end = min(max(end, 0), length)
+        # A range entirely outside the sequence collapses to a zero-length
+        # selection at the nearest edge (its two clamped bounds would otherwise
+        # read as a full-length selection).
+        if min(start, end) > length or max(start, end) < 0:
+            clamped_start = clamped_end
+        self._selection = Selection(clamped_start, clamped_end)
         self._refresh_views()
         self._refresh_status()
         self.selectionChanged.emit(self._selection)

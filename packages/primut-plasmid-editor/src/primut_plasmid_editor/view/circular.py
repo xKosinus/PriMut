@@ -55,12 +55,12 @@ def selection_arc_span(start: int, end: int, length: int) -> float:
     Return the clockwise span (degrees) a circular ``Selection`` covers.
 
     A wrapping selection (``start > end``) covers the remainder past the end of
-    the sequence. A full-length selection (``end - start == length`` or
-    ``start == end`` with ``length > 0``) covers the whole ring (360 degrees).
+    the sequence. A full-length selection covers the whole ring (360 degrees);
+    a zero-length selection (``start == end``) covers nothing.
     """
     if length <= 0:
         return 0.0
-    if end - start == length or (start == end and length > 0):
+    if end - start == length:
         return 360.0
     start_angle = 360.0 * start / length
     end_angle = 360.0 * end / length
@@ -83,8 +83,9 @@ class CircularMapView(QWidget):
         self._selection: Selection | None = None
 
     def set_document(self, document: PlasmidDocument) -> None:
-        """Replace the displayed document and repaint."""
+        """Replace the displayed document, clear the selection, and repaint."""
         self._document = document
+        self._selection = None
         self.update()
 
     def set_theme(self, theme: EditorTheme) -> None:

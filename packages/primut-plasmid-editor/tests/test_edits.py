@@ -141,3 +141,35 @@ def test_insert_at_primer_right_edge_unchanged() -> None:
     assert isinstance(primer, PrimerAnnotation)
     assert primer.binding_site == Segment(4, 7)
     assert primer.sequence == "ATG"
+
+
+def test_replace_across_a_join_rebuilds_multi_segment_annotation() -> None:
+    doc = PlasmidDocument.from_sequence("p", "ATGAAATAGAAATAG").add_annotation(
+        Annotation(id="f", name="f", kind="feature", segments=[Segment(2, 5), Segment(8, 12)])
+    )
+    # Replace across the gap [5,8): both parts survive [2,5) and [6,9), become
+    # adjacent after the right part shifts left by 3 (5 bases in, 2 out), and
+    # coalesce into the single segment [2,9) covering the original 7 bp.
+    result = ReplaceRange(4, 9, "GG").apply(doc)
+    assert result.sequence == "ATGAGGAAATAG"
+    annotation = result.get_annotation("f")
+    assert annotation is not None
+    assert [(segment.start, segment.end) for segment in annotation.segments] == [(2, 9)]
+
+
+def test_undo_after_replace_restores_annotations() -> None:
+    doc = (
+        PlasmidDocument.from_sequence("p", "ATGAAATAGAAATAG")
+        .add_annotation(Annotation(id="f", name="f", kind="feature", segments=[Segment(2, 6)]))
+        .add_annotation(_primer())
+    )
+    stack = UndoStack(doc)
+    stack.execute(ReplaceRange(3, 5, "TTT"))
+    assert stack.document.sequence != doc.sequence
+    restored = stack.undo()
+    assert restored.sequence == doc.sequence
+    assert restored.annotations == doc.annotations
+    assert restored.get_annotation("f").segments == [Segment(2, 6)]  # type: ignore[union-attr]
+    primer = restored.get_annotation("pr")
+    assert isinstance(primer, PrimerAnnotation)
+    assert primer.binding_site == Segment(4, 7)

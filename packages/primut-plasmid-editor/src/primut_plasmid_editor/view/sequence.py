@@ -58,8 +58,9 @@ class SequenceView(QWidget):
         self.setMinimumHeight(self.ROW_HEIGHT)
 
     def set_document(self, document: PlasmidDocument) -> None:
-        """Replace the displayed document, refresh the height hint, and repaint."""
+        """Replace the displayed document, clear the selection and caret, and repaint."""
         self._document = document
+        self._selection = None
         self._caret = -1
         self.setMinimumHeight(self.minimum_height_for(len(document.sequence)))
         self.update()

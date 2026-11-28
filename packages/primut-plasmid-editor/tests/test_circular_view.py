@@ -72,3 +72,21 @@ def test_selection_full_length_covers_whole_ring(qapp: QApplication) -> None:
     assert selection_arc_span(0, 100, 100) == 360.0
     # A plain non-wrapping selection is unchanged: 20 -> 50 covers 30 positions = 108 degrees.
     assert selection_arc_span(20, 50, 100) == 108.0
+
+
+def test_set_document_clears_stale_selection(qapp: QApplication) -> None:
+    first = PlasmidDocument.from_sequence("a", "A" * 100)
+    second = PlasmidDocument.from_sequence("b", "C" * 50)
+    view = CircularMapView()
+    view.resize(400, 400)
+    view.set_document(first)
+    view.set_selection(Selection(10, 40))
+    assert view._selection is not None
+    view.set_document(second)
+    assert view._selection is None
+
+
+def test_full_length_selection_span_rules() -> None:
+    assert selection_arc_span(10, 110, 100) == 360.0
+    # A zero-length selection covers nothing; the dead full-ring branch is gone.
+    assert selection_arc_span(30, 30, 100) == 0.0

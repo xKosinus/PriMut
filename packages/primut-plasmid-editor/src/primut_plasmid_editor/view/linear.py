@@ -99,8 +99,9 @@ class LinearMapView(QWidget):
         self._selection: Selection | None = None
 
     def set_document(self, document: PlasmidDocument) -> None:
-        """Replace the displayed document and repaint."""
+        """Replace the displayed document, clear the selection, and repaint."""
         self._document = document
+        self._selection = None
         self.update()
 
     def set_theme(self, theme: EditorTheme) -> None:
@@ -212,7 +213,9 @@ class LinearMapView(QWidget):
             x = geometry.x_for(position)
             painter.setPen(QPen(theme.axis, 1.0))
             painter.drawLine(QPointF(x, _RULER_TOP), QPointF(x, _RULER_BOTTOM))
-            if x1 - x >= 14.0 or x - x0 >= 14.0:
+            # Label only when the label box fits between the ruler ends, so an
+            # edge label never runs past the plot.
+            if x - x0 >= 25 and x1 - x >= 25:
                 painter.setPen(theme.foreground)
                 label = f"{position}"
                 if length >= 1000:

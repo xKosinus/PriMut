@@ -4,7 +4,9 @@ import pytest
 from primut_plasmid_editor.model.annotations import Annotation, Segment
 from primut_plasmid_editor.model.document import PlasmidDocument
 from primut_plasmid_editor.model.selection import Selection
+from primut_plasmid_editor.render.palette import EditorTheme
 from primut_plasmid_editor.view.linear import _ARROW_SIZE, _CDS_BOTTOM, LinearMapView, _bar_arrow_points, _track_for_y
+from PySide6.QtCore import QRectF
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 
@@ -116,3 +118,38 @@ def test_bar_arrow_points_base_is_size_inside() -> None:
     minus = _bar_arrow_points(x0, x1, mid, -1, _ARROW_SIZE)
     assert {px for px, _ in plus} == {x1, x1 - _ARROW_SIZE}
     assert {px for px, _ in minus} == {x0, x0 + _ARROW_SIZE}
+
+
+def test_set_document_clears_stale_selection(qapp: QApplication) -> None:
+    view = LinearMapView()
+    view.resize(600, 200)
+    view.set_document(PlasmidDocument.from_sequence("a", "A" * 100, topology="linear"))
+    view.set_selection(Selection(10, 40))
+    assert view._selection is not None
+    view.set_document(PlasmidDocument.from_sequence("b", "C" * 60, topology="linear"))
+    assert view._selection is None
+
+
+def test_ruler_edge_labels_need_room_on_both_sides(qapp: QApplication) -> None:
+    # 500 bp in a 660 px widget: 6 px per base, so the 25 px label half-width is
+    # not available at either edge tick (x0 and x1); the inner ticks are labelled.
+    doc = PlasmidDocument.from_sequence("p", "A" * 500, topology="linear")
+    view = LinearMapView()
+    view.resize(660, 200)
+    view.set_document(doc)
+    labels: list[tuple[float, str]] = []
+
+    class RecordingPainter:
+        def setPen(self, *_args: object) -> None: ...
+        def drawLine(self, *_args: object) -> None: ...
+        def drawText(self, rect: QRectF, _flags: object, text: str) -> None:
+            labels.append((rect.x() + rect.width() / 2, text))
+
+    geometry = view._geometry()
+    view._paint_ruler(RecordingPainter(), geometry, len(doc.sequence), EditorTheme())  # type: ignore[arg-type]
+    x0 = geometry.left
+    x1 = geometry.left + geometry.width
+    assert (x0, "0") not in labels
+    assert (x1, "500") not in labels
+    assert all(x0 + 25 <= x <= x1 - 25 for x, _ in labels)
+    assert labels

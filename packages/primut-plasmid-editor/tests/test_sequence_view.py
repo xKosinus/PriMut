@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from primut_plasmid_editor.model.document import PlasmidDocument
+from primut_plasmid_editor.model.selection import Selection
 from primut_plasmid_editor.view import sequence as sequence_view
 from primut_plasmid_editor.view.sequence import SequenceView
 from PySide6.QtGui import QImage
@@ -56,3 +57,15 @@ def test_click_in_row_one_first_base_maps_to_index_60(qapp: QApplication) -> Non
     view.caretMoved.connect(positions.append)
     view._move_caret_to(sequence_view._LEFT, sequence_view._TOP + SequenceView.ROW_HEIGHT + 5)
     assert positions == [60]
+
+
+def test_set_document_clears_stale_selection_and_caret(qapp: QApplication) -> None:
+    view = SequenceView()
+    view.resize(800, 300)
+    view.set_document(PlasmidDocument.from_sequence("a", "A" * 120))
+    view.set_selection(Selection(10, 40))
+    view.set_caret(10)
+    assert view._selection == Selection(10, 40)
+    view.set_document(PlasmidDocument.from_sequence("b", "C" * 60))
+    cleared: tuple[Selection | None, int] = (view._selection, view._caret)
+    assert cleared == (None, -1)

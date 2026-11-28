@@ -3,7 +3,12 @@ from __future__ import annotations
 import struct
 from pathlib import Path
 
+import pytest
+from primut_plasmid_editor import EditorTheme
+from primut_plasmid_editor.io import open_document, save_document
 from primut_plasmid_editor.io.genbank import read_genbank
+from primut_plasmid_editor.model.document import PlasmidDocument
+from primut_plasmid_editor.model.selection import Selection
 from primut_plasmid_editor.widgets.editor import PlasmidEditorWidget
 from PySide6.QtWidgets import QApplication
 
@@ -76,3 +81,134 @@ def test_editor_snapgene_imports_read_only(qapp: QApplication, tmp_path: Path) -
 
     editor.open_file(FIXTURE)
     assert editor.read_only is False
+
+
+def test_set_document_read_only_is_keyword_only(qapp: QApplication) -> None:
+    editor = PlasmidEditorWidget()
+    editor.set_document(PlasmidDocument.from_sequence("p", "ATGAAATAG"), read_only=True)
+    assert editor.read_only is True
+    with pytest.raises(TypeError):
+        editor.set_document(PlasmidDocument.from_sequence("p", "ATGAAATAG"), True)  # type: ignore[call-arg]
+
+
+def test_bad_open_file_surfaces_failure_in_status_bar(qapp: QApplication, tmp_path: Path) -> None:
+    editor = PlasmidEditorWidget()
+    assert editor.open_file(FIXTURE) is True
+    assert "Opened" in editor._status._message.text()
+
+    missing = tmp_path / "missing.gb"
+    assert editor.open_file(missing) is False
+    message = editor._status._message.text()
+    assert "Failed to open" in message
+    assert str(missing) in message
+    assert "Opened" not in message
+
+
+def test_bad_save_file_surfaces_failure_in_status_bar(qapp: QApplication, tmp_path: Path) -> None:
+    editor = PlasmidEditorWidget()
+    editor.open_file(FIXTURE)
+    # A .dna target is refused by save_document; the error must reach the status bar.
+    assert editor.save_file(tmp_path / "x.dna") is False
+    assert "SnapGene export is not supported" in editor._status._message.text()
+
+
+def test_toolbar_undo_redo_state_tracks_stack(qapp: QApplication) -> None:
+    editor = PlasmidEditorWidget()
+    editor.open_file(FIXTURE)
+    toolbar = editor._toolbar
+    assert toolbar.undo_action.isEnabled() is False
+    assert toolbar.redo_action.isEnabled() is False
+
+    editor.delete_range(3, 6)
+    assert toolbar.undo_action.isEnabled() is True
+    assert toolbar.redo_action.isEnabled() is False
+
+    editor.undo()
+    assert toolbar.undo_action.isEnabled() is False
+    assert toolbar.redo_action.isEnabled() is True
+
+    editor.redo()
+    assert toolbar.undo_action.isEnabled() is True
+    assert toolbar.redo_action.isEnabled() is False
+
+
+def test_successful_save_emits_save_requested_with_path(qapp: QApplication, tmp_path: Path) -> None:
+    editor = PlasmidEditorWidget()
+    editor.open_file(FIXTURE)
+    written: list[object] = []
+    editor.saveRequested.connect(written.append)
+    target = tmp_path / "saved.gb"
+    assert editor.save_file(target, fmt="genbank") is True
+    assert written == [target]
+    assert "Saved" in editor._status._message.text()
+
+
+def test_set_document_clears_stale_selection_in_widget_and_views(qapp: QApplication) -> None:
+    editor = PlasmidEditorWidget()
+    editor.resize(900, 600)
+    editor.set_document(PlasmidDocument.from_sequence("a", "A" * 100))
+    editor.select_range(10, 40)
+    assert editor._selection == Selection(10, 40)
+
+    editor.set_document(PlasmidDocument.from_sequence("b", "C" * 60))
+    selections = (
+        editor._selection,
+        editor._circular_view._selection,
+        editor._linear_view._selection,
+        editor._sequence_view._selection,
+    )
+    assert selections == (None, None, None, None)
+
+
+def test_select_range_clamps_out_of_range_bounds(qapp: QApplication) -> None:
+    editor = PlasmidEditorWidget()
+    editor.set_document(PlasmidDocument.from_sequence("p", "A" * 100), read_only=True)
+    reported: list[object] = []
+    editor.selectionChanged.connect(reported.append)
+
+    editor.select_range(-5, 150)
+    assert editor._selection == Selection(0, 100)
+
+    # Drag order is kept for a wrapped circular-style drag.
+    editor.select_range(90, 10)
+    assert editor._selection == Selection(90, 10)
+
+    # Bounds above the sequence collapse to the end.
+    editor.select_range(150, 200)
+    assert editor._selection == Selection(100, 100)
+
+    # Bounds below zero collapse to the start.
+    editor.select_range(-20, -10)
+    assert editor._selection == Selection(0, 0)
+    assert reported[-1] == editor._selection
+
+
+def test_select_range_clamps_without_a_document(qapp: QApplication) -> None:
+    editor = PlasmidEditorWidget()
+    editor.select_range(5, 10)
+    assert editor._selection == Selection(0, 0)
+
+
+def test_open_document_dispatches_gbk_and_genbank_extensions(tmp_path: Path) -> None:
+    doc = PlasmidDocument.from_sequence("p", "ATGAAATAGATGAAA", topology="linear")
+    for extension in (".gbk", ".genbank"):
+        out = save_document(doc, tmp_path / f"p{extension}")
+        assert out.suffix == extension
+        reopened = open_document(out)
+        assert reopened.sequence == doc.sequence
+        assert reopened.name == "p"
+
+
+def test_open_document_reads_lowercase_fasta_file(tmp_path: Path) -> None:
+    path = tmp_path / "lower.fasta"
+    path.write_text(">lower\natgaaatag\n", encoding="utf-8")
+    doc = open_document(path)
+    assert doc.sequence == "ATGAAATAG"
+    assert doc.name == "lower"
+
+
+def test_editor_theme_is_exported_from_package_root() -> None:
+    from primut_plasmid_editor import __all__
+
+    assert "EditorTheme" in __all__
+    assert isinstance(EditorTheme(), EditorTheme)

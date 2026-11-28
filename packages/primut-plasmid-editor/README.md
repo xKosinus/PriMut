@@ -40,6 +40,7 @@ The editor imports without any PriMut dependency:
 
 ```python
 from primut_plasmid_editor import (
+    EditorTheme,
     PlasmidDocument,
     PlasmidEditorWidget,
     open_document,
@@ -70,8 +71,8 @@ read-only flag and is applied through the undo stack.
 ### Document and state
 
 - `document() -> PlasmidDocument | None` — the current document, or `None`.
-- `set_document(document, read_only=False)` — replace the document and its
-  undo history; emits `documentChanged`.
+- `set_document(document, *, read_only=False)` — replace the document and its
+  undo history (clearing the selection); emits `documentChanged`.
 - `set_read_only(read_only: bool)` — while set, edits are ignored.
 - `read_only: bool`, `can_undo: bool`, `can_redo: bool` — state properties.
 - `set_theme(theme: EditorTheme)` — apply a theme to all three views.
@@ -80,7 +81,7 @@ read-only flag and is applied through the undo stack.
 
 - `focus_position(position: int)` — move the caret to a zero-length selection.
 - `select_range(start: int, end: int)` — select the half-open range
-  `start .. end - 1`.
+  `start .. end - 1`, clamped into `[0, len(sequence)]` (drag order kept).
 
 ### Edits (all no-ops while read-only)
 
@@ -113,6 +114,23 @@ fmt=None)` dispatches by extension or explicit `fmt` (`"genbank"`, `"fasta"`,
 `"json"`). Saving to a `.dna` path raises `ValueError` (SnapGene export is not
 supported).
 
+Opening a file with more than one record raises `ValueError` ("file contains
+more than one record; multi-record import is not yet supported"); the
+multi-record chooser is Phase 2 scope.
+
+Writers derive a whitespace-free record id from the document name
+(whitespace runs become `_`, truncated to at most 16 characters, and the
+literal `plasmid` if nothing is left) and keep the full name as the record
+description. Saves are atomic: the target is replaced only after a complete
+write, so a failed save leaves an existing file untouched.
+
+**Join order limitation.** A multi-segment annotation stores its segments
+sorted by start position, and compound GenBank locations are read as sorted
+segments. A feature whose join crosses the origin (`join(240..300,1..60)`)
+therefore re-exports as a join of sorted segments: the biological join order
+(where the first part is not the leftmost one) is not preserved in Phase 1.
+Order-preserving joins are Phase 2 model work.
+
 ## Phase 1 scope
 
 Phase 1 delivers the editor foundation:
@@ -125,7 +143,7 @@ Phase 1 delivers the editor foundation:
 - GenBank, FASTA, native-JSON, and SnapGene (read-only) file I/O;
 - circular, linear, and sequence views with hit-testing and selection;
 - the embeddable `PlasmidEditorWidget` with toolbar and status bar;
-- a headless test suite (76 tests) that runs without a display.
+- a headless test suite (the editor test suite) that runs without a display.
 
 ## Phase 2 (out of scope here)
 

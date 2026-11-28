@@ -119,3 +119,32 @@ def test_json_round_trip_preserves_concrete_annotation_types() -> None:
     assert restored.revision == doc.revision
     assert restored.sequence_hash == doc.sequence_hash
     assert restored == doc
+
+
+def test_unknown_annotation_type_tag_is_rejected() -> None:
+    doc = _doc()
+    data = doc._to_data(doc.annotations)
+    data["annotations"] = [
+        {"id": "x", "name": "x", "segments": [{"start": 0, "end": 3}], "__type__": "NotARealAnnotation"}
+    ]
+    with pytest.raises(ValueError, match="unknown annotation type 'NotARealAnnotation'"):
+        PlasmidDocument.model_validate(data)
+
+
+def test_update_annotation_unique_rename_is_allowed() -> None:
+    doc = _doc().add_annotation(Annotation(id="f1", name="a", kind="feature", segments=[Segment(0, 3)]))
+    renamed = doc.update_annotation("f1", {"id": "f1-renamed"})
+    assert renamed.get_annotation("f1-renamed") is not None
+    assert renamed.get_annotation("f1") is None
+
+
+def test_update_annotation_rejects_duplicate_id() -> None:
+    doc = (
+        _doc()
+        .add_annotation(Annotation(id="f1", name="a", kind="feature", segments=[Segment(0, 3)]))
+        .add_annotation(Annotation(id="f2", name="b", kind="feature", segments=[Segment(3, 6)]))
+    )
+    with pytest.raises(ValueError, match="annotation ID 'f2' is already in use"):
+        doc.update_annotation("f1", {"id": "f2"})
+    # A non-id change on the same annotation still works.
+    assert doc.update_annotation("f1", {"name": "c"}).get_annotation("f1").name == "c"  # type: ignore[union-attr]
