@@ -100,3 +100,5 @@ def test_variant_without_wt_label_gets_imported_plasmid(tmp_path: Path) -> None:
         plasmid = session.get(Plasmid, v2.plasmid_id)
         assert plasmid is not None
         assert plasmid.name == "Imported constructs"
+        assert plasmid.sequence == ""
+        assert plasmid.source == "legacy-import"

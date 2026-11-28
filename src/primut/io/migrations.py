@@ -202,25 +202,24 @@ def migrate_v1_to_v2(engine: Engine, db_path: Path) -> None:
 
         imported_id: int | None = None
 
-        def imported_plasmid_id(dna: str | None) -> int:
+        def imported_plasmid_id() -> int:
             """
             Return the id of the shared "Imported constructs" plasmid.
 
-            Created on first use with the first variant's DNA (or an empty
-            sequence), then reused for all unresolvable variants.
+            Created on first use with an empty sequence (the actual sequence
+            belongs on the variant's ``dna``), then reused for all
+            unresolvable variants.
 
-            :param dna: the variant's DNA, used only on creation.
             :return: the plasmid's id.
             """
             nonlocal imported_id
             if imported_id is None:
-                sequence = dna or ""
                 imported = Plasmid(
                     name=IMPORTED_PLASMID_NAME,
-                    sequence=sequence,
+                    sequence="",
                     topology="linear",
                     source="legacy-import",
-                    sequence_hash=_sequence_hash(sequence),
+                    sequence_hash=_sequence_hash(""),
                     revision=1,
                     is_reference=False,
                 )
@@ -238,7 +237,7 @@ def migrate_v1_to_v2(engine: Engine, db_path: Path) -> None:
             else:
                 # Missing/unknown wild type: every migrated variant still
                 # needs a plasmid (spec §10.7).
-                plasmid_id = imported_plasmid_id(row.dna)
+                plasmid_id = imported_plasmid_id()
             variant = Variant(
                 label=row.label,
                 plasmid_id=plasmid_id,
