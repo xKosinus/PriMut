@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 
 import pytest
-from primut_plasmid_editor.model.annotations import Annotation, CDSAnnotation, Segment
+from primut_plasmid_editor.model.annotations import Annotation, CDSAnnotation, PrimerAnnotation, Segment
 from primut_plasmid_editor.model.document import PlasmidDocument
 from pydantic import ValidationError
 
@@ -25,6 +25,11 @@ def test_from_sequence_normalizes_and_hashes() -> None:
 def test_invalid_sequence_is_rejected() -> None:
     with pytest.raises(ValidationError):
         PlasmidDocument.from_sequence("bad", "ATG-XX")
+
+
+def test_from_sequence_rejects_empty_sequence_explicitly() -> None:
+    with pytest.raises(ValueError, match="empty"):
+        PlasmidDocument.from_sequence("p", "")
 
 
 def test_add_update_delete_annotation_returns_new_document() -> None:
@@ -87,3 +92,30 @@ def test_sequence_slice_zero_length_on_empty_placeholder() -> None:
     placeholder = PlasmidDocument(id="stub", name="stub")
     assert placeholder.sequence_slice(0, 0) == ""
     assert placeholder.sequence_slice(0, 0, circular=True) == ""
+
+
+def test_json_round_trip_preserves_concrete_annotation_types() -> None:
+    doc = (
+        _doc()
+        .add_annotation(PrimerAnnotation(id="p1", name="fwd", sequence="ATG", binding_site=Segment(0, 3)))  # type: ignore[call-arg]
+        .add_annotation(
+            CDSAnnotation(
+                id="c1",
+                name="cds",
+                segments=[Segment(0, 9)],
+                protein="MK*",
+                is_target=True,  # type: ignore[call-arg]
+            )
+        )
+    )
+    restored = PlasmidDocument.model_validate_json(doc.model_dump_json())
+
+    primer = restored.get_annotation("p1")
+    cds = restored.get_annotation("c1")
+    assert isinstance(primer, PrimerAnnotation)
+    assert isinstance(cds, CDSAnnotation)
+    assert cds.is_target is True  # type: ignore[union-attr]
+    assert cds.protein == "MK*"  # type: ignore[union-attr]
+    assert restored.revision == doc.revision
+    assert restored.sequence_hash == doc.sequence_hash
+    assert restored == doc

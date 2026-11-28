@@ -153,6 +153,9 @@ class PlasmidDocument(BaseModel):
         sequence is rejected. Any further ``kwargs`` are forwarded to the
         constructor.
         """
+        if not sequence:
+            msg = "sequence must not be empty"
+            raise ValueError(msg)
         return cls(
             id=name,
             name=name,
