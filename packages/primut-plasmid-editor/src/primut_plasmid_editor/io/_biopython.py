@@ -41,6 +41,9 @@ def location_to_segments(
     segments: list[Segment] = []
     for part in location.parts:
         segments.append(Segment(start=int(part.start), end=int(part.end)))
+    # Segments are normalized to ascending position order. For a join that
+    # crosses the origin, the biological join order is therefore not preserved
+    # in Phase 1: the feature exports as a join of sorted segments.
     segments.sort(key=lambda segment: segment.start)
     return segments, strand
 

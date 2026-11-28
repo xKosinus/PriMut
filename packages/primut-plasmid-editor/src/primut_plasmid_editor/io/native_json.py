@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from primut_plasmid_editor.io._atomic import atomic_write_path
 from primut_plasmid_editor.model.document import PlasmidDocument
 
 
@@ -27,12 +28,14 @@ def write_native(document: PlasmidDocument, path: str | Path) -> Path:
     """
     Write ``document`` as native JSON to ``path``, creating parent directories.
 
-    Returns the written path.
+    The write is atomic: the file is replaced only once it has been written
+    completely, so a failed save leaves any existing file untouched. Returns
+    the written path.
     """
     target = Path(path)
-    if target.parent != target:
-        target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(document_to_json(document), encoding="utf-8")
+    text = document_to_json(document)
+    with atomic_write_path(target) as temp:
+        temp.write_text(text, encoding="utf-8")
     return target
 
 

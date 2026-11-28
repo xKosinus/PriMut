@@ -18,6 +18,7 @@ from Bio.Seq import Seq
 from Bio.SeqFeature import CompoundLocation, SeqFeature, SimpleLocation
 from Bio.SeqRecord import SeqRecord
 
+from primut_plasmid_editor.io._atomic import MULTI_RECORD_MESSAGE, atomic_write_path, sanitize_record_id
 from primut_plasmid_editor.io._biopython import annotation_for_feature
 from primut_plasmid_editor.model.annotations import Annotation, CDSAnnotation, PrimerAnnotation
 from primut_plasmid_editor.model.document import PlasmidDocument, Topology, _sequence_hash
@@ -31,9 +32,15 @@ def read_genbank(path: str | Path) -> PlasmidDocument:
     onto the editor's 0-based half-open segments; compound locations become
     ordered segments. ``CDS`` and ``primer_bind`` features become
     ``CDSAnnotation``/``PrimerAnnotation``; all other features become generic
-    ``Annotation`` entries.
+    ``Annotation`` entries. A multi-record file raises ``ValueError`` (the
+    multi-record chooser is not part of Phase 1).
     """
-    record = SeqIO.read(str(path), "genbank")
+    try:
+        record = SeqIO.read(str(path), "genbank")
+    except ValueError as exc:
+        if "more than one record" in str(exc).lower():
+            raise ValueError(MULTI_RECORD_MESSAGE) from exc
+        raise
     topology: Topology = "circular" if "circular" in record.annotations.get("topology", "") else "linear"
     sequence = str(record.seq).upper()
     # The GenBank ``source`` feature spans the whole record and carries no
@@ -111,19 +118,23 @@ def write_genbank(document: PlasmidDocument, path: str | Path) -> Path:
     """
     Write ``document`` as a GenBank record to ``path``.
 
-    The record carries the document's name, description, topology and
-    molecule type; annotations are written in document order, with primer
-    features carrying a ``/sequence`` qualifier. Returns the written path.
+    The record carries a sanitized record id (whitespace-free, at most 16
+    characters; see :func:`sanitize_record_id`) with the document's name kept
+    as the description, its topology and molecule type; annotations are
+    written in document order, with primer features carrying a ``/sequence``
+    qualifier. The write is atomic: the file is replaced only once it has been
+    written completely. Returns the written path.
     """
     features = [_feature_for_annotation(annotation) for annotation in document.annotations]
     record = SeqRecord(
         Seq(document.sequence),
-        id=document.name,
-        name=document.name,
+        id=sanitize_record_id(document.name),
+        name=sanitize_record_id(document.name),
         description=document.description or document.name,
         annotations={"molecule_type": "DNA", "topology": document.topology},
         features=features,
     )
     target = Path(path)
-    SeqIO.write([record], target, "genbank")
+    with atomic_write_path(target) as temp:
+        SeqIO.write([record], temp, "genbank")
     return target
