@@ -35,6 +35,22 @@ def test_archive_hides_note(engine: Engine) -> None:
     assert archived[0].archived is True
 
 
+def test_update_note_only_changes_supplied_fields(engine: Engine) -> None:
+    note = note_io.add_note(engine, subject_type="variant", subject_id="1", body="original", tags="a,b", pinned=True)
+    updated = note_io.update_note(engine, note.id or 0, body="changed")
+    assert updated is not None
+    assert updated.body == "changed"
+    assert updated.tags == "a,b"
+    assert updated.pinned is True
+    assert updated.modified_at is not None
+
+
+def test_int_subject_id_is_stored_as_string(engine: Engine) -> None:
+    note = note_io.add_note(engine, subject_type="variant", subject_id=42, body="clone 5")
+    assert note.subject_id == "42"
+    assert [n.body for n in note_io.list_notes(engine, "variant", "42")] == ["clone 5"]
+
+
 def test_search_in_body_and_tags(engine: Engine) -> None:
     note_io.add_note(engine, subject_type="variant", subject_id="1", body="sequencing failed", tags="failed,sequencing")
     note_io.add_note(engine, subject_type="variant", subject_id="2", body="expression ok", tags="expression")
