@@ -72,6 +72,31 @@ def _annotation_id(feature_type: str, index: int) -> str:
     return f"{safe or 'feature'}-{index}"
 
 
+def _cds_codons(
+    sequence: str,
+    segments: list[Segment],
+    strand: int,
+) -> tuple[str, str]:
+    """
+    Derive the start and stop codons of a CDS from its coding sequence.
+
+    On the positive strand the coding sequence is read directly from the
+    document. On the negative strand it is the reverse complement, read in
+    biological order (reverse segment order, each segment reverse-complemented).
+    Returns ``(start_codon, stop_codon)``; an empty string when a flanking
+    segment is shorter than three bases.
+    """
+    if strand == 1:
+        bases = "".join(sequence[segment.start : segment.end] for segment in segments)
+    else:
+        bases = "".join(
+            str(Seq(sequence[segment.start : segment.end]).reverse_complement()) for segment in reversed(segments)
+        )
+    start_codon = bases[:3].upper() if len(bases) >= 3 else ""
+    stop_codon = bases[-3:].upper() if len(bases) >= 3 else ""
+    return start_codon, stop_codon
+
+
 def _annotation_for_feature(
     feature: SeqFeature,
     index: int,
@@ -107,15 +132,12 @@ def _annotation_for_feature(
         codon_start = feature.qualifiers.get("codon_start", [1])[0]
         frame = int(codon_start) - 1
         translation = feature.qualifiers.get("translation", [""])[0]
-        first = segments[0]
-        last = segments[-1]
-        start_bases = sequence[first.start : first.start + 3]
-        stop_bases = sequence[last.end - 3 : last.end]
+        start_codon, stop_codon = _cds_codons(sequence, segments, strand)
         cds = CDSAnnotation(  # type: ignore[call-arg]
             frame=frame,
             protein=str(translation),
-            start_codon=start_bases.upper() if len(start_bases) == 3 else "",
-            stop_codon=stop_bases.upper() if len(stop_bases) == 3 else "",
+            start_codon=start_codon,
+            stop_codon=stop_codon,
             is_target=False,
             **kwargs,
         )

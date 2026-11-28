@@ -47,3 +47,31 @@ def test_generic_annotation_exports_as_misc_feature(tmp_path: Path) -> None:
     misc = [f for f in record.features if f.type == "misc_feature"]
     assert len(misc) == 1
     assert misc[0].qualifiers["label"] == ["my_feature"]
+
+
+def test_negative_strand_cds_codons_are_reverse_complement(tmp_path: Path) -> None:
+    # Sequence "ATGAAATAG..." with a CDS on [0,9) of the negative strand.
+    # The coding sequence is the reverse complement of "ATGAAATAG" = "CTATTTCAT",
+    # so the start codon is "CTA" and the stop codon is "CAT" (not the forward
+    # "ATG"/"TAG").
+    body = (
+        "LOCUS       pNegCds                   27 bp    DNA     circular BCT 28-NOV-2026\n"
+        "DEFINITION  Negative strand CDS test.\n"
+        "ACCESSION   pNegCds\n"
+        "VERSION     pNegCds.1\n"
+        "FEATURES             Location/Qualifiers\n"
+        "     CDS             complement(1..9)\n"
+        '                     /label="neg_cds"\n'
+        '                     /translation="*"\n'
+        "ORIGIN\n"
+        "        1 atgaaataga tgaaatagat gaaatag\n"
+        "//\n"
+    )
+    path = tmp_path / "neg.gb"
+    path.write_text(body)
+    doc = read_genbank(path)
+    cds = doc.cds_annotations[0]
+    assert cds.strand == -1
+    assert (cds.segments[0].start, cds.segments[0].end) == (0, 9)
+    assert cds.start_codon == "CTA"
+    assert cds.stop_codon == "CAT"
