@@ -41,10 +41,11 @@ _undo_stack: list[dict[str, str]] = []
 
 def canonical_mutations(mutations: str | list[str]) -> str:
     """
-    Canonicalize a mutation string or list into a comma-joined, position-sorted string.
+    Canonicalize a mutation string or list into a comma-joined, deduplicated, position-sorted string.
 
     Entries are split on commas and whitespace, stripped, and empty entries as
-    well as the literal placeholder ``"(none)"`` are dropped before sorting by
+    well as the literal placeholder ``"(none)"`` are dropped. Duplicates are
+    removed and the remaining mutations are sorted by
     :func:`~primut.core.mutation.mutation_position`.
 
     :param mutations: comma-joined string, whitespace-separated string, or list.
@@ -53,7 +54,8 @@ def canonical_mutations(mutations: str | list[str]) -> str:
     items = mutations if isinstance(mutations, list) else mutations.replace(",", " ").split()
     cleaned = [item.strip() for item in items]
     cleaned = [item for item in cleaned if item and item != "(none)"]
-    return ",".join(sorted(cleaned, key=mutation_position))
+    unique = list(dict.fromkeys(cleaned))
+    return ",".join(sorted(unique, key=mutation_position))
 
 
 def _mutation_count(mutations: str) -> int:
@@ -284,8 +286,10 @@ def delete_variants(engine: Engine, labels: list[str]) -> int:
             raise ValueError(msg)
         deleted = 0
         for label in labels:
-            session.delete(rows[label])
-            deleted += 1
+            row = rows.get(label)
+            if row is not None and row.id is not None:
+                session.delete(row)
+                deleted += 1
         return deleted
 
 
