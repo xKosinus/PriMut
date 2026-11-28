@@ -17,10 +17,36 @@ from sqlalchemy import Column, func
 from sqlalchemy.engine import Engine
 from sqlmodel import select
 
-from primut.io.db import CodingSequence, MutagenesisPlan, PlanTarget, PlanVersion, Plasmid, Variant, get_session
+from primut.io.db import (
+    CodingSequence,
+    MutagenesisPlan,
+    PlanStep,
+    PlanTarget,
+    PlanVersion,
+    Plasmid,
+    StepOutcome,
+    Variant,
+    get_session,
+)
+from primut.io.variant_io import canonical_mutations
 
 #: Lifecycle statuses a mutagenesis plan may be in.
 PLAN_STATUSES: tuple[str, ...] = ("draft", "active", "paused", "completed", "abandoned", "archived")
+
+#: Statuses a plan step may be in.
+STEP_STATUSES: tuple[str, ...] = (
+    "planned",
+    "running",
+    "achieved",
+    "partial",
+    "failed",
+    "skipped",
+    "superseded",
+    "satisfied",
+)
+
+#: Outcomes a step execution may be recorded with.
+OUTCOMES: tuple[str, ...] = ("achieved", "partial", "failed", "skipped")
 
 
 def create_plan(
@@ -358,3 +384,217 @@ def remove_target(engine: Engine, plan_id: int, variant_id: int) -> bool:
             return False
         session.delete(target)
         return True
+
+
+def add_step(
+    engine: Engine,
+    plan_version_id: int,
+    *,
+    round_number: int,
+    order_in_round: int = 0,
+    parent_variant_id: int | None,
+    child_variant_id: int,
+    mutations_added: str,
+    primer_set_json: str = "{}",
+    mode: str = "standard",
+    status: str = "planned",
+) -> PlanStep:
+    """
+    Add a mutagenesis step (parent variant -> child variant) to a plan version.
+
+    Validates that the version exists, that the parent and child variants
+    exist, that ``round_number`` is at least 1, that ``mutations_added`` is
+    non-empty, and that no other step in the same version targets the same
+    child variant. ``mutations_added`` is canonicalised.
+
+    :param engine: the database engine.
+    :param plan_version_id: id of the plan version the step belongs to.
+    :param round_number: the round of the step (must be >= 1).
+    :param order_in_round: ordering of the step within its round.
+    :param parent_variant_id: id of the parent variant, or ``None`` for the first round.
+    :param child_variant_id: id of the child variant produced by the step.
+    :param mutations_added: mutations introduced by this step (canonicalised).
+    :param primer_set_json: serialized primer set used for the step.
+    :param mode: the mutagenesis mode of the step.
+    :param status: initial step status (validated).
+    :return: the new :class:`PlanStep` row.
+    :raises ValueError: if the version, a variant, or the status is invalid, if
+        ``round_number`` is below 1, if ``mutations_added`` is empty, or if
+        another step in the same version already targets the child variant.
+    """
+    if status not in STEP_STATUSES:
+        msg = f"invalid step status {status!r}; expected one of {STEP_STATUSES}"
+        raise ValueError(msg)
+    canonical = canonical_mutations(mutations_added)
+    if not canonical:
+        msg = "mutations_added must not be empty"
+        raise ValueError(msg)
+    with get_session(engine) as session:
+        if session.get(PlanVersion, plan_version_id) is None:
+            msg = f"plan version {plan_version_id} not found"
+            raise ValueError(msg)
+        if parent_variant_id is not None and session.get(Variant, parent_variant_id) is None:
+            msg = f"parent variant {parent_variant_id} not found"
+            raise ValueError(msg)
+        if session.get(Variant, child_variant_id) is None:
+            msg = f"child variant {child_variant_id} not found"
+            raise ValueError(msg)
+        if round_number < 1:
+            msg = f"round_number must be >= 1, got {round_number}"
+            raise ValueError(msg)
+        existing = session.exec(
+            select(PlanStep)
+            .where(PlanStep.plan_version_id == plan_version_id, PlanStep.child_variant_id == child_variant_id)
+            .limit(1)
+        ).first()
+        if existing is not None:
+            msg = f"child variant {child_variant_id} already targeted by another step in version {plan_version_id}"
+            raise ValueError(msg)
+        step = PlanStep(
+            plan_version_id=plan_version_id,
+            round_number=round_number,
+            order_in_round=order_in_round,
+            parent_variant_id=parent_variant_id,
+            child_variant_id=child_variant_id,
+            mutations_added=canonical,
+            primer_set_json=primer_set_json,
+            mode=mode,
+            status=status,
+        )
+        session.add(step)
+        session.flush()
+        return step
+
+
+def get_step(engine: Engine, step_id: int) -> PlanStep | None:
+    """
+    Fetch a plan step by id.
+
+    :param engine: the database engine.
+    :param step_id: the step id.
+    :return: the :class:`PlanStep`, or ``None`` if not found.
+    """
+    with get_session(engine) as session:
+        return session.get(PlanStep, step_id)
+
+
+def list_steps(engine: Engine, plan_version_id: int) -> list[PlanStep]:
+    """
+    List the steps of a plan version, ordered by round, order in round, id.
+
+    :param engine: the database engine.
+    :param plan_version_id: the plan version id.
+    :return: the version's :class:`PlanStep` records.
+    """
+    with get_session(engine) as session:
+        return list(
+            session.exec(
+                select(PlanStep)
+                .where(PlanStep.plan_version_id == plan_version_id)
+                .order_by(
+                    cast("Column[int]", PlanStep.round_number),
+                    cast("Column[int]", PlanStep.order_in_round),
+                    cast("Column[int | None]", PlanStep.id),
+                )
+            ).all()
+        )
+
+
+def update_step_status(engine: Engine, step_id: int, status: str) -> PlanStep | None:
+    """
+    Change a step's status.
+
+    :param engine: the database engine.
+    :param step_id: the step id.
+    :param status: the new status (validated against the step statuses).
+    :return: the updated :class:`PlanStep`, or ``None`` if not found.
+    :raises ValueError: if the status is not a valid step status.
+    """
+    if status not in STEP_STATUSES:
+        msg = f"invalid step status {status!r}; expected one of {STEP_STATUSES}"
+        raise ValueError(msg)
+    with get_session(engine) as session:
+        step = session.get(PlanStep, step_id)
+        if step is None:
+            return None
+        step.status = status
+        step.modified_at = datetime.now()
+        session.add(step)
+        return step
+
+
+def record_outcome(
+    engine: Engine,
+    step_id: int,
+    *,
+    outcome: str,
+    observed_mutations: str = "",
+    unexpected_mutations: str = "",
+    sequence_verified: bool = False,
+    clone_label: str = "",
+    recorded_by: str = "",
+    note_id: int | None = None,
+) -> StepOutcome:
+    """
+    Record the outcome of an executed step and update the step's status.
+
+    The outcome row and the step status update happen in the same
+    transaction. The child variant's status is intentionally left untouched;
+    the execution/planner layer owns that decision.
+
+    :param engine: the database engine.
+    :param step_id: the step the outcome belongs to.
+    :param outcome: one of ``achieved``, ``partial``, ``failed``, ``skipped``.
+    :param observed_mutations: mutations actually observed (canonicalised).
+    :param unexpected_mutations: unexpected mutations observed (canonicalised).
+    :param sequence_verified: whether the sequence was verified.
+    :param clone_label: label of the clone the outcome was recorded from.
+    :param recorded_by: who recorded the outcome.
+    :param note_id: optional id of a note attached to the outcome.
+    :return: the new :class:`StepOutcome` row.
+    :raises ValueError: if the step does not exist or the outcome is invalid.
+    """
+    if outcome not in OUTCOMES:
+        msg = f"invalid outcome {outcome!r}; expected one of {OUTCOMES}"
+        raise ValueError(msg)
+    with get_session(engine) as session:
+        step = session.get(PlanStep, step_id)
+        if step is None:
+            msg = f"step {step_id} not found"
+            raise ValueError(msg)
+        row = StepOutcome(
+            step_id=step_id,
+            outcome=outcome,
+            observed_mutations=canonical_mutations(observed_mutations),
+            unexpected_mutations=canonical_mutations(unexpected_mutations),
+            sequence_verified=sequence_verified,
+            clone_label=clone_label,
+            recorded_by=recorded_by,
+            note_id=note_id,
+        )
+        session.add(row)
+        step.status = outcome
+        step.modified_at = datetime.now()
+        session.add(step)
+        session.flush()
+        return row
+
+
+def get_outcome(engine: Engine, step_id: int) -> StepOutcome | None:
+    """
+    Fetch the latest outcome recorded for a step.
+
+    If more than one outcome exists for the step, the one with the highest id
+    (the most recently inserted) is returned.
+
+    :param engine: the database engine.
+    :param step_id: the step id.
+    :return: the latest :class:`StepOutcome`, or ``None`` if none exists.
+    """
+    with get_session(engine) as session:
+        return session.exec(
+            select(StepOutcome)
+            .where(StepOutcome.step_id == step_id)
+            .order_by(cast("Column[int | None]", StepOutcome.id).desc())
+            .limit(1)
+        ).first()

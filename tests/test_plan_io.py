@@ -105,6 +105,73 @@ def test_create_version_with_missing_parent_version_raises(engine: Engine) -> No
     assert plan_io.list_versions(engine, plan.id or 0)[0].version == 1
 
 
+def test_add_and_list_steps(engine: Engine) -> None:
+    plasmid, cds = _setup(engine)
+    plan = plan_io.create_plan(engine, name="p", base_plasmid_id=plasmid.id or 0, target_cds_id=cds.id or 0)
+    version = plan_io.get_version(engine, plan.id or 0, 1)
+    child = variant_io.add_variant(engine, "V1", "K2N", plasmid_id=plasmid.id)
+    step = plan_io.add_step(
+        engine,
+        version.id or 0,
+        round_number=1,
+        parent_variant_id=None,
+        child_variant_id=child.id or 0,
+        mutations_added="K2N",
+    )
+    assert step.mutations_added == "K2N"
+    assert len(plan_io.list_steps(engine, version.id or 0)) == 1
+
+
+def test_duplicate_child_in_one_version_is_rejected(engine: Engine) -> None:
+    plasmid, cds = _setup(engine)
+    plan = plan_io.create_plan(engine, name="p", base_plasmid_id=plasmid.id or 0, target_cds_id=cds.id or 0)
+    version = plan_io.get_version(engine, plan.id or 0, 1)
+    child = variant_io.add_variant(engine, "V1", "K2N", plasmid_id=plasmid.id)
+    plan_io.add_step(
+        engine,
+        version.id or 0,
+        round_number=1,
+        parent_variant_id=None,
+        child_variant_id=child.id or 0,
+        mutations_added="K2N",
+    )
+    with pytest.raises(ValueError, match="child"):
+        plan_io.add_step(
+            engine,
+            version.id or 0,
+            round_number=1,
+            parent_variant_id=None,
+            child_variant_id=child.id or 0,
+            mutations_added="K2N",
+        )
+
+
+def test_record_partial_outcome_updates_step(engine: Engine) -> None:
+    plasmid, cds = _setup(engine)
+    plan = plan_io.create_plan(engine, name="p", base_plasmid_id=plasmid.id or 0, target_cds_id=cds.id or 0)
+    version = plan_io.get_version(engine, plan.id or 0, 1)
+    child = variant_io.add_variant(engine, "V1", "K2N,L58A", plasmid_id=plasmid.id)
+    step = plan_io.add_step(
+        engine,
+        version.id or 0,
+        round_number=1,
+        parent_variant_id=None,
+        child_variant_id=child.id or 0,
+        mutations_added="K2N,L58A",
+    )
+    outcome = plan_io.record_outcome(
+        engine,
+        step.id or 0,
+        outcome="partial",
+        observed_mutations="K2N",
+        sequence_verified=True,
+        clone_label="clone-5",
+    )
+    assert outcome.outcome == "partial"
+    assert outcome.observed_mutations == "K2N"
+    assert plan_io.get_step(engine, step.id or 0).status == "partial"  # type: ignore[union-attr]
+
+
 def test_create_version_without_current_version_row_raises(engine: Engine) -> None:
     plasmid, cds = _setup(engine)
     plan = plan_io.create_plan(engine, name="p", base_plasmid_id=plasmid.id or 0, target_cds_id=cds.id or 0)
