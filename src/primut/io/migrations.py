@@ -10,17 +10,23 @@ backup is taken via :func:`backup_database` before any mutation.
 
 from __future__ import annotations
 
+import os
 import shutil
+import tempfile
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
 import sqlalchemy.engine.row
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Connection, Engine
-from sqlmodel import Session, SQLModel
+from sqlmodel import Session, SQLModel, select
 
 from primut.io.models import Plasmid, Variant
+
+if TYPE_CHECKING:
+    from sqlalchemy import Column
 
 CURRENT_SCHEMA_VERSION = 2
 
@@ -87,7 +93,10 @@ def _is_v1_database(engine: Engine, version: int) -> bool:
 
     Detection looks at the table shape: a leftover ``variant_v1`` marks a
     partially completed migration; otherwise the v1 ``variant`` table must
-    exist and the v2 ``plasmid`` table must not.
+    exist and the v2 ``plasmid`` table must not. Once the copy has committed
+    the v1 table is gone (and ``user_version`` is stamped in the same
+    transaction), so a database that only has the v2 ``variant`` table is not
+    re-migrated even if its version stamp is missing.
 
     :param engine: the engine to inspect.
     :param version: the schema version read from the database.
@@ -101,13 +110,53 @@ def backup_database(db_path: Path) -> Path:
     """
     Copy the database file to a timestamped backup next to it.
 
+    The copy is written to a unique temporary file in the database directory
+    and then moved into place with :func:`os.replace`, so two backups taken
+    in the same second get distinct names and a failed copy never leaves a
+    partial file under the final ``.bak-*`` name.
+
     :param db_path: the database file to back up.
     :return: the path of the created backup file.
+    :raises OSError: annotated with both the destination and the database path
+        if the backup cannot be written.
     """
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     backup_path = db_path.with_name(f"{db_path.name}.bak-{timestamp}")
-    shutil.copy2(db_path, backup_path)
-    return backup_path
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{db_path.name}.bak-", suffix=".tmp", dir=db_path.parent)
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        try:
+            shutil.copy2(db_path, tmp_path)
+        except OSError as exc:
+            msg = f"could not back up database {db_path} to {backup_path}: {exc}"
+            raise OSError(msg) from exc
+        return _move_to_free_name(tmp_path, backup_path, db_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _move_to_free_name(tmp_path: Path, backup_path: Path, db_path: Path) -> Path:
+    """
+    Move a completed backup to the first free ``.bak-*`` name.
+
+    :param tmp_path: the temporary file holding the completed copy.
+    :param backup_path: the preferred backup name.
+    :param db_path: the database path, used in the error message.
+    :return: the path the backup was moved to.
+    """
+    candidate = backup_path
+    suffix = 1
+    while candidate.exists():
+        candidate = backup_path.with_name(f"{backup_path.name}-{suffix}")
+        suffix += 1
+    try:
+        os.replace(tmp_path, candidate)
+    except OSError as exc:
+        msg = f"could not back up database {db_path} to {candidate}: {exc}"
+        raise OSError(msg) from exc
+    return candidate
 
 
 def _read_v1_wildtypes(conn: Connection) -> list[tuple[str, str | None, datetime]]:
@@ -154,6 +203,12 @@ def migrate_v1_to_v2(engine: Engine, db_path: Path) -> None:
     :class:`~primut.io.models.Plasmid`. A partially completed migration
     (leftover ``variant_v1``) is resumed by re-copying from it.
 
+    The migration is idempotent across a crash after the copy commits: the v1
+    variant table is dropped and ``PRAGMA user_version`` is stamped to
+    :data:`CURRENT_SCHEMA_VERSION` in one transaction, and wild-type rows that
+    were already imported (matched by name and ``source="legacy"``) are
+    reused instead of being created twice.
+
     :param engine: the engine pointing at the v1 database.
     :param db_path: the database file path (accepted for the public interface;
         the rows are read through the engine).
@@ -184,19 +239,25 @@ def migrate_v1_to_v2(engine: Engine, db_path: Path) -> None:
     with Session(engine, expire_on_commit=False) as session:
         wt_to_plasmid: dict[str, int] = {}
         for name, dna, created_at in wt_rows:
-            sequence = dna or ""
-            plasmid = Plasmid(
-                name=name,
-                sequence=sequence,
-                topology="linear",
-                source="legacy",
-                sequence_hash=_sequence_hash(sequence),
-                revision=1,
-                is_reference=True,
-                created_at=created_at,
-            )
-            session.add(plasmid)
-            session.flush()
+            plasmid = session.exec(
+                select(Plasmid)
+                .where(Plasmid.name == name, Plasmid.source == "legacy")
+                .order_by(cast("Column[int]", Plasmid.id))
+            ).first()
+            if plasmid is None:
+                sequence = dna or ""
+                plasmid = Plasmid(
+                    name=name,
+                    sequence=sequence,
+                    topology="linear",
+                    source="legacy",
+                    sequence_hash=_sequence_hash(sequence),
+                    revision=1,
+                    is_reference=True,
+                    created_at=created_at,
+                )
+                session.add(plasmid)
+                session.flush()
             if plasmid.id is None:
                 msg = f"plasmid {name!r} has no id after flush"
                 raise RuntimeError(msg)
@@ -216,17 +277,23 @@ def migrate_v1_to_v2(engine: Engine, db_path: Path) -> None:
             """
             nonlocal imported_id
             if imported_id is None:
-                imported = Plasmid(
-                    name=IMPORTED_PLASMID_NAME,
-                    sequence="",
-                    topology="linear",
-                    source="legacy-import",
-                    sequence_hash=_sequence_hash(""),
-                    revision=1,
-                    is_reference=False,
-                )
-                session.add(imported)
-                session.flush()
+                imported = session.exec(
+                    select(Plasmid)
+                    .where(Plasmid.name == IMPORTED_PLASMID_NAME, Plasmid.source == "legacy-import")
+                    .order_by(cast("Column[int]", Plasmid.id))
+                ).first()
+                if imported is None:
+                    imported = Plasmid(
+                        name=IMPORTED_PLASMID_NAME,
+                        sequence="",
+                        topology="linear",
+                        source="legacy-import",
+                        sequence_hash=_sequence_hash(""),
+                        revision=1,
+                        is_reference=False,
+                    )
+                    session.add(imported)
+                    session.flush()
                 if imported.id is None:
                     msg = "imported plasmid has no id after flush"
                     raise RuntimeError(msg)
@@ -256,8 +323,11 @@ def migrate_v1_to_v2(engine: Engine, db_path: Path) -> None:
             session.add(variant)
             session.flush()
 
-        # The copy succeeded; only now is the v1 table dropped.
+        # The copy succeeded; only now is the v1 table dropped. The version
+        # stamp commits in the same transaction, so a crash after this point
+        # cannot make the migration run again.
         session.execute(text("DROP TABLE variant_v1"))
+        session.execute(text(f"PRAGMA user_version = {int(CURRENT_SCHEMA_VERSION)}"))
         session.commit()
 
 
