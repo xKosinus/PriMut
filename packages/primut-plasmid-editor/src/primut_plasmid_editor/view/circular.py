@@ -50,6 +50,23 @@ def qt_arc_angles(start_angle: float, span_angle: float) -> tuple[int, int]:
     return (round((90.0 - start_angle) * 16), round(-span_angle * 16))
 
 
+def selection_arc_span(start: int, end: int, length: int) -> float:
+    """
+    Return the clockwise span (degrees) a circular ``Selection`` covers.
+
+    A wrapping selection (``start > end``) covers the remainder past the end of
+    the sequence. A full-length selection (``end - start == length`` or
+    ``start == end`` with ``length > 0``) covers the whole ring (360 degrees).
+    """
+    if length <= 0:
+        return 0.0
+    if end - start == length or (start == end and length > 0):
+        return 360.0
+    start_angle = 360.0 * start / length
+    end_angle = 360.0 * end / length
+    return (end_angle - start_angle) % 360.0
+
+
 class CircularMapView(QWidget):
     """A read-only circular map of a :class:`PlasmidDocument`."""
 
@@ -184,7 +201,7 @@ class CircularMapView(QWidget):
         geometry: CircularGeometry,
         start_angle: float,
         span: float,
-        radius: float,
+        band_radius: float,
         width: float,
         color: QColor,
         annotation: Annotation | None,
@@ -196,12 +213,12 @@ class CircularMapView(QWidget):
         painter.setBrush(QBrush(QColor(0, 0, 0, 0)))
         arc_start, arc_span = qt_arc_angles(start_angle, span)
         painter.drawArc(
-            QRectF(geometry.center_x - radius, geometry.center_y - radius, 2 * radius, 2 * radius),
+            QRectF(geometry.center_x - band_radius, geometry.center_y - band_radius, 2 * band_radius, 2 * band_radius),
             arc_start,
             arc_span,
         )
         if annotation is not None and span >= 4.0:
-            self._paint_arrowhead(painter, geometry, start_angle, span, radius, color, annotation.strand)
+            self._paint_arrowhead(painter, geometry, start_angle, span, band_radius, color, annotation.strand)
 
     def _paint_arrowhead(
         self,
@@ -209,17 +226,17 @@ class CircularMapView(QWidget):
         geometry: CircularGeometry,
         start_angle: float,
         span: float,
-        radius: float,
+        band_radius: float,
         color: QColor,
         strand: int,
     ) -> None:
-        """Draw the arrowhead at the arc's 3-prime end, pointing along the strand."""
+        """Draw the arrowhead at the arc's 3-prime end, pointing along the strand, on the band."""
         end_angle = start_angle + span if strand > 0 else start_angle
         angle = math.radians(end_angle % 360.0)
         cx, cy = geometry.center_x, geometry.center_y
-        size = max(4.0, radius * 0.06)
-        tip_x = cx + radius * math.sin(angle)
-        tip_y = cy - radius * math.cos(angle)
+        size = max(4.0, band_radius * 0.06)
+        tip_x = cx + band_radius * math.sin(angle)
+        tip_y = cy - band_radius * math.cos(angle)
         # Tangent (clockwise-positive) and outward radial unit vectors at the tip.
         tx, ty = math.cos(angle), math.sin(angle)
         rx, ry = math.sin(angle), -math.cos(angle)
@@ -237,9 +254,8 @@ class CircularMapView(QWidget):
         selection = self._selection
         if selection is None or selection.length == 0:
             return
-        start_angle = geometry.angle_for(min(selection.start, selection.end), length)
-        end_angle = geometry.angle_for(max(selection.start, selection.end), length)
-        span = (end_angle - start_angle) % 360.0
+        start_angle = geometry.angle_for(selection.start, length)
+        span = selection_arc_span(selection.start, selection.end, length)
         if span <= 0:
             return
         self._paint_arc(painter, geometry, start_angle, span, geometry.radius, _SELECTION_WIDTH, theme.selection, None)
