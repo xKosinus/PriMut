@@ -5,156 +5,22 @@ Reads GenBank records into a ``PlasmidDocument`` and writes documents back as
 GenBank records. The coordinate conversion happens only at this boundary:
 Biopython's GenBank reader/writer use 0-based positions (a file location
 ``n..m`` round-trips as the 0-based half-open segment ``[n - 1, m)``), which
-matches the editor's 0-based half-open convention.
+matches the editor's 0-based half-open convention. Feature-to-annotation
+conversion is shared with the SnapGene reader in ``io._biopython``.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 from Bio import SeqIO
 from Bio.Seq import Seq
 from Bio.SeqFeature import CompoundLocation, SeqFeature, SimpleLocation
 from Bio.SeqRecord import SeqRecord
 
-from primut_plasmid_editor.model.annotations import (
-    Annotation,
-    CDSAnnotation,
-    PrimerAnnotation,
-    Segment,
-)
+from primut_plasmid_editor.io._biopython import annotation_for_feature
+from primut_plasmid_editor.model.annotations import Annotation, CDSAnnotation, PrimerAnnotation
 from primut_plasmid_editor.model.document import PlasmidDocument, Topology, _sequence_hash
-
-#: Qualifiers consumed into dedicated model fields (not stored as generic qualifiers).
-_CONSUMED_QUALIFIERS = ("label", "translation", "codon_start", "sequence")
-
-
-def _location_to_segments(
-    location: SimpleLocation | CompoundLocation,
-) -> tuple[list[Segment], int]:
-    """
-    Convert a GenBank location to ordered 0-based half-open segments and a strand.
-
-    Returns the segments in order of position and the strand as +1 or -1
-    (an absent strand defaults to +1).
-    """
-    strand = 1 if location.strand in (None, 0, 1) else -1
-    # Biopython's GenBank reader returns 0-based positions (a file location
-    # ``n..m`` reads back with ``start = n - 1``), which already matches the
-    # editor's 0-based half-open convention.
-    segments: list[Segment] = []
-    for part in location.parts:
-        segments.append(Segment(start=int(part.start), end=int(part.end)))
-    segments.sort(key=lambda segment: segment.start)
-    return segments, strand
-
-
-def _qualifiers(feature: SeqFeature) -> dict[str, str]:
-    """
-    Return the feature's qualifiers minus the consumed ones, flattened to strings.
-
-    ``/note`` and ``/color`` are excluded here (the caller moves them into the
-    dedicated ``notes``/``color`` fields); every other qualifier is
-    stringified, with lists joined by commas.
-    """
-    result: dict[str, str] = {}
-    for key, value in feature.qualifiers.items():
-        if key in _CONSUMED_QUALIFIERS or key in ("note", "color"):
-            continue
-        result[key] = ", ".join(value) if isinstance(value, list) else str(value)
-    return result
-
-
-def _annotation_id(feature_type: str, index: int) -> str:
-    """Return a stable, unique annotation ID for ``feature_type`` at ``index``."""
-    safe = "".join(char if char.isalnum() else "-" for char in feature_type).strip("-")
-    return f"{safe or 'feature'}-{index}"
-
-
-def _cds_codons(
-    sequence: str,
-    segments: list[Segment],
-    strand: int,
-) -> tuple[str, str]:
-    """
-    Derive the start and stop codons of a CDS from its coding sequence.
-
-    On the positive strand the coding sequence is read directly from the
-    document. On the negative strand it is the reverse complement, read in
-    biological order (reverse segment order, each segment reverse-complemented).
-    Returns ``(start_codon, stop_codon)``; an empty string when a flanking
-    segment is shorter than three bases.
-    """
-    if strand == 1:
-        bases = "".join(sequence[segment.start : segment.end] for segment in segments)
-    else:
-        bases = "".join(
-            str(Seq(sequence[segment.start : segment.end]).reverse_complement()) for segment in reversed(segments)
-        )
-    start_codon = bases[:3].upper() if len(bases) >= 3 else ""
-    stop_codon = bases[-3:].upper() if len(bases) >= 3 else ""
-    return start_codon, stop_codon
-
-
-def _annotation_for_feature(
-    feature: SeqFeature,
-    index: int,
-    sequence: str,
-) -> Annotation:
-    """Convert one GenBank feature to the matching editor annotation."""
-    location = feature.location
-    if location is None:
-        msg = f"feature {feature.type!r} has no location"
-        raise ValueError(msg)
-    segments, strand = _location_to_segments(location)
-    name = str(feature.qualifiers.get("label", [feature.type])[0])
-    qualifiers = _qualifiers(feature)
-    # Keep /label for every feature so the display name survives a round-trip:
-    # CDS/primer re-export under a fixed feature type, and generic features
-    # export as "feature", so the name must come from the label, not the type.
-    if "label" in feature.qualifiers:
-        qualifiers["label"] = str(feature.qualifiers["label"][0])
-    notes = str(feature.qualifiers.get("note", [""])[0]) if "note" in feature.qualifiers else ""
-    color = str(feature.qualifiers["color"][0]) if "color" in feature.qualifiers else None
-    kwargs: dict[str, Any] = {
-        "id": _annotation_id(feature.type, index),
-        "name": name,
-        "segments": segments,
-        "strand": strand,
-        "qualifiers": qualifiers,
-        "notes": notes,
-    }
-    if color is not None:
-        kwargs["color"] = color
-
-    if feature.type == "CDS":
-        codon_start = feature.qualifiers.get("codon_start", [1])[0]
-        frame = int(codon_start) - 1
-        translation = feature.qualifiers.get("translation", [""])[0]
-        start_codon, stop_codon = _cds_codons(sequence, segments, strand)
-        cds = CDSAnnotation(  # type: ignore[call-arg]
-            frame=frame,
-            protein=str(translation),
-            start_codon=start_codon,
-            stop_codon=stop_codon,
-            is_target=False,
-            **kwargs,
-        )
-        return cds
-
-    if feature.type == "primer_bind":
-        primer_seq = feature.qualifiers.get("sequence", [""])[0]
-        if not primer_seq:
-            primer_seq = sequence[segments[0].start : segments[0].end]
-        primer = PrimerAnnotation(  # type: ignore[call-arg]
-            sequence=str(primer_seq),
-            binding_site=segments[0],
-            **kwargs,
-        )
-        return primer
-
-    return Annotation(kind="feature", **kwargs)
 
 
 def read_genbank(path: str | Path) -> PlasmidDocument:
@@ -175,7 +41,7 @@ def read_genbank(path: str | Path) -> PlasmidDocument:
     # start at position 0).
     features = [feature for feature in record.features if feature.type != "source"]
     annotations: list[Annotation] = [
-        _annotation_for_feature(feature, index, sequence) for index, feature in enumerate(features)
+        annotation_for_feature(feature, index, sequence) for index, feature in enumerate(features)
     ]
     description = record.description or record.id
     source = str(record.annotations.get("source", [""])[0]) if record.annotations.get("source") else ""
