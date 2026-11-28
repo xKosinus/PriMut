@@ -1,0 +1,319 @@
+"""
+The embeddable plasmid editor widget.
+
+A ``QWidget`` composing the circular, linear, and sequence views in tabs, with
+a toolbar (Open/Save/Undo/Redo) and a status bar. It owns the current
+:class:`PlasmidDocument` and an :class:`UndoStack`: every edit checks the
+read-only flag, is applied through the undo stack, and the views and signals
+are kept in sync. Opening and saving go through the ``io`` dispatch helpers.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import QFileDialog, QTabWidget, QVBoxLayout, QWidget
+
+from primut_plasmid_editor.commands.undo import UndoStack
+from primut_plasmid_editor.io import open_document, save_document
+from primut_plasmid_editor.model.annotations import Annotation
+from primut_plasmid_editor.model.document import PlasmidDocument
+from primut_plasmid_editor.model.edits import (
+    AddAnnotation,
+    DeleteAnnotation,
+    DeleteRange,
+    EditCommand,
+    InsertBases,
+    ReplaceRange,
+    UpdateAnnotation,
+)
+from primut_plasmid_editor.model.selection import Selection
+from primut_plasmid_editor.render.palette import EditorTheme
+from primut_plasmid_editor.view.circular import CircularMapView
+from primut_plasmid_editor.view.linear import LinearMapView
+from primut_plasmid_editor.view.sequence import SequenceView
+from primut_plasmid_editor.widgets.status_bar import StatusBar
+from primut_plasmid_editor.widgets.toolbar import EditorToolBar
+
+
+class PlasmidEditorWidget(QWidget):
+    """The embeddable plasmid editor: toolbar, tabbed views, and status bar."""
+
+    documentChanged = Signal(object)
+    """Emitted with the new :class:`PlasmidDocument` after any document change."""
+
+    selectionChanged = Signal(object)
+    """Emitted with the new :class:`Selection` when the selection changes."""
+
+    annotationActivated = Signal(object)
+    """Emitted with the :class:`Annotation` when an annotation is clicked in a view."""
+
+    saveRequested = Signal(object)
+    """Emitted with the saved :class:`Path` after a successful save."""
+
+    statusMessage = Signal(str)
+    """Emitted with a human-readable status string."""
+
+    def __init__(self) -> None:
+        """Create the editor with no document and the default dark theme."""
+        super().__init__()
+        self._document: PlasmidDocument | None = None
+        self._stack: UndoStack | None = None
+        self._theme: EditorTheme = EditorTheme()
+        self._selection: Selection | None = None
+        self._read_only = False
+        self._path: Path | None = None
+
+        self._circular_view = CircularMapView()
+        self._linear_view = LinearMapView()
+        self._sequence_view = SequenceView()
+        self._toolbar = EditorToolBar(self)
+        self._status = StatusBar()
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self._toolbar)
+
+        self._tabs = QTabWidget()
+        self._tabs.addTab(self._circular_view, "Circular")
+        self._tabs.addTab(self._linear_view, "Linear")
+        self._tabs.addTab(self._sequence_view, "Sequence")
+        layout.addWidget(self._tabs, stretch=1)
+
+        layout.addWidget(self._status)
+
+        self._circular_view.selectionChanged.connect(self._on_view_selection)
+        self._linear_view.selectionChanged.connect(self._on_view_selection)
+        self._sequence_view.selectionChanged.connect(self._on_view_selection)
+        self._circular_view.annotationActivated.connect(self.annotationActivated)
+        self._linear_view.annotationActivated.connect(self.annotationActivated)
+
+        self._toolbar.openRequested.connect(self._open_dialog)
+        self._toolbar.saveRequested.connect(self._save_current)
+        self._toolbar.undoRequested.connect(self.undo)
+        self._toolbar.redoRequested.connect(self.redo)
+
+        self._refresh_views()
+        self._refresh_toolbar()
+        self._refresh_status()
+
+    # ------------------------------------------------------------------ state
+
+    def document(self) -> PlasmidDocument | None:
+        """Return the current document, or ``None`` before one is set."""
+        return self._document
+
+    @property
+    def can_undo(self) -> bool:
+        """Return ``True`` if there is an executed edit to undo."""
+        return bool(self._stack and self._stack.can_undo)
+
+    @property
+    def can_redo(self) -> bool:
+        """Return ``True`` if there is an undone edit to redo."""
+        return bool(self._stack and self._stack.can_redo)
+
+    # -------------------------------------------------------------- document
+
+    def set_document(self, document: PlasmidDocument, read_only: bool = False) -> None:
+        """
+        Replace the document and its undo history.
+
+        ``read_only`` also sets the read-only flag. Emits ``documentChanged``.
+        """
+        self._document = document
+        self._stack = UndoStack(document)
+        self._selection = None
+        self._read_only = read_only
+        self._refresh_views()
+        self._refresh_toolbar()
+        self._refresh_status()
+        self.documentChanged.emit(document)
+
+    def set_read_only(self, read_only: bool) -> None:
+        """Set the read-only flag; edits are ignored while it is set."""
+        self._read_only = read_only
+        self._refresh_status()
+
+    def set_theme(self, theme: EditorTheme) -> None:
+        """Apply ``theme`` to all three views and repaint them."""
+        self._theme = theme
+        for view in (self._circular_view, self._linear_view, self._sequence_view):
+            view.set_theme(theme)
+
+    # ------------------------------------------------------------ interaction
+
+    def focus_position(self, position: int) -> None:
+        """Move the selection and caret to the zero-length selection at ``position``."""
+        length = len(self._document.sequence) if self._document is not None else 0
+        position = min(max(position, 0), length)
+        self._selection = Selection(position, position)
+        self._refresh_views()
+        self._refresh_status()
+        self.selectionChanged.emit(self._selection)
+
+    def select_range(self, start: int, end: int) -> None:
+        """Set the selection to the half-open range ``start .. end - 1``."""
+        self._selection = Selection(start, end)
+        self._refresh_views()
+        self._refresh_status()
+        self.selectionChanged.emit(self._selection)
+
+    # ------------------------------------------------------------------ edits
+
+    def insert_bases(self, position: int, bases: str) -> None:
+        """Insert ``bases`` at ``position`` (a no-op while read-only)."""
+        self._execute(InsertBases(position, bases))
+
+    def delete_range(self, start: int, end: int) -> None:
+        """Delete the half-open range ``start .. end - 1`` (a no-op while read-only)."""
+        self._execute(DeleteRange(start, end))
+
+    def replace_range(self, start: int, end: int, bases: str) -> None:
+        """Replace the half-open range ``start .. end - 1`` with ``bases``."""
+        self._execute(ReplaceRange(start, end, bases))
+
+    def add_annotation(self, annotation: Annotation) -> None:
+        """Append ``annotation`` to the document."""
+        self._execute(AddAnnotation(annotation))
+
+    def update_annotation(self, annotation_id: str, changes: dict[str, object]) -> None:
+        """Update the fields of the annotation ``annotation_id`` given in ``changes``."""
+        self._execute(UpdateAnnotation(annotation_id, changes))
+
+    def delete_annotation(self, annotation_id: str) -> None:
+        """Remove the annotation ``annotation_id`` from the document."""
+        self._execute(DeleteAnnotation(annotation_id))
+
+    def undo(self) -> None:
+        """Undo the most recent edit (a no-op when there is nothing to undo)."""
+        if self._stack is None or not self._stack.can_undo:
+            return
+        document = self._stack.undo()
+        self._selection = None
+        self._document = document
+        self._refresh_views()
+        self._refresh_toolbar()
+        self._refresh_status()
+        self.documentChanged.emit(document)
+
+    def redo(self) -> None:
+        """Redo the most recently undone edit (a no-op when there is nothing to redo)."""
+        if self._stack is None or not self._stack.can_redo:
+            return
+        document = self._stack.redo()
+        self._selection = None
+        self._document = document
+        self._refresh_views()
+        self._refresh_toolbar()
+        self._refresh_status()
+        self.documentChanged.emit(document)
+
+    # ---------------------------------------------------------------- file I/O
+
+    def open_file(self, path: str | Path) -> bool:
+        """
+        Open the document at ``path`` and replace the current one.
+
+        On failure the current document is kept, a ``statusMessage`` is
+        emitted, and ``False`` is returned. On success ``True`` is returned.
+        """
+        target = Path(path)
+        try:
+            document = open_document(target)
+        except Exception as exc:
+            self.statusMessage.emit(f"Failed to open {target}: {exc}")
+            return False
+        self._path = target
+        self.set_document(document)
+        self.statusMessage.emit(f"Opened {target.name}")
+        return True
+
+    def save_file(self, path: str | Path, fmt: str | None = None) -> bool:
+        """
+        Save the current document to ``path`` (format by ``fmt`` or extension).
+
+        Emits ``saveRequested`` with the written path on success. On failure a
+        ``statusMessage`` is emitted and ``False`` is returned.
+        """
+        if self._document is None:
+            self.statusMessage.emit("Nothing to save")
+            return False
+        target = Path(path)
+        try:
+            written = save_document(self._document, target, fmt)
+        except Exception as exc:
+            self.statusMessage.emit(f"Failed to save {target}: {exc}")
+            return False
+        self._path = target
+        self.statusMessage.emit(f"Saved {target.name}")
+        self.saveRequested.emit(written)
+        return True
+
+    # --------------------------------------------------------------- internals
+
+    def _execute(self, command: EditCommand) -> None:
+        """Apply ``command`` through the undo stack, syncing views and signals."""
+        if self._read_only:
+            return
+        if self._stack is None:
+            return
+        try:
+            document = self._stack.execute(command)
+        except Exception as exc:
+            self.statusMessage.emit(str(exc))
+            return
+        self._document = document
+        self._refresh_views()
+        self._refresh_toolbar()
+        self._refresh_status()
+        self.documentChanged.emit(document)
+
+    def _on_view_selection(self, selection: Selection) -> None:
+        """Forward a view selection change and mirror it into all views."""
+        self._selection = selection
+        self._refresh_views()
+        self._refresh_status()
+        self.selectionChanged.emit(selection)
+
+    def _open_dialog(self) -> None:
+        """Open the file dialog and load the chosen file, if any."""
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Open plasmid",
+            str(Path.cwd()),
+            "Plasmid files (*.gb *.gbk *.genbank *.fa *.fasta *.json *.dna)",
+        )
+        if path:
+            self.open_file(path)
+
+    def _save_current(self) -> None:
+        """Save to the last path, or open the save dialog first."""
+        if self._path is not None:
+            self.save_file(self._path)
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Save plasmid", str(Path.cwd()), "GenBank (*.gb)")
+        if path:
+            self.save_file(path)
+
+    def _refresh_views(self) -> None:
+        """Push the current document, theme, and selection into all three views."""
+        if self._document is None:
+            return
+        for view in (self._circular_view, self._linear_view, self._sequence_view):
+            view.set_document(self._document)
+            view.set_theme(self._theme)
+            view.set_selection(self._selection)
+        self._sequence_view.set_caret(self._selection.start if self._selection else -1)
+
+    def _refresh_toolbar(self) -> None:
+        """Sync the toolbar's Undo/Redo action state with the undo stack."""
+        self._toolbar.set_undo_state(self.can_undo, self.can_redo)
+
+    def _refresh_status(self) -> None:
+        """Update the status bar's context label from the current state."""
+        name = self._document.name if self._document is not None else ""
+        length = self._selection.length if self._selection else 0
+        self._status.set_context(name, length, self._read_only)
