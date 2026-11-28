@@ -28,6 +28,17 @@ def test_segment_rejects_empty_or_negative() -> None:
         Segment(start=-1, end=5)
 
 
+def test_segment_requires_both_bounds() -> None:
+    with pytest.raises(TypeError):
+        Segment()
+    with pytest.raises(TypeError):
+        Segment(end=5)
+    with pytest.raises(TypeError):
+        Segment(start=5)
+    segment = Segment(start=5, end=10)
+    assert (segment.start, segment.end) == (5, 10)
+
+
 def test_annotation_derives_start_and_end() -> None:
     annotation = Annotation(
         id="f1",

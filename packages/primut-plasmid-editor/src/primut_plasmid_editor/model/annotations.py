@@ -34,11 +34,16 @@ class Segment(BaseModel):
     end: int
 
     def __init__(self, start: int | None = None, end: int | None = None) -> None:
-        """Create a segment; ``start`` and ``end`` may also be given positionally."""
-        super().__init__(  # type: ignore[call-arg]
-            start=start if start is not None else 0,
-            end=end if end is not None else 0,
-        )
+        """
+        Create a segment; ``start`` and ``end`` may be given positionally or by keyword.
+
+        Both bounds are required: omitting either raises ``TypeError`` rather than
+        silently defaulting a missing bound to 0.
+        """
+        if start is None or end is None:
+            msg = "Segment requires both 'start' and 'end'"
+            raise TypeError(msg)
+        super().__init__(start=start, end=end)  # type: ignore[call-arg]
 
     @model_validator(mode="after")
     def _validate_bounds(self) -> Segment:
