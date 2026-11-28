@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 from primut_plasmid_editor.model.annotations import Annotation, CDSAnnotation, Segment
 from primut_plasmid_editor.model.document import PlasmidDocument
@@ -61,3 +63,27 @@ def test_sequence_slice_circular_wraps() -> None:
     doc = _doc()
     assert doc.sequence_slice(7, 2, circular=True) == "AGAT"
     assert doc.sequence_slice(0, 3) == "ATG"
+
+
+def test_recompute_hash_is_pure_and_matches_sequence() -> None:
+    doc = _doc()
+    assert doc.recompute_hash() == hashlib.sha256(b"ATGAAATAG").hexdigest()
+    assert doc.recompute_hash() == doc.sequence_hash
+    # calling it must not mutate the stored hash
+    assert doc.sequence_hash == _doc().sequence_hash
+
+
+def test_sequence_slice_zero_length_returns_empty() -> None:
+    doc = _doc()
+    assert doc.sequence_slice(0, 0) == ""
+    assert doc.sequence_slice(3, 3) == ""
+    assert doc.sequence_slice(0, 0, circular=True) == ""
+    assert doc.sequence_slice(3, 3, circular=True) == ""
+    # a zero-length selection at the end boundary is allowed
+    assert doc.sequence_slice(9, 9) == ""
+
+
+def test_sequence_slice_zero_length_on_empty_placeholder() -> None:
+    placeholder = PlasmidDocument(id="stub", name="stub")
+    assert placeholder.sequence_slice(0, 0) == ""
+    assert placeholder.sequence_slice(0, 0, circular=True) == ""

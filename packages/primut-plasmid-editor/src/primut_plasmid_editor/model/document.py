@@ -238,10 +238,17 @@ class PlasmidDocument(BaseModel):
         """
         Return the sequence covering ``start .. end - 1``.
 
-        With ``circular=True`` the range may wrap the end of the sequence;
-        linear (or non-wrapping) ranges must lie inside the sequence.
+        A zero-length selection (``start == end``) returns ``""`` for both
+        topologies, including an empty placeholder. With ``circular=True`` a
+        wrapping range (``start > end``) may cross the end of the sequence;
+        non-wrapping ranges must lie inside the sequence.
         """
         length = len(self.sequence)
+        if start == end:
+            if start < 0 or start > length:
+                msg = f"slice bounds {start}..{end} are out of range for sequence of length {length}"
+                raise ValueError(msg)
+            return ""
         if start < 0 or start >= length or end < 0 or end > length:
             msg = f"slice bounds {start}..{end} are out of range for sequence of length {length}"
             raise ValueError(msg)
@@ -259,16 +266,12 @@ class PlasmidDocument(BaseModel):
 
     def recompute_hash(self) -> str:
         """
-        Recompute and store the SHA-256 hash of the sequence; return the new hash.
+        Return the SHA-256 hash of the sequence, or ``""`` for a placeholder.
 
-        A placeholder document (empty sequence) keeps its empty hash.
+        This is a pure function: it never mutates the document (the document is
+        frozen) and does not alter the stored ``sequence_hash`` field.
         """
-        new_hash = _sequence_hash(self.sequence) if self.sequence else ""
-        if new_hash != self.sequence_hash:
-            data = self._to_data(self.annotations)
-            data["sequence_hash"] = new_hash
-            type(self).model_validate(data)
-        return new_hash
+        return _sequence_hash(self.sequence) if self.sequence else ""
 
     def _replace_annotations(self, annotations: list[Annotation]) -> Self:
         """
