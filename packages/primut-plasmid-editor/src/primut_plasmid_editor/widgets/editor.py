@@ -115,6 +115,11 @@ class PlasmidEditorWidget(QWidget):
         """Return ``True`` if there is an undone edit to redo."""
         return bool(self._stack and self._stack.can_redo)
 
+    @property
+    def read_only(self) -> bool:
+        """Return ``True`` while edits are ignored."""
+        return self._read_only
+
     # -------------------------------------------------------------- document
 
     def set_document(self, document: PlasmidDocument, read_only: bool = False) -> None:
@@ -217,8 +222,11 @@ class PlasmidEditorWidget(QWidget):
         """
         Open the document at ``path`` and replace the current one.
 
-        On failure the current document is kept, a ``statusMessage`` is
-        emitted, and ``False`` is returned. On success ``True`` is returned.
+        SnapGene (``.dna``) imports are opened read-only: editing is disabled
+        and the remembered save path is cleared so a subsequent Save opens the
+        Save As dialog. On failure the current document is kept, a
+        ``statusMessage`` is emitted, and ``False`` is returned. On success
+        ``True`` is returned.
         """
         target = Path(path)
         try:
@@ -226,6 +234,11 @@ class PlasmidEditorWidget(QWidget):
         except Exception as exc:
             self.statusMessage.emit(f"Failed to open {target}: {exc}")
             return False
+        if target.suffix.lower() == ".dna":
+            self._path = None
+            self.set_document(document, read_only=True)
+            self.statusMessage.emit(f"Opened {target.name} (read-only): SnapGene import is read-only; save as GenBank")
+            return True
         self._path = target
         self.set_document(document)
         self.statusMessage.emit(f"Opened {target.name}")
