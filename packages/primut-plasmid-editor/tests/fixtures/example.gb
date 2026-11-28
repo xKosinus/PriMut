@@ -1,0 +1,19 @@
+LOCUS       example_plasmid           27 bp    DNA     circular BCT 28-NOV-2026
+DEFINITION  Example plasmid for plasmid editor I/O tests.
+ACCESSION   example_plasmid
+VERSION     example_plasmid.1
+FEATURES             Location/Qualifiers
+     source          1..27
+                     /organism="Example"
+     CDS             1..9
+                     /label="cds"
+                     /translation="MK*"
+     misc_feature    4..8
+                     /label="misc"
+                     /note="example feature"
+     primer_bind     1..6
+                     /label="fwd"
+                     /sequence="ATGAAA"
+ORIGIN
+        1 atgaaataga tgaaatagat gaaatag
+//
