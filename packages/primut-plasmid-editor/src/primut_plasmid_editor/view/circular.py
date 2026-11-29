@@ -19,6 +19,7 @@ from PySide6.QtWidgets import QWidget
 
 from primut_plasmid_editor.model.annotations import Annotation, Segment
 from primut_plasmid_editor.model.document import PlasmidDocument
+from primut_plasmid_editor.model.enzymes import Cutsite
 from primut_plasmid_editor.model.overlay import EditorOverlay, PrimerMark
 from primut_plasmid_editor.model.selection import Selection
 from primut_plasmid_editor.render.layout import CircularGeometry
@@ -42,6 +43,9 @@ _SELECTION_WIDTH = 14.0
 #: Overlay mark sizes in pixels: mutation tick length, note pin radius.
 _MUTATION_TICK = 10.0
 _NOTE_PIN = 4.0
+
+#: Radial length (pixels) of a cutsite tick drawn just inside the backbone.
+_CUTSITE_TICK = 8.0
 
 
 def qt_arc_angles(start_angle: float, span_angle: float) -> tuple[int, int]:
@@ -98,11 +102,28 @@ class CircularMapView(QWidget):
         self._theme: EditorTheme = EditorTheme()
         self._selection: Selection | None = None
         self._overlay: EditorOverlay | None = None
+        self._cutsites: list[Cutsite] = []
+        self._show_cutsites = False
 
     @property
     def overlay(self) -> EditorOverlay | None:
         """Return the plan overlay currently drawn over the map, if any."""
         return self._overlay
+
+    @property
+    def cutsites(self) -> list[Cutsite]:
+        """Return the cutsite positions currently drawn over the map."""
+        return list(self._cutsites)
+
+    def set_cutsites(self, cutsites: list[Cutsite]) -> None:
+        """Set (or clear) the restriction cutsite ticks drawn over the map, and repaint."""
+        self._cutsites = list(cutsites)
+        self.update()
+
+    def set_show_cutsites(self, show: bool) -> None:
+        """Toggle whether the cutsite ticks are drawn, and repaint."""
+        self._show_cutsites = show
+        self.update()
 
     def set_document(self, document: PlasmidDocument) -> None:
         """Replace the displayed document, clear the selection, and repaint."""
@@ -223,6 +244,10 @@ class CircularMapView(QWidget):
         if self._overlay is not None:
             self._paint_overlay(painter, geometry, length, theme)
 
+        # Restriction cutsite ticks, if any.
+        if self._show_cutsites:
+            self._paint_cutsites(painter, geometry, length, theme)
+
         # Center label: name and length.
         painter.setPen(theme.foreground)
         painter.drawText(QRectF(0, 0, width, height), _ALIGN_CENTER, f"{document.name}\n{length} bp")
@@ -328,6 +353,21 @@ class CircularMapView(QWidget):
             painter.setBrush(QBrush(theme.foreground))
             painter.setPen(Qt.PenStyle.NoPen)
             painter.drawEllipse(QPointF(x, y), _NOTE_PIN, _NOTE_PIN)
+
+    def _paint_cutsites(self, painter: QPainter, geometry: CircularGeometry, length: int, theme: EditorTheme) -> None:
+        """Draw a radial tick just inside the backbone at each cutsite position."""
+        radius = geometry.radius
+        for cutsite in self._cutsites:
+            if not 0 <= cutsite.position < length:
+                continue
+            angle = math.radians(geometry.angle_for(cutsite.position, length))
+            sin_a, cos_a = math.sin(angle), math.cos(angle)
+            x1 = geometry.center_x + radius * sin_a
+            y1 = geometry.center_y - radius * cos_a
+            x2 = geometry.center_x + (radius - _CUTSITE_TICK) * sin_a
+            y2 = geometry.center_y - (radius - _CUTSITE_TICK) * cos_a
+            painter.setPen(QPen(theme.axis, 2.0))
+            painter.drawLine(QPointF(x1, y1), QPointF(x2, y2))
 
     def _paint_ticks(self, painter: QPainter, geometry: CircularGeometry, length: int, theme: EditorTheme) -> None:
         """Draw 12 axis ticks, labelled with their position for 12-divisible lengths."""

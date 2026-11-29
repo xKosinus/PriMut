@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QWidget
 
 from primut_plasmid_editor.model.annotations import Annotation
 from primut_plasmid_editor.model.document import PlasmidDocument
+from primut_plasmid_editor.model.enzymes import Cutsite
 from primut_plasmid_editor.model.overlay import EditorOverlay
 from primut_plasmid_editor.model.selection import Selection
 from primut_plasmid_editor.render.layout import LinearGeometry
@@ -44,6 +45,9 @@ _ARROW_SIZE = 6.0
 _MUTATION_TOP, _MUTATION_BOTTOM = _CDS_BOTTOM + 10.0, _CDS_BOTTOM + 22.0
 _NOTE_TOP, _NOTE_BOTTOM = _MUTATION_BOTTOM + 8.0, _MUTATION_BOTTOM + 20.0
 _NOTE_PIN = 3.0
+
+#: Vertical length (pixels) of a cutsite tick drawn just above the ruler.
+_CUTSITE_TICK = 8.0
 
 #: Alignment flags: left-center and center (Qt.AlignmentFlag).
 _ALIGN_LEFT_CENTER = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
@@ -104,11 +108,28 @@ class LinearMapView(QWidget):
         self._theme: EditorTheme = EditorTheme()
         self._selection: Selection | None = None
         self._overlay: EditorOverlay | None = None
+        self._cutsites: list[Cutsite] = []
+        self._show_cutsites = False
 
     @property
     def overlay(self) -> EditorOverlay | None:
         """Return the plan overlay currently drawn over the map, if any."""
         return self._overlay
+
+    @property
+    def cutsites(self) -> list[Cutsite]:
+        """Return the cutsite positions currently drawn over the map."""
+        return list(self._cutsites)
+
+    def set_cutsites(self, cutsites: list[Cutsite]) -> None:
+        """Set (or clear) the restriction cutsite ticks drawn over the map, and repaint."""
+        self._cutsites = list(cutsites)
+        self.update()
+
+    def set_show_cutsites(self, show: bool) -> None:
+        """Toggle whether the cutsite ticks are drawn, and repaint."""
+        self._show_cutsites = show
+        self.update()
 
     def set_document(self, document: PlasmidDocument) -> None:
         """Replace the displayed document, clear the selection, and repaint."""
@@ -222,6 +243,10 @@ class LinearMapView(QWidget):
         if self._overlay is not None:
             self._paint_overlay(painter, geometry, length, theme)
 
+        # Restriction cutsite ticks, if any.
+        if self._show_cutsites:
+            self._paint_cutsites(painter, geometry, length, theme)
+
     def _paint_ruler(self, painter: QPainter, geometry: LinearGeometry, length: int, theme: EditorTheme) -> None:
         """Draw the ruler baseline, adaptive ticks, and their labels."""
         x0 = geometry.left
@@ -320,6 +345,15 @@ class LinearMapView(QWidget):
             painter.setBrush(QBrush(theme.foreground))
             painter.setPen(Qt.PenStyle.NoPen)
             painter.drawEllipse(QPointF(x, mid), _NOTE_PIN, _NOTE_PIN)
+
+    def _paint_cutsites(self, painter: QPainter, geometry: LinearGeometry, length: int, theme: EditorTheme) -> None:
+        """Draw a vertical tick just above the ruler at each cutsite position."""
+        for cutsite in self._cutsites:
+            if not 0 <= cutsite.position < length:
+                continue
+            x = geometry.x_for(cutsite.position)
+            painter.setPen(QPen(theme.axis, 2.0))
+            painter.drawLine(QPointF(x, _RULER_TOP), QPointF(x, _RULER_TOP + _CUTSITE_TICK))
 
     def _paint_selection(self, painter: QPainter, geometry: LinearGeometry, theme: EditorTheme) -> None:
         """Draw the current selection as a marker line spanning all tracks."""
