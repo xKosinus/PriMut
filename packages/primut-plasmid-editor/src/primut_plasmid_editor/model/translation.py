@@ -62,9 +62,10 @@ def translation_row_entries(
     position of the codon's first base within the row, so residues align
     under the base that starts their codon. For a positive frame ``f`` the
     codon starts at base ``f + 3*k``; for a negative frame ``-f`` the
-    reverse-complement codon maps back to the plus-strand start base
-    ``len(sequence) - (f - 1) - 3*k - 3``. Only complete codons are
-    translated (standard code, table 1); entries are sorted by column.
+    reverse-complement codon ``sense + 3*k`` (where ``sense = -f - 1``) maps
+    back to the plus-strand start base ``len(sequence) - (f - 1) - 3*k - 3``.
+    Only complete codons are translated (standard code, table 1); entries
+    are sorted by column.
     """
     if frame not in (0, 1, 2, -1, -2, -3):
         msg = f"frame must be one of 0, 1, 2, -1, -2, -3, got {frame}"
@@ -81,15 +82,16 @@ def translation_row_entries(
             codons.append((start - row_start, upper[start : start + 3]))
             start += 3
     else:
-        sense = -frame
+        sense = -frame - 1
         rc = str(Seq(upper).reverse_complement())
-        rc_start = len(rc) - (length - (sense - 1))
         k = 0
-        while rc_start + 3 * k < row_start:
-            k += 1
-        while rc_start + 3 * k < row_end and rc_start + 3 * (k + 1) <= len(rc):
-            plus_start = length - (sense - 1) - 3 * k - 3
-            codons.append((plus_start - row_start, rc[rc_start + 3 * k : rc_start + 3 * k + 3]))
+        while True:
+            rc_start = sense + 3 * k
+            if rc_start + 3 > length:
+                break
+            plus_start = length - rc_start - 3
+            if row_start <= plus_start < row_end:
+                codons.append((plus_start - row_start, rc[rc_start : rc_start + 3]))
             k += 1
     codons.sort(key=lambda entry: entry[0])
     if not codons:
