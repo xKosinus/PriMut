@@ -8,6 +8,15 @@ from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 
 
+def test_sequence_view_translation_visibility_changes_height(qapp: QApplication) -> None:
+    view = SequenceView()
+    view.set_document(PlasmidDocument.from_sequence("p", "ATGAAATAG"))
+    base = view.minimumHeight()
+    view.set_translation_visible(True)
+    assert view.minimumHeight() > base
+    assert view.translation_visible is True
+
+
 def test_sequence_view_renders_rows(qapp: QApplication) -> None:
     doc = PlasmidDocument.from_sequence("p", "ATGC" * 45)
     view = SequenceView()

@@ -19,6 +19,7 @@ from PySide6.QtWidgets import QWidget
 from primut_plasmid_editor.model.document import PlasmidDocument
 from primut_plasmid_editor.model.overlay import EditorOverlay
 from primut_plasmid_editor.model.selection import Selection
+from primut_plasmid_editor.model.translation import six_frame_translation
 from primut_plasmid_editor.render.palette import EditorTheme
 
 #: Number of bases drawn on each text row.
@@ -42,6 +43,12 @@ _MUTATION_ALPHA = 110
 #: Width (pixels) of the note marker column drawn at the row's right edge.
 _NOTE_WIDTH = 8.0
 
+#: Height (pixels) of one translation row drawn below a base row.
+_TRANSLATION_ROW_HEIGHT = 14
+
+#: Frames rendered by default when translation rows are enabled.
+_DEFAULT_TRANSLATION_FRAMES = (0,)
+
 
 class SequenceView(QWidget):
     """A read-only monospace text view of a :class:`PlasmidDocument`."""
@@ -63,6 +70,10 @@ class SequenceView(QWidget):
         self._selection: Selection | None = None
         self._caret: int = -1
         self._overlay: EditorOverlay | None = None
+        self._translation_visible: bool = False
+        self._translation_frames: list[int] = list(_DEFAULT_TRANSLATION_FRAMES)
+        self._translations: dict[int, str] | None = None
+        self._translations_sequence: str = ""
         self.setMinimumHeight(self.ROW_HEIGHT)
 
     @property
@@ -75,7 +86,9 @@ class SequenceView(QWidget):
         self._document = document
         self._selection = None
         self._caret = -1
-        self.setMinimumHeight(self.minimum_height_for(len(document.sequence)))
+        self._translations = None
+        self._translations_sequence = ""
+        self.setMinimumHeight(self.minimum_height_for(len(document.sequence), self._translation_row_count()))
         self.update()
 
     def set_theme(self, theme: EditorTheme) -> None:
@@ -98,14 +111,65 @@ class SequenceView(QWidget):
         self._overlay = overlay
         self.update()
 
+    @property
+    def translation_visible(self) -> bool:
+        """Return whether translation rows are drawn below the base rows."""
+        return self._translation_visible
+
+    def set_translation_visible(self, visible: bool) -> None:
+        """
+        Show or hide the translation rows below the base rows.
+
+        When enabled, the minimum height grows by one translation row per base
+        row (or one per enabled frame, whichever is larger), and the view repaints.
+        """
+        self._translation_visible = visible
+        self._refresh_height()
+        self.update()
+
+    def set_translation_frames(self, frames: list[int]) -> None:
+        """
+        Select which reading frames render as translation rows.
+
+        Valid frames are ``0``, ``1``, ``2``, ``-1``, ``-2``, ``-3``. The
+        minimum height is recomputed and the view repaints.
+        """
+        self._translation_frames = list(frames)
+        self._refresh_height()
+        self.update()
+
+    def _refresh_height(self) -> None:
+        """Recompute the minimum height from the document and translation rows."""
+        length = len(self._document.sequence) if self._document is not None else 0
+        self.setMinimumHeight(self.minimum_height_for(length, self._translation_row_count()))
+
+    def _translation_row_count(self) -> int:
+        """Return the number of translation rows per base row (0 when hidden)."""
+        if not self._translation_visible:
+            return 0
+        return max(1, len(self._translation_frames))
+
+    def _row_pitch(self) -> int:
+        """Return the vertical distance between the tops of consecutive base rows."""
+        return self.ROW_HEIGHT + self._translation_row_count() * _TRANSLATION_ROW_HEIGHT
+
+    def _translations_for(self, sequence: str) -> dict[int, str]:
+        """Return (and cache) the six-frame translations for ``sequence``."""
+        if self._translations is None or self._translations_sequence != sequence:
+            self._translations = six_frame_translation(sequence)
+            self._translations_sequence = sequence
+        return self._translations
+
     @staticmethod
-    def minimum_height_for(length: int) -> int:
+    def minimum_height_for(length: int, translation_rows: int = 0) -> int:
         """
         Return the widget height needed to show ``length`` bases.
 
-        ``ceil(length / 60)`` rows of :attr:`ROW_HEIGHT`, at least one row.
+        ``ceil(length / 60)`` base rows of :attr:`ROW_HEIGHT` each, plus
+        ``translation_rows`` rows of ``_TRANSLATION_ROW_HEIGHT`` per base row.
         """
-        return max(1, math.ceil(length / _BASES_PER_ROW)) * SequenceView.ROW_HEIGHT
+        rows = max(1, math.ceil(length / _BASES_PER_ROW))
+        return rows * (SequenceView.ROW_HEIGHT + translation_rows * _TRANSLATION_ROW_HEIGHT)
 
     def paint_to(self, device: QPaintDevice) -> None:
         """Paint the text onto ``device`` at the current widget size."""
@@ -149,7 +213,7 @@ class SequenceView(QWidget):
         if document is None or not document.sequence:
             return
         length = len(document.sequence)
-        row = (y - _TOP) // self.ROW_HEIGHT
+        row = (y - _TOP) // self._row_pitch()
         column = self._column_for_x(x)
         position = int(row * _BASES_PER_ROW + column)
         position = min(max(position, 0), length - 1)
@@ -210,15 +274,18 @@ class SequenceView(QWidget):
         if self._selection is not None:
             self._paint_selection(painter, metrics, length, theme)
 
-        # Base letters, row by row.
+        # Base letters, row by row (translation rows follow each base row).
+        pitch = self._row_pitch()
         for row in range(math.ceil(length / _BASES_PER_ROW)):
-            row_top = _TOP + row * self.ROW_HEIGHT
+            row_top = _TOP + row * pitch
             painter.setPen(theme.foreground)
             painter.drawText(
                 QRectF(_LEFT, row_top, width - _LEFT, self.ROW_HEIGHT),
                 _ALIGN_LEFT_CENTER,
                 sequence[row * _BASES_PER_ROW : (row + 1) * _BASES_PER_ROW],
             )
+            if self._translation_visible:
+                self._paint_translation_rows(painter, sequence, row, row_top, theme, width)
 
         # Caret line on top of everything.
         if 0 <= self._caret < length:
@@ -236,7 +303,7 @@ class SequenceView(QWidget):
             last = min(end, row_start + _BASES_PER_ROW)
             if first >= last:
                 continue
-            row_top = _TOP + row * self.ROW_HEIGHT
+            row_top = _TOP + row * self._row_pitch()
             x0 = _LEFT + (first - row_start) * advance
             x1 = _LEFT + (last - row_start) * advance
             painter.fillRect(QRectF(x0, row_top, x1 - x0, self.ROW_HEIGHT), QBrush(band_color))
@@ -266,7 +333,7 @@ class SequenceView(QWidget):
                 last = min(mutation.codon_end, row_start + _BASES_PER_ROW)
                 if first >= last:
                     continue
-                row_top = _TOP + row * self.ROW_HEIGHT
+                row_top = _TOP + row * self._row_pitch()
                 x0 = _LEFT + (first - row_start) * advance
                 x1 = _LEFT + (last - row_start) * advance
                 painter.fillRect(QRectF(x0, row_top, x1 - x0, self.ROW_HEIGHT), QBrush(highlight))
@@ -274,7 +341,7 @@ class SequenceView(QWidget):
             if not 0 <= note.position < length:
                 continue
             row = note.position // _BASES_PER_ROW
-            row_top = _TOP + row * self.ROW_HEIGHT
+            row_top = _TOP + row * self._row_pitch()
             painter.setBrush(QBrush(theme.foreground))
             painter.setPen(Qt.PenStyle.NoPen)
             painter.drawRoundedRect(
@@ -295,17 +362,36 @@ class SequenceView(QWidget):
             last = min(end, row_start + _BASES_PER_ROW)
             if first >= last:
                 continue
-            row_top = _TOP + row * self.ROW_HEIGHT
+            row_top = _TOP + row * self._row_pitch()
             x0 = _LEFT + (first - row_start) * metrics.horizontalAdvance("A")
             x1 = _LEFT + (last - row_start) * metrics.horizontalAdvance("A")
             painter.fillRect(QRectF(x0, row_top, x1 - x0, self.ROW_HEIGHT), QBrush(highlight))
+
+    def _paint_translation_rows(
+        self, painter: QPainter, sequence: str, row: int, base_row_top: float, theme: EditorTheme, width: float
+    ) -> None:
+        """
+        Draw the translation rows below the base row starting at ``base_row_top``.
+
+        Each enabled frame is drawn on its own line in a muted (axis) color,
+        one amino-acid letter per base column.
+        """
+        translations = self._translations_for(sequence)
+        muted = QColor(theme.axis)
+        row_start = row * _BASES_PER_ROW
+        painter.setPen(muted)
+        for i, frame in enumerate(self._translation_frames):
+            protein = translations.get(frame, "")
+            line = protein[row_start // 3 : (row_start + _BASES_PER_ROW) // 3]
+            top = base_row_top + self.ROW_HEIGHT + i * _TRANSLATION_ROW_HEIGHT
+            painter.drawText(QRectF(_LEFT, top, width - _LEFT, _TRANSLATION_ROW_HEIGHT), _ALIGN_LEFT_CENTER, line)
 
     def _paint_caret(self, painter: QPainter, metrics: QFontMetrics, theme: EditorTheme) -> None:
         """Draw the caret as a vertical line at the base index ``self._caret``."""
         caret = self._caret
         row = caret // _BASES_PER_ROW
         column = caret % _BASES_PER_ROW
-        row_top = _TOP + row * self.ROW_HEIGHT
+        row_top = _TOP + row * self._row_pitch()
         x = _LEFT + column * metrics.horizontalAdvance("A")
         painter.setPen(QPen(theme.foreground, 1.0))
         painter.setBrush(QBrush(QColor(0, 0, 0, 0)))
