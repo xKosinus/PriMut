@@ -17,8 +17,9 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QMouseEvent, QPaintDevice, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
-from primut_plasmid_editor.model.annotations import Annotation
+from primut_plasmid_editor.model.annotations import Annotation, Segment
 from primut_plasmid_editor.model.document import PlasmidDocument
+from primut_plasmid_editor.model.overlay import EditorOverlay, PrimerMark
 from primut_plasmid_editor.model.selection import Selection
 from primut_plasmid_editor.render.layout import CircularGeometry
 from primut_plasmid_editor.render.palette import EditorTheme
@@ -38,6 +39,10 @@ _FEATURE_WIDTH = 12.0
 _CDS_WIDTH = 16.0
 _SELECTION_WIDTH = 14.0
 
+#: Overlay mark sizes in pixels: mutation tick length, note pin radius.
+_MUTATION_TICK = 10.0
+_NOTE_PIN = 4.0
+
 
 def qt_arc_angles(start_angle: float, span_angle: float) -> tuple[int, int]:
     """
@@ -48,6 +53,17 @@ def qt_arc_angles(start_angle: float, span_angle: float) -> tuple[int, int]:
     is rotated by +90 degrees and the (clockwise-positive) span is negated.
     """
     return (round((90.0 - start_angle) * 16), round(-span_angle * 16))
+
+
+def _overlay_primer_annotation(mark: PrimerMark) -> Annotation:
+    """Wrap a ``PrimerMark`` as a single-segment primer annotation for arc drawing."""
+    return Annotation(
+        id=mark.name,
+        name=mark.name,
+        kind="primer",
+        segments=[Segment(mark.binding_start, mark.binding_end)],
+        strand=mark.strand,
+    )
 
 
 def selection_arc_span(start: int, end: int, length: int) -> float:
@@ -81,11 +97,22 @@ class CircularMapView(QWidget):
         self._document: PlasmidDocument | None = None
         self._theme: EditorTheme = EditorTheme()
         self._selection: Selection | None = None
+        self._overlay: EditorOverlay | None = None
+
+    @property
+    def overlay(self) -> EditorOverlay | None:
+        """Return the plan overlay currently drawn over the map, if any."""
+        return self._overlay
 
     def set_document(self, document: PlasmidDocument) -> None:
         """Replace the displayed document, clear the selection, and repaint."""
         self._document = document
         self._selection = None
+        self.update()
+
+    def set_overlay(self, overlay: EditorOverlay | None) -> None:
+        """Set (or clear) the read-only plan overlay drawn over the map, and repaint."""
+        self._overlay = overlay
         self.update()
 
     def set_theme(self, theme: EditorTheme) -> None:
@@ -192,6 +219,10 @@ class CircularMapView(QWidget):
         if self._selection is not None:
             self._paint_selection(painter, geometry, length, theme)
 
+        # Overlay marks (plan mutations, primers, notes), if any.
+        if self._overlay is not None:
+            self._paint_overlay(painter, geometry, length, theme)
+
         # Center label: name and length.
         painter.setPen(theme.foreground)
         painter.drawText(QRectF(0, 0, width, height), _ALIGN_CENTER, f"{document.name}\n{length} bp")
@@ -260,6 +291,43 @@ class CircularMapView(QWidget):
         if span <= 0:
             return
         self._paint_arc(painter, geometry, start_angle, span, geometry.radius, _SELECTION_WIDTH, theme.selection, None)
+
+    def _paint_overlay(self, painter: QPainter, geometry: CircularGeometry, length: int, theme: EditorTheme) -> None:
+        """
+        Draw the overlay marks: mutation ticks, primer arcs, and note pins.
+
+        Mutation marks are radial ticks at their ``codon_start`` on the
+        backbone; primer marks are arcs on the primer band (strand-colored);
+        note marks are small filled pins just inside the backbone.
+        """
+        overlay = self._overlay
+        if overlay is None:
+            return
+        radius = geometry.radius
+        for mutation in overlay.mutations:
+            if not 0 <= mutation.codon_start < length:
+                continue
+            angle = math.radians(geometry.angle_for(mutation.codon_start, length))
+            sin_a, cos_a = math.sin(angle), math.cos(angle)
+            x1 = geometry.center_x + radius * sin_a
+            y1 = geometry.center_y - radius * cos_a
+            x2 = geometry.center_x + (radius + _MUTATION_TICK) * sin_a
+            y2 = geometry.center_y - (radius + _MUTATION_TICK) * cos_a
+            painter.setPen(QPen(theme.mutation, 2.0))
+            painter.drawLine(QPointF(x1, y1), QPointF(x2, y2))
+        for primer in overlay.primers:
+            color = theme.primer if primer.strand > 0 else theme.feature
+            for start_angle, span in geometry.arcs_for(_overlay_primer_annotation(primer), length):
+                self._paint_arc(
+                    painter, geometry, start_angle, span, radius - _PRIMER_INSET, _PRIMER_WIDTH, color, None
+                )
+        for note in overlay.notes:
+            if not 0 <= note.position < length:
+                continue
+            x, y = geometry.point_for(note.position, length, radius - _PRIMER_INSET - _NOTE_PIN)
+            painter.setBrush(QBrush(theme.foreground))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawEllipse(QPointF(x, y), _NOTE_PIN, _NOTE_PIN)
 
     def _paint_ticks(self, painter: QPainter, geometry: CircularGeometry, length: int, theme: EditorTheme) -> None:
         """Draw 12 axis ticks, labelled with their position for 12-divisible lengths."""

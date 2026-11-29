@@ -17,6 +17,7 @@ from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QMouseEvent, QPai
 from PySide6.QtWidgets import QWidget
 
 from primut_plasmid_editor.model.document import PlasmidDocument
+from primut_plasmid_editor.model.overlay import EditorOverlay
 from primut_plasmid_editor.model.selection import Selection
 from primut_plasmid_editor.render.palette import EditorTheme
 
@@ -34,6 +35,12 @@ _ALIGN_LEFT_CENTER = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
 
 #: Per-kind annotation band opacity (0-255) for the full-row background bands.
 _BAND_ALPHA: dict[str, int] = {"feature": 40, "primer": 80, "cds": 60}
+
+#: Opacity (0-255) of the mutation codon background highlight.
+_MUTATION_ALPHA = 110
+
+#: Width (pixels) of the note marker column drawn at the row's right edge.
+_NOTE_WIDTH = 8.0
 
 
 class SequenceView(QWidget):
@@ -55,7 +62,13 @@ class SequenceView(QWidget):
         self._theme: EditorTheme = EditorTheme()
         self._selection: Selection | None = None
         self._caret: int = -1
+        self._overlay: EditorOverlay | None = None
         self.setMinimumHeight(self.ROW_HEIGHT)
+
+    @property
+    def overlay(self) -> EditorOverlay | None:
+        """Return the plan overlay currently drawn over the text, if any."""
+        return self._overlay
 
     def set_document(self, document: PlasmidDocument) -> None:
         """Replace the displayed document, clear the selection and caret, and repaint."""
@@ -78,6 +91,11 @@ class SequenceView(QWidget):
     def set_caret(self, position: int) -> None:
         """Move the caret to ``position`` and repaint."""
         self._caret = position
+        self.update()
+
+    def set_overlay(self, overlay: EditorOverlay | None) -> None:
+        """Set (or clear) the read-only plan overlay drawn over the text, and repaint."""
+        self._overlay = overlay
         self.update()
 
     @staticmethod
@@ -184,6 +202,10 @@ class SequenceView(QWidget):
             for segment in annotation.segments:
                 self._paint_band(painter, segment.start, segment.end, alpha, color)
 
+        # Mutation codon highlights and note markers, if any.
+        if self._overlay is not None:
+            self._paint_overlay(painter, metrics, length, theme, width)
+
         # Selection highlight, if any.
         if self._selection is not None:
             self._paint_selection(painter, metrics, length, theme)
@@ -218,6 +240,46 @@ class SequenceView(QWidget):
             x0 = _LEFT + (first - row_start) * advance
             x1 = _LEFT + (last - row_start) * advance
             painter.fillRect(QRectF(x0, row_top, x1 - x0, self.ROW_HEIGHT), QBrush(band_color))
+
+    def _paint_overlay(
+        self, painter: QPainter, metrics: QFontMetrics, length: int, theme: EditorTheme, width: float
+    ) -> None:
+        """
+        Draw the overlay marks: mutation codon highlights and note markers.
+
+        Mutation marks get a translucent ``theme.mutation`` background over
+        their codon bases; note marks get a small filled pin in the marker
+        column at the right edge of the row containing their position.
+        """
+        overlay = self._overlay
+        if overlay is None:
+            return
+        advance = metrics.horizontalAdvance("A")
+        for mutation in overlay.mutations:
+            if mutation.codon_start < 0 or mutation.codon_end > length:
+                continue
+            highlight = QColor(theme.mutation)
+            highlight.setAlpha(_MUTATION_ALPHA)
+            for row in range(math.ceil(mutation.codon_end / _BASES_PER_ROW)):
+                row_start = row * _BASES_PER_ROW
+                first = max(mutation.codon_start, row_start)
+                last = min(mutation.codon_end, row_start + _BASES_PER_ROW)
+                if first >= last:
+                    continue
+                row_top = _TOP + row * self.ROW_HEIGHT
+                x0 = _LEFT + (first - row_start) * advance
+                x1 = _LEFT + (last - row_start) * advance
+                painter.fillRect(QRectF(x0, row_top, x1 - x0, self.ROW_HEIGHT), QBrush(highlight))
+        for note in overlay.notes:
+            if not 0 <= note.position < length:
+                continue
+            row = note.position // _BASES_PER_ROW
+            row_top = _TOP + row * self.ROW_HEIGHT
+            painter.setBrush(QBrush(theme.foreground))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawRoundedRect(
+                QRectF(width - _NOTE_WIDTH, row_top + 2, _NOTE_WIDTH - 2, self.ROW_HEIGHT - 4), 2.0, 2.0
+            )
 
     def _paint_selection(self, painter: QPainter, metrics: QFontMetrics, length: int, theme: EditorTheme) -> None:
         """Draw the current selection as a translucent block behind the base letters."""

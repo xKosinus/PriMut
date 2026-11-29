@@ -59,6 +59,60 @@ def test_click_in_row_one_first_base_maps_to_index_60(qapp: QApplication) -> Non
     assert positions == [60]
 
 
+def test_sequence_view_accepts_overlay(qapp: QApplication) -> None:
+    from primut_plasmid_editor.model.overlay import EditorOverlay, MutationMark
+
+    view = SequenceView()
+    view.resize(800, 300)
+    view.set_document(PlasmidDocument.from_sequence("p", "ATGAAATAG"))
+    overlay = EditorOverlay(
+        mutations=[
+            MutationMark(
+                mutation="N1G",
+                codon_start=0,
+                codon_end=3,
+                wt_codon="ATG",
+                mutant_codon="GGG",
+                wt_residue="M",
+                mutant_residue="G",
+            )
+        ]
+    )
+    view.set_overlay(overlay)
+    assert view.overlay == overlay
+    view.set_overlay(None)
+    assert view.overlay is None
+
+
+def test_sequence_view_renders_with_overlay(qapp: QApplication) -> None:
+    from primut_plasmid_editor.model.overlay import EditorOverlay, MutationMark, NoteMark
+
+    doc = PlasmidDocument.from_sequence("p", "ATGC" * 45)
+    view = SequenceView()
+    view.resize(800, 300)
+    view.set_document(doc)
+    view.set_overlay(
+        EditorOverlay(
+            mutations=[
+                MutationMark(
+                    mutation="N2G",
+                    codon_start=3,
+                    codon_end=6,
+                    wt_codon="ATC",
+                    mutant_codon="GGT",
+                    wt_residue="I",
+                    mutant_residue="G",
+                )
+            ],
+            notes=[NoteMark(note_id="1", position=30, excerpt="pin")],
+        )
+    )
+    image = QImage(800, 300, QImage.Format.Format_ARGB32)
+    image.fill(0)
+    view.render(image)
+    assert any(image.pixelColor(x, y).alpha() for x in range(0, 800, 10) for y in range(0, 300, 10))
+
+
 def test_set_document_clears_stale_selection_and_caret(qapp: QApplication) -> None:
     view = SequenceView()
     view.resize(800, 300)

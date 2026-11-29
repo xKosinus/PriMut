@@ -130,6 +130,61 @@ def test_set_document_clears_stale_selection(qapp: QApplication) -> None:
     assert view._selection is None
 
 
+def test_linear_view_accepts_overlay(qapp: QApplication) -> None:
+    from primut_plasmid_editor.model.overlay import EditorOverlay, MutationMark
+
+    view = LinearMapView()
+    view.resize(600, 200)
+    view.set_document(PlasmidDocument.from_sequence("p", "ATGAAATAG", topology="linear"))
+    overlay = EditorOverlay(
+        mutations=[
+            MutationMark(
+                mutation="N1G",
+                codon_start=0,
+                codon_end=3,
+                wt_codon="ATG",
+                mutant_codon="GGG",
+                wt_residue="M",
+                mutant_residue="G",
+            )
+        ]
+    )
+    view.set_overlay(overlay)
+    assert view.overlay == overlay
+    view.set_overlay(None)
+    assert view.overlay is None
+
+
+def test_linear_view_renders_with_overlay(qapp: QApplication) -> None:
+    from primut_plasmid_editor.model.overlay import EditorOverlay, MutationMark, NoteMark, PrimerMark
+
+    doc = PlasmidDocument.from_sequence("p", "A" * 100, topology="linear")
+    view = LinearMapView()
+    view.resize(600, 200)
+    view.set_document(doc)
+    view.set_overlay(
+        EditorOverlay(
+            mutations=[
+                MutationMark(
+                    mutation="N5G",
+                    codon_start=10,
+                    codon_end=13,
+                    wt_codon="AAT",
+                    mutant_codon="GGT",
+                    wt_residue="N",
+                    mutant_residue="G",
+                )
+            ],
+            primers=[PrimerMark(name="fwd", sequence="ATGCAATG", binding_start=30, binding_end=38)],
+            notes=[NoteMark(note_id="1", position=50, excerpt="pin")],
+        )
+    )
+    image = QImage(600, 200, QImage.Format.Format_ARGB32)
+    image.fill(0)
+    view.paint_to(image)
+    assert any(image.pixelColor(x, y).alpha() for x in range(0, 600, 10) for y in range(0, 200, 10))
+
+
 def test_ruler_edge_labels_need_room_on_both_sides(qapp: QApplication) -> None:
     # 500 bp in a 660 px widget: 6 px per base, so the 25 px label half-width is
     # not available at either edge tick (x0 and x1); the inner ticks are labelled.

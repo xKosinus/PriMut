@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QWidget
 
 from primut_plasmid_editor.model.annotations import Annotation
 from primut_plasmid_editor.model.document import PlasmidDocument
+from primut_plasmid_editor.model.overlay import EditorOverlay
 from primut_plasmid_editor.model.selection import Selection
 from primut_plasmid_editor.render.layout import LinearGeometry
 from primut_plasmid_editor.render.palette import EditorTheme
@@ -38,6 +39,11 @@ _CDS_TOP, _CDS_BOTTOM = _PRIMER_BOTTOM + 10.0, _PRIMER_BOTTOM + 30.0
 _BAR_WIDTH = 10.0
 _CDS_WIDTH = 16.0
 _ARROW_SIZE = 6.0
+
+#: Overlay lane layout (pixels) and mark sizes.
+_MUTATION_TOP, _MUTATION_BOTTOM = _CDS_BOTTOM + 10.0, _CDS_BOTTOM + 22.0
+_NOTE_TOP, _NOTE_BOTTOM = _MUTATION_BOTTOM + 8.0, _MUTATION_BOTTOM + 20.0
+_NOTE_PIN = 3.0
 
 #: Alignment flags: left-center and center (Qt.AlignmentFlag).
 _ALIGN_LEFT_CENTER = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
@@ -97,11 +103,22 @@ class LinearMapView(QWidget):
         self._document: PlasmidDocument | None = None
         self._theme: EditorTheme = EditorTheme()
         self._selection: Selection | None = None
+        self._overlay: EditorOverlay | None = None
+
+    @property
+    def overlay(self) -> EditorOverlay | None:
+        """Return the plan overlay currently drawn over the map, if any."""
+        return self._overlay
 
     def set_document(self, document: PlasmidDocument) -> None:
         """Replace the displayed document, clear the selection, and repaint."""
         self._document = document
         self._selection = None
+        self.update()
+
+    def set_overlay(self, overlay: EditorOverlay | None) -> None:
+        """Set (or clear) the read-only plan overlay drawn over the map, and repaint."""
+        self._overlay = overlay
         self.update()
 
     def set_theme(self, theme: EditorTheme) -> None:
@@ -201,6 +218,10 @@ class LinearMapView(QWidget):
         if self._selection is not None:
             self._paint_selection(painter, geometry, theme)
 
+        # Overlay marks (plan mutations, primers, notes), if any.
+        if self._overlay is not None:
+            self._paint_overlay(painter, geometry, length, theme)
+
     def _paint_ruler(self, painter: QPainter, geometry: LinearGeometry, length: int, theme: EditorTheme) -> None:
         """Draw the ruler baseline, adaptive ticks, and their labels."""
         x0 = geometry.left
@@ -264,6 +285,41 @@ class LinearMapView(QWidget):
             points = [QPointF(px, py) for px, py in _bar_arrow_points(x0, x1, mid, annotation.strand, _ARROW_SIZE)]
             painter.setBrush(QBrush(self._theme.background))
             painter.drawPolygon(points)
+
+    def _paint_overlay(self, painter: QPainter, geometry: LinearGeometry, length: int, theme: EditorTheme) -> None:
+        """
+        Draw the overlay marks: mutation markers, primer bars, and note pins.
+
+        Mutation marks are vertical lines in the mutation lane at
+        ``codon_start``; primer marks are bars in the primer lane (strand
+        colored); note marks are small filled pins in the note lane.
+        """
+        overlay = self._overlay
+        if overlay is None:
+            return
+        for mutation in overlay.mutations:
+            if not 0 <= mutation.codon_start < length:
+                continue
+            x = geometry.x_for(mutation.codon_start)
+            painter.setPen(QPen(theme.mutation, 2.0))
+            painter.drawLine(QPointF(x, _MUTATION_TOP), QPointF(x, _MUTATION_BOTTOM))
+        for primer in overlay.primers:
+            x0, x1 = geometry.range_for(primer.binding_start, primer.binding_end)
+            if x1 <= x0:
+                continue
+            mid = (_PRIMER_TOP + _PRIMER_BOTTOM) / 2
+            color = theme.primer if primer.strand > 0 else theme.feature
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QBrush(color))
+            painter.drawRoundedRect(QRectF(x0, mid - _BAR_WIDTH / 2, x1 - x0, _BAR_WIDTH), 2.0, 2.0)
+        for note in overlay.notes:
+            if not 0 <= note.position < length:
+                continue
+            x = geometry.x_for(note.position)
+            mid = (_NOTE_TOP + _NOTE_BOTTOM) / 2
+            painter.setBrush(QBrush(theme.foreground))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawEllipse(QPointF(x, mid), _NOTE_PIN, _NOTE_PIN)
 
     def _paint_selection(self, painter: QPainter, geometry: LinearGeometry, theme: EditorTheme) -> None:
         """Draw the current selection as a marker line spanning all tracks."""

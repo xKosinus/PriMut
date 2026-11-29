@@ -28,6 +28,7 @@ from primut_plasmid_editor.model.edits import (
     ReplaceRange,
     UpdateAnnotation,
 )
+from primut_plasmid_editor.model.overlay import EditorOverlay
 from primut_plasmid_editor.model.selection import Selection
 from primut_plasmid_editor.render.palette import EditorTheme
 from primut_plasmid_editor.view.circular import CircularMapView
@@ -62,6 +63,7 @@ class PlasmidEditorWidget(QWidget):
         self._stack: UndoStack | None = None
         self._theme: EditorTheme = EditorTheme()
         self._selection: Selection | None = None
+        self._overlay: EditorOverlay | None = None
         self._read_only = False
         self._path: Path | None = None
 
@@ -124,6 +126,11 @@ class PlasmidEditorWidget(QWidget):
         """Return ``True`` while edits are ignored."""
         return self._read_only
 
+    @property
+    def overlay(self) -> EditorOverlay | None:
+        """Return the plan overlay currently pushed to the views, if any."""
+        return self._overlay
+
     # -------------------------------------------------------------- document
 
     def set_document(self, document: PlasmidDocument, *, read_only: bool = False) -> None:
@@ -153,6 +160,17 @@ class PlasmidEditorWidget(QWidget):
         self._theme = theme
         for view in (self._circular_view, self._linear_view, self._sequence_view):
             view.set_theme(theme)
+
+    def set_overlay(self, overlay: EditorOverlay | None) -> None:
+        """
+        Set (or clear) the read-only plan overlay and push it to all views.
+
+        The overlay is host-supplied and never persisted by this widget;
+        replacing the document keeps the current overlay.
+        """
+        self._overlay = overlay
+        for view in (self._circular_view, self._linear_view, self._sequence_view):
+            view.set_overlay(overlay)
 
     # ------------------------------------------------------------ interaction
 
@@ -340,6 +358,7 @@ class PlasmidEditorWidget(QWidget):
             view.set_document(self._document)
             view.set_theme(self._theme)
             view.set_selection(self._selection)
+            view.set_overlay(self._overlay)
         self._sequence_view.set_caret(self._selection.start if self._selection else -1)
 
     def _refresh_toolbar(self) -> None:

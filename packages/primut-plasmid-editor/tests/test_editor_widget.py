@@ -143,6 +143,39 @@ def test_successful_save_emits_save_requested_with_path(qapp: QApplication, tmp_
     assert "Saved" in editor._status._message.text()
 
 
+def test_set_overlay_forwards_to_all_views(qapp: QApplication) -> None:
+    from primut_plasmid_editor.model.overlay import EditorOverlay, MutationMark
+
+    editor = PlasmidEditorWidget()
+    editor.set_document(PlasmidDocument.from_sequence("p", "A" * 100))
+    overlay = EditorOverlay(
+        mutations=[
+            MutationMark(
+                mutation="N1G",
+                codon_start=0,
+                codon_end=3,
+                wt_codon="AAT",
+                mutant_codon="GGT",
+                wt_residue="N",
+                mutant_residue="G",
+            )
+        ]
+    )
+    editor.set_overlay(overlay)
+    assert editor.overlay == overlay
+    assert editor._circular_view.overlay == overlay
+    assert editor._linear_view.overlay == overlay
+    assert editor._sequence_view.overlay == overlay
+    editor.set_overlay(None)
+    cleared = (
+        editor.overlay,
+        editor._circular_view.overlay,
+        editor._linear_view.overlay,
+        editor._sequence_view.overlay,
+    )
+    assert cleared == (None, None, None, None)
+
+
 def test_set_document_clears_stale_selection_in_widget_and_views(qapp: QApplication) -> None:
     editor = PlasmidEditorWidget()
     editor.resize(900, 600)
