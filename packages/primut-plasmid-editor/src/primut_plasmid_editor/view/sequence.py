@@ -19,7 +19,7 @@ from PySide6.QtWidgets import QWidget
 from primut_plasmid_editor.model.document import PlasmidDocument
 from primut_plasmid_editor.model.overlay import EditorOverlay
 from primut_plasmid_editor.model.selection import Selection
-from primut_plasmid_editor.model.translation import six_frame_translation
+from primut_plasmid_editor.model.translation import translation_row_entries
 from primut_plasmid_editor.render.palette import EditorTheme
 
 #: Number of bases drawn on each text row.
@@ -72,8 +72,6 @@ class SequenceView(QWidget):
         self._overlay: EditorOverlay | None = None
         self._translation_visible: bool = False
         self._translation_frames: list[int] = list(_DEFAULT_TRANSLATION_FRAMES)
-        self._translations: dict[int, str] | None = None
-        self._translations_sequence: str = ""
         self.setMinimumHeight(self.ROW_HEIGHT)
 
     @property
@@ -86,8 +84,6 @@ class SequenceView(QWidget):
         self._document = document
         self._selection = None
         self._caret = -1
-        self._translations = None
-        self._translations_sequence = ""
         self.setMinimumHeight(self.minimum_height_for(len(document.sequence), self._translation_row_count()))
         self.update()
 
@@ -152,13 +148,6 @@ class SequenceView(QWidget):
     def _row_pitch(self) -> int:
         """Return the vertical distance between the tops of consecutive base rows."""
         return self.ROW_HEIGHT + self._translation_row_count() * _TRANSLATION_ROW_HEIGHT
-
-    def _translations_for(self, sequence: str) -> dict[int, str]:
-        """Return (and cache) the six-frame translations for ``sequence``."""
-        if self._translations is None or self._translations_sequence != sequence:
-            self._translations = six_frame_translation(sequence)
-            self._translations_sequence = sequence
-        return self._translations
 
     @staticmethod
     def minimum_height_for(length: int, translation_rows: int = 0) -> int:
@@ -373,18 +362,20 @@ class SequenceView(QWidget):
         """
         Draw the translation rows below the base row starting at ``base_row_top``.
 
-        Each enabled frame is drawn on its own line in a muted (axis) color,
-        one amino-acid letter per base column.
+        Each enabled frame is drawn on its own line in a muted (axis) color;
+        every residue is drawn at the column of its codon's first base and
+        spans the width of its three bases, so it sits under its codon.
         """
-        translations = self._translations_for(sequence)
-        muted = QColor(theme.axis)
+        metrics = self._font_metrics()
+        advance = metrics.horizontalAdvance("A")
         row_start = row * _BASES_PER_ROW
+        muted = QColor(theme.axis)
         painter.setPen(muted)
         for i, frame in enumerate(self._translation_frames):
-            protein = translations.get(frame, "")
-            line = protein[row_start // 3 : (row_start + _BASES_PER_ROW) // 3]
             top = base_row_top + self.ROW_HEIGHT + i * _TRANSLATION_ROW_HEIGHT
-            painter.drawText(QRectF(_LEFT, top, width - _LEFT, _TRANSLATION_ROW_HEIGHT), _ALIGN_LEFT_CENTER, line)
+            for column, residue in translation_row_entries(sequence, frame, row_start, _BASES_PER_ROW):
+                x = _LEFT + column * advance
+                painter.drawText(QRectF(x, top, 3 * advance, _TRANSLATION_ROW_HEIGHT), _ALIGN_LEFT_CENTER, residue)
 
     def _paint_caret(self, painter: QPainter, metrics: QFontMetrics, theme: EditorTheme) -> None:
         """Draw the caret as a vertical line at the base index ``self._caret``."""
