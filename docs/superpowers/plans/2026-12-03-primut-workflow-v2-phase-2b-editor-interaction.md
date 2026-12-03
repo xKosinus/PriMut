@@ -223,6 +223,7 @@ git commit -m "feat(editor): add linear zoom/pan and minimap"
 - Produces: `CircularGeometry` gains `arc_viewport: AngularViewport | None = None`, `rotation: float = 0.0`, and `zoom: float = 1.0`. Every angle goes through `arc_viewport.angle_for` (falling back to today's `360 * position / length` when it is `None`), then is rotated by `rotation` and wrapped into `[0, 360)`. `radius` is multiplied by `zoom`.
 - Produces: `CircularGeometry.is_visible_angle(angle) -> bool`, `CircularGeometry.clip_arc(start_angle, span_angle) -> list[tuple[float, float]]`, and `CircularGeometry.position_for_point(x, y) -> float | None` (the single angle→position path used by hit-testing).
 - Produces: `layout.widened_radius(base_radius, span_deg, width, height, pad=0.06) -> float` (pure; the ring-widening rule below).
+- Produces: module constants in `render/arc_viewport.py`: `MAX_ANGULAR_ZOOM = 360` and `DETAIL_BAND_SPAN_BP = 100.0` (switch to the straight detail band below this many visible bases); in `render/layout.py` `MAX_RING_RADIUS_FACTOR = 1.5`; all re-exported from the package root so hosts can tune them.
 - Produces: `CircularMapView.set_arc_viewport(vp)`, `arc_viewport` property, `render_mode` property (`"ring"` / `"arc"` / `"band"`), `set_rotation(degrees)`, `rotation` property, `set_zoom(factor)` / `zoom` property (radius), `zoom_at_pixel(x, y, factor)`, `pan_arc(degrees)`, `fit()`, `viewportChanged(object)`.
 - Produces: `hit_test_circular` delegates angle→position to `geometry.position_for_point`, so painting and clicking cannot drift.
 
@@ -233,8 +234,9 @@ git commit -m "feat(editor): add linear zoom/pan and minimap"
   - `half = radians(min(span, 180) / 2)`; horizontal extent of the arc is `2 * r * sin(half)` (or `2 * r` for `span >= 180`); vertical extent is `r * (1 - cos(half))` for `span <= 180` (a wide arc reaches the full diameter vertically only when it wraps past 180°, where horizontal becomes binding).
   - With `target_w = width * (1 - pad)` and `target_v = height * (1 - pad)`: `want_w = target_w / (2 * sin(half))` (or `target_w / 2` for `span >= 180`), `want_v = target_v / (1 - cos(half))` (or `target_v / 2`), then `r = clamp(min(want_w, want_v), base_radius, MAX_RING_RADIUS)`.
   - Measured against a 400×400 widget: the arc uses ~94% of the width from `fit` up to 10× zoom; past ~12× the cap binds and the arc narrows again (the ring cannot exceed 1.5× the widget without clipping the centre label and caps).
-- **Very deep zoom falls back to a straight detail band.** When `span_deg < DETAIL_BAND_SPAN` (`DETAIL_BAND_SPAN = 18.0`, i.e. zoom > 20×) the arc's curvature is no longer visible, so draw the visible span as a **straight horizontal band** instead of an arc: positions map linearly to x across the widget, tracks stack vertically (features, primers, cutsites, overlay, labels). Both renderings share the same `AngularViewport` mapping, so hit-testing (`position_for_point`) must switch with them: for the band, `x -> position` is linear across the visible span and `y` selects nothing on the ring.
-  - Rule: `CircularMapView.render_mode` is `"ring"` when fitted, `"arc"` when `span_deg >= DETAIL_BAND_SPAN`, `"band"` when narrower; expose it as a property so tests and the host can assert it.
+- **Very deep zoom falls back to a straight detail band.** When the visible window is narrower than `DETAIL_BAND_SPAN_BP` (`DETAIL_BAND_SPAN_BP = 100.0`, in **base positions**, not degrees — the on-screen angle is always `360°` once zoomed), draw the visible span as a **straight horizontal band** instead of an arc: positions map linearly to x across the widget, tracks stack vertically (features, primers, cutsites, overlay, labels). The widening rule above stops helping at roughly 100 visible bases (the radius cap binds), which is why this is the cutover. Both renderings share the same `AngularViewport` mapping, so hit-testing (`position_for_point`) must switch with them: for the band, `x -> position` is linear across the visible span and `y` selects nothing on the ring.
+  - `DETAIL_BAND_SPAN_BP` is a module-level constant in `render/arc_viewport.py` so the cutover is tunable without touching the view; the view reads it (never hard-codes `100`). Re-export `MAX_ANGULAR_ZOOM`, `DETAIL_BAND_SPAN_BP`, and `MAX_RING_RADIUS_FACTOR` from the package root so hosts and tests can adjust and assert them.
+  - Rule: `CircularMapView.render_mode` is `"ring"` when fitted, `"band"` when `arc_viewport.span < DETAIL_BAND_SPAN_BP`, else `"arc"`. Expose it as a property so tests and the host can assert it.
 - **Centre label.** When zoomed in `"arc"` mode, show the visible position range (`1234–1789 bp`) instead of the name; in `"band"` mode draw the range above the band.
 - **Shift+drag rotates** (wraps modulo 360, applied after the angular mapping; the band does not rotate). Plain drag stays a no-op until Task 6.
 - **Reset** (`R`, double-click on empty space, or `fit()`) restores the closed ring, the base radius, and the unrotated viewport.
@@ -305,8 +307,9 @@ def test_circular_eccentric_zoom_windows_positions(qapp: QApplication) -> None:
     view.set_document(PlasmidDocument.from_sequence("p", "A" * 1000))
     view.set_arc_viewport(AngularViewport.fit(1000).zoom_at(angle=0.0, factor=10.0))
     geom = view._geometry()
+    # Window is positions 0..100; position 500 is outside it (maps to no angle).
     assert geom.angle_for(0, 1000) is not None
-    assert geom.angle_for(500, 1000) is None  # opposite side is off-screen
+    assert geom.angle_for(500, 1000) is None
 
 
 def test_circular_click_inside_window_hits_correct_base(qapp: QApplication) -> None:
@@ -327,13 +330,19 @@ def test_circular_click_outside_window_selects_nothing(qapp: QApplication) -> No
     view = CircularMapView()
     view.resize(400, 400)
     view.set_document(PlasmidDocument.from_sequence("p", "A" * 1000))
-    # Span 100 positions starting at 0 = screen angles 0..36 degrees.
-    view.set_arc_viewport(AngularViewport.fit(1000).zoom_at(angle=0.0, factor=10.0))
-    geom = view._geometry()
+def test_circular_band_click_outside_is_ignored(qapp: QApplication) -> None:
+    from primut_plasmid_editor.render.arc_viewport import AngularViewport
+    view = CircularMapView()
+    view.resize(400, 400)
+    view.set_document(PlasmidDocument.from_sequence("p", "A" * 1000))
+    view.set_arc_viewport(AngularViewport.fit(1000).zoom_at(angle=0.0, factor=20.0))  # 50 bp band
+    assert view.render_mode == "band"
     got: list[int] = []
     view.selectionChanged.connect(lambda s: got.append(s.start))
-    view._activate_at(geom.center_x, geom.center_y + geom.radius)  # 6 o'clock = 180 deg, hidden
+    # In band mode positions map linearly across the widget; beyond the right edge is not a hit.
+    view._activate_at(view.width() + 50, view.height() / 2)
     assert got == []
+
 
 
 def test_circular_fit_restores_closed_ring(qapp: QApplication) -> None:
@@ -397,25 +406,44 @@ def test_circular_render_mode_ring_arc_band(qapp: QApplication) -> None:
     from primut_plasmid_editor.render.arc_viewport import AngularViewport
     view = CircularMapView()
     view.resize(400, 400)
-    view.set_document(PlasmidDocument.from_sequence("p", "A" * 10000))
+    view.set_document(PlasmidDocument.from_sequence("p", "A" * 1000))
     assert view.render_mode == "ring"
-    view.set_arc_viewport(AngularViewport.fit(10000).zoom_at(angle=0.0, factor=10.0))  # 36 deg
+    view.set_arc_viewport(AngularViewport.fit(1000).zoom_at(angle=0.0, factor=4.0))  # 250 bp visible
     assert view.render_mode == "arc"
-    view.set_arc_viewport(AngularViewport.fit(10000).zoom_at(angle=0.0, factor=100.0))  # 3.6 deg
+    view.set_arc_viewport(AngularViewport.fit(1000).zoom_at(angle=0.0, factor=20.0))  # 50 bp visible
     assert view.render_mode == "band"
+
+
+def test_circular_render_mode_boundary_follows_constant(qapp: QApplication) -> None:
+    import primut_plasmid_editor.render.arc_viewport as arc_module
+    from primut_plasmid_editor.render.arc_viewport import AngularViewport
+    view = CircularMapView()
+    view.resize(400, 400)
+    view.set_document(PlasmidDocument.from_sequence("p", "A" * 1000))
+    original = arc_module.DETAIL_BAND_SPAN_BP
+    try:
+        arc_module.DETAIL_BAND_SPAN_BP = 10.0
+        view.set_arc_viewport(AngularViewport.fit(1000).zoom_at(angle=0.0, factor=20.0))  # 50 bp > 10
+        assert view.render_mode == "arc"
+        arc_module.DETAIL_BAND_SPAN_BP = 100.0  # 50 bp now < 100
+        assert view.render_mode == "band"
+    finally:
+        arc_module.DETAIL_BAND_SPAN_BP = original
 
 
 def test_circular_band_mode_click_is_linear(qapp: QApplication) -> None:
     from primut_plasmid_editor.render.arc_viewport import AngularViewport
     view = CircularMapView()
     view.resize(400, 400)
-    view.set_document(PlasmidDocument.from_sequence("p", "ACGT" * 2500))
-    view.set_arc_viewport(AngularViewport.fit(10000).zoom_at(angle=0.0, factor=100.0))  # span 100, start 0
+    view.set_document(PlasmidDocument.from_sequence("p", "ACGT" * 250))
+    # 20x on a 1000 bp plasmid leaves a 50 bp window: below DETAIL_BAND_SPAN_BP.
+    view.set_arc_viewport(AngularViewport.fit(1000).zoom_at(angle=0.0, factor=20.0))
+    assert view.render_mode == "band"
     got: list[int] = []
     view.selectionChanged.connect(lambda s: got.append(s.start))
-    # Halfway across the band is position 50.
+    # Halfway across the band is position 25 of the visible 0..50 window.
     view._activate_at(view.width() / 2, view.height() / 2)
-    assert got and abs(got[0] - 50) <= 2
+    assert got and abs(got[0] - 25) <= 2
 ```
 
 - [ ] **Step 2: Run the tests to verify they fail**
@@ -817,7 +845,7 @@ git commit -m "docs(editor): document zoom/pan and record performance"
 ## Self-review notes
 
 - **Spec coverage:** §5.5 circular interactions including eccentric arc zoom and the open-arc detail view (Tasks 2–3, 5), linear zoom/pan + minimap + GC track (Tasks 2, and GC is a follow-up: it is not in the 2A model and needs a track model — see *deferred* below), sequence rows 60/120/240 + virtualization (Task 4), labels (Task 5); §5.6 selection/caret/shortcuts/context menus (Tasks 6–7); §5.13 performance (Task 8).
-- **Circular zoom decision:** Task 3 implements **angular (eccentric) zoom** chosen by the user — the visible span shrinks while the ring stays on screen as an open arc with end caps, rather than the simpler "grow the radius" zoom. When zoomed the ring is **widened** so the visible arc fills ~94% of the widget width (capped at `1.5 * min(width, height)`), and at very deep zoom (`span < 18°`) the view switches to a straight **detail band**. This is why `AngularViewport` is a separate type from the linear `Viewport`, why `hit_test_circular` is refactored to share one angle→position path, and why `render_mode` exists.
+- **Circular zoom decision:** Task 3 implements **angular (eccentric) zoom** chosen by the user — the visible span shrinks while the ring stays on screen as an open arc with end caps, rather than the simpler "grow the radius" zoom. When zoomed the ring is **widened** so the visible arc fills ~94% of the widget width (capped at `1.5 * min(width, height)`), and when the visible window drops below `DETAIL_BAND_SPAN_BP` (100 bp, tunable constant) the view switches to a straight **detail band**. This is why `AngularViewport` is a separate type from the linear `Viewport`, why `hit_test_circular` is refactored to share one angle→position path, and why `render_mode` exists.
 - **Type consistency:** `Viewport` is immutable; geometry classes take it as an optional field so every existing call site keeps working. All coordinates remain 0-based half-open; view pixel math never leaks into the model.
 - **Deferred (explicitly out of this plan):** GC-content track, track visibility persisted per document (needs a `TrackModel`), worker-thread parsing, drag-to-rotate as a persisted preference, and the remaining §5.6 clipboard formats beyond plain DNA. These are candidates for Phase 2C.
 - **Review focus mapping:** anchor-correct zoom (Task 1 tests), clamping (Task 1), eccentric arc zoom + ring widening + hit-test parity + open-arc/band rendering (Task 3), virtualization correctness (Task 4), gesture parity (Task 6), performance (Task 8).
