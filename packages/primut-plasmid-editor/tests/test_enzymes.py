@@ -1,4 +1,17 @@
-from primut_plasmid_editor.model.enzymes import Cutsite, find_cutsites
+import pytest
+from primut_plasmid_editor.model.enzymes import Cutsite, available_enzymes, find_cutsites
+from PySide6.QtWidgets import QApplication
+
+
+def test_available_enzymes_exclude_non_palindromic() -> None:
+    names = available_enzymes()
+    assert "BsaI" not in names
+    assert "BsmBI" not in names
+
+
+def test_non_palindromic_enzyme_raises() -> None:
+    with pytest.raises(ValueError, match="enzyme"):
+        find_cutsites("AAAGGTCGCAAA", enzymes=["BsaI"])
 
 
 def test_find_ecori_cutsite() -> None:
@@ -13,13 +26,11 @@ def test_circular_cutsite_near_origin() -> None:
 
 
 def test_unknown_enzyme_raises() -> None:
-    import pytest
-
     with pytest.raises(ValueError, match="enzyme"):
         find_cutsites("GAATTC", enzymes=["NotAnEnzyme"])
 
 
-def test_enzyme_dialog_select_and_read(qapp) -> None:
+def test_enzyme_dialog_select_and_read(qapp: QApplication) -> None:
     from primut_plasmid_editor.widgets.enzyme_dialog import EnzymeDialog
 
     dialog = EnzymeDialog()
@@ -30,7 +41,7 @@ def test_enzyme_dialog_select_and_read(qapp) -> None:
     assert dialog.selected_enzymes() == []
 
 
-def test_circular_view_cutsites(qapp) -> None:
+def test_circular_view_cutsites(qapp: QApplication) -> None:
     from primut_plasmid_editor.view.circular import CircularMapView
 
     view = CircularMapView()
@@ -44,7 +55,7 @@ def test_circular_view_cutsites(qapp) -> None:
     assert view._show_cutsites is False
 
 
-def test_linear_view_cutsites(qapp) -> None:
+def test_linear_view_cutsites(qapp: QApplication) -> None:
     from primut_plasmid_editor.view.linear import LinearMapView
 
     view = LinearMapView()
