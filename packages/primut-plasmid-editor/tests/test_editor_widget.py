@@ -350,3 +350,15 @@ def test_editor_theme_is_exported_from_package_root() -> None:
 
     assert "EditorTheme" in __all__
     assert isinstance(EditorTheme(), EditorTheme)
+
+
+def test_editor_sequence_caret_scrolls_into_view(qapp: QApplication) -> None:
+    editor = PlasmidEditorWidget()
+    editor.resize(900, 600)
+    editor.show()
+    editor.set_document(PlasmidDocument.from_sequence("big", "ATGAAATAG" * 1250))
+    editor._tabs.setCurrentIndex(2)
+    qapp.processEvents()
+    editor._sequence_view.set_caret(9000)
+    qapp.processEvents()
+    assert editor._sequence_scroll.verticalScrollBar().value() > 0

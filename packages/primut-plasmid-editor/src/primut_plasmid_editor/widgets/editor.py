@@ -12,9 +12,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import QDialog, QFileDialog, QSplitter, QTabWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QDialog, QFileDialog, QScrollArea, QSplitter, QTabWidget, QVBoxLayout, QWidget
 
 from primut_plasmid_editor.commands.undo import UndoStack
 from primut_plasmid_editor.io import open_document, save_document
@@ -119,7 +119,10 @@ class PlasmidEditorWidget(QWidget):
         self._tabs = QTabWidget()
         self._tabs.addTab(self._circular_view, "Circular")
         self._tabs.addTab(self._linear_view, "Linear")
-        self._tabs.addTab(self._sequence_view, "Sequence")
+        self._sequence_scroll = QScrollArea(self)
+        self._sequence_scroll.setWidgetResizable(True)
+        self._sequence_scroll.setWidget(self._sequence_view)
+        self._tabs.addTab(self._sequence_scroll, "Sequence")
         self._tabs.currentChanged.connect(self._on_tab_changed)
 
         self._minimap = MinimapView()
@@ -146,6 +149,7 @@ class PlasmidEditorWidget(QWidget):
         self._linear_view.selectionChanged.connect(self._on_view_selection)
         self._linear_view.viewportChanged.connect(self._on_linear_viewport_changed)
         self._minimap.viewportDragged.connect(self._on_minimap_dragged)
+        self._sequence_view.scrollRequested.connect(self._sequence_scroll.verticalScrollBar().setValue)
         self._sequence_view.selectionChanged.connect(self._on_view_selection)
         self._circular_view.annotationActivated.connect(self._on_annotation_activated)
         self._linear_view.annotationActivated.connect(self._on_annotation_activated)
@@ -628,10 +632,16 @@ class PlasmidEditorWidget(QWidget):
         self._linear_view.set_viewport(Viewport(start=start, span=viewport.span, length=viewport.length))
 
     def _on_tab_changed(self, _index: int) -> None:
-        """Show the minimap only on the zoomed linear tab."""
+        """Show the minimap only on the zoomed linear tab; refresh the sequence viewport."""
         self._minimap.setVisible(
             self._tabs.currentWidget() is self._linear_view and not self._linear_view.viewport.is_fit
         )
+        if self._tabs.currentIndex() == 2:
+            QTimer.singleShot(0, self._refresh_sequence_viewport)
+
+    def _refresh_sequence_viewport(self) -> None:
+        """Tell the sequence view how tall its visible window is (for caret scrolling)."""
+        self._sequence_view.set_viewport_height(self._sequence_scroll.viewport().height())
 
     def _on_annotation_activated(self, annotation: Annotation) -> None:
         """Show the activated annotation in the inspector and relay the signal."""
@@ -689,6 +699,7 @@ class PlasmidEditorWidget(QWidget):
             view.set_overlay(self._overlay)
         self._minimap.set_document(self._document)
         self._minimap.set_viewport(self._linear_view.viewport)
+        self._sequence_view.set_viewport_height(self._sequence_scroll.viewport().height())
         self._sequence_view.set_caret(self._selection.start if self._selection else -1)
         # Re-resolve the inspected annotation: edits and undo replace the document.
         inspected = self._inspector.current_annotation

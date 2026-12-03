@@ -141,3 +141,72 @@ def test_set_document_clears_stale_selection_and_caret(qapp: QApplication) -> No
     view.set_document(PlasmidDocument.from_sequence("b", "C" * 60))
     cleared: tuple[Selection | None, int] = (view._selection, view._caret)
     assert cleared == (None, -1)
+
+
+# ---------------------------------------------------------------- virtualization
+
+
+def test_sequence_view_paints_only_visible_rows(qapp: QApplication) -> None:
+    view = SequenceView()
+    view.resize(600, 200)
+    view.set_document(PlasmidDocument.from_sequence("p", "A" * 12_000))
+    painted: list[int] = []
+    original = view._paint_row_block
+
+    def spy(painter: object, row: int, *args: object) -> None:
+        painted.append(row)
+        original(painter, row, *args)  # type: ignore[arg-type]
+
+    view._paint_row_block = spy  # type: ignore[assignment]
+    image = QImage(600, 200, QImage.Format.Format_ARGB32)
+    image.fill(0)
+    view.paint_to(image)
+    assert painted
+    assert len(painted) < view._layout.rows(12_000)
+    assert max(painted) - min(painted) + 1 <= 16
+
+
+def test_sequence_view_scroll_offset_shifts_painted_rows(qapp: QApplication) -> None:
+    view = SequenceView()
+    view.resize(600, 200)
+    view.set_document(PlasmidDocument.from_sequence("p", "A" * 12_000))
+    rows: list[int] = []
+    original = view._paint_row_block
+
+    def spy(painter: object, row: int, *args: object) -> None:
+        rows.append(row)
+        original(painter, row, *args)  # type: ignore[arg-type]
+
+    view._paint_row_block = spy  # type: ignore[assignment]
+    view.set_scroll_offset(1800.0)
+    image = QImage(600, 200, QImage.Format.Format_ARGB32)
+    image.fill(0)
+    view.paint_to(image)
+    assert rows and min(rows) == 100
+
+
+def test_sequence_view_zoom_changes_bases_per_row(qapp: QApplication) -> None:
+    view = SequenceView()
+    view.resize(600, 400)
+    view.set_document(PlasmidDocument.from_sequence("p", "A" * 1200))
+    assert view.bases_per_row == 60
+    view.zoom_out()
+    assert view.bases_per_row == 120
+    view.zoom_out()
+    assert view.bases_per_row == 240
+    view.zoom_out()  # stays at the widest
+    assert view.bases_per_row == 240
+    view.zoom_in()
+    assert view.bases_per_row == 120
+
+
+def test_sequence_view_caret_requests_scroll_when_off_screen(qapp: QApplication) -> None:
+    view = SequenceView()
+    view.resize(600, 200)
+    view.set_viewport_height(200)
+    view.set_document(PlasmidDocument.from_sequence("p", "A" * 12_000))
+    requested: list[int] = []
+    view.scrollRequested.connect(requested.append)
+    view.set_caret(6000)
+    assert requested
+    assert 0 <= requested[-1] < 12_000

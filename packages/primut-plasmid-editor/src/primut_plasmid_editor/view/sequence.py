@@ -1,11 +1,16 @@
 """
 The sequence text view.
 
-A ``QWidget`` that draws the sequence as monospace text: 60 bases per row,
-one line of base letters per row, with translucent background bands marking
-feature, primer, and CDS annotations, a selection highlight, and a caret line.
-Phase 1 paints every row; scrolling and row virtualization arrive in Phase 2.
-Clicking maps the cursor to a base index and emits ``caretMoved``.
+A ``QWidget`` that draws the sequence as monospace text: 60 bases per row by
+default (60/120/240 selectable), one line of base letters per row, with
+translucent background bands marking feature, primer, and CDS annotations, a
+selection highlight, and a caret line.
+
+Only the rows intersecting the painted region are drawn (virtualized), so a
+100 kb plasmid stays responsive. ``scroll_offset`` lets a host keep the widget
+at viewport height and scroll by offset instead of by widget geometry; when the
+caret moves off-screen the view emits ``scrollRequested`` with the offset that
+would bring it into view.
 """
 
 from __future__ import annotations
@@ -21,9 +26,10 @@ from primut_plasmid_editor.model.overlay import EditorOverlay
 from primut_plasmid_editor.model.selection import Selection
 from primut_plasmid_editor.model.translation import translation_row_entries
 from primut_plasmid_editor.render.palette import EditorTheme
+from primut_plasmid_editor.render.sequence_layout import BASES_PER_ROW_CHOICES, SequenceLayout
 
-#: Number of bases drawn on each text row.
-_BASES_PER_ROW = 60
+#: Number of bases drawn on each text row (the default density).
+_BASES_PER_ROW = BASES_PER_ROW_CHOICES[0]
 
 #: Left padding (pixels) before the first base letter.
 _LEFT = 8.0
@@ -62,6 +68,9 @@ class SequenceView(QWidget):
     caretMoved = Signal(int)
     """Emitted with the new caret position (a base index) when the cursor moves."""
 
+    scrollRequested = Signal(int)
+    """Emitted with the vertical offset needed to bring the caret into view."""
+
     def __init__(self) -> None:
         """Create the view with no document and the default dark theme."""
         super().__init__()
@@ -72,7 +81,80 @@ class SequenceView(QWidget):
         self._overlay: EditorOverlay | None = None
         self._translation_visible: bool = False
         self._translation_frames: list[int] = list(_DEFAULT_TRANSLATION_FRAMES)
+        self._bases_per_row: int = _BASES_PER_ROW
+        self._scroll_offset: float = 0.0
+        self._viewport_height: int | None = None
+        self._layout = self._make_layout()
         self.setMinimumHeight(self.ROW_HEIGHT)
+
+    # ---------------------------------------------------------------- layout
+
+    def _make_layout(self) -> SequenceLayout:
+        """Return the row layout for the current density and translation settings."""
+        return SequenceLayout(
+            bases_per_row=self._bases_per_row,
+            row_height=self.ROW_HEIGHT,
+            translation_rows=self._translation_row_count(),
+            translation_height=_TRANSLATION_ROW_HEIGHT,
+            left=_LEFT,
+            top=_TOP,
+        )
+
+    @property
+    def row_layout(self) -> SequenceLayout:
+        """Return the row layout in use (named to avoid shadowing ``QWidget.layout``)."""
+        return self._layout
+
+    @property
+    def bases_per_row(self) -> int:
+        """Return how many bases are drawn on each row."""
+        return self._bases_per_row
+
+    def zoom_in(self) -> None:
+        """Denser rows: fewer bases per row (60 -> 120 -> 240 is zoom-out)."""
+        index = BASES_PER_ROW_CHOICES.index(self._bases_per_row) if self._bases_per_row in BASES_PER_ROW_CHOICES else 0
+        if index > 0:
+            self._set_bases_per_row(BASES_PER_ROW_CHOICES[index - 1])
+
+    def zoom_out(self) -> None:
+        """Wider rows: more bases per row."""
+        index = BASES_PER_ROW_CHOICES.index(self._bases_per_row) if self._bases_per_row in BASES_PER_ROW_CHOICES else 0
+        if index < len(BASES_PER_ROW_CHOICES) - 1:
+            self._set_bases_per_row(BASES_PER_ROW_CHOICES[index + 1])
+
+    def _set_bases_per_row(self, bases: int) -> None:
+        """Set the density, recompute the layout and height, and repaint."""
+        self._bases_per_row = bases
+        self._layout = self._make_layout()
+        self._refresh_height()
+        self.update()
+
+    @property
+    def scroll_offset(self) -> float:
+        """Return the vertical scroll offset in pixels."""
+        return self._scroll_offset
+
+    def set_scroll_offset(self, offset: float) -> None:
+        """Set the vertical scroll offset (pixels) and repaint."""
+        self._scroll_offset = max(offset, 0.0)
+        self.update()
+
+    @property
+    def viewport_height(self) -> float:
+        """Return the height of the visible window used for scrolling decisions."""
+        return float(self._viewport_height if self._viewport_height is not None else self.height())
+
+    def set_viewport_height(self, height: float) -> None:
+        """Set the visible window height for hosts that scroll by offset."""
+        self._viewport_height = max(int(height), 1)
+
+    @property
+    def content_height(self) -> int:
+        """Return the full content height for the current document."""
+        length = len(self._document.sequence) if self._document is not None else 0
+        return self._layout.total_height(length)
+
+    # ------------------------------------------------------------- readback
 
     @property
     def overlay(self) -> EditorOverlay | None:
@@ -84,7 +166,8 @@ class SequenceView(QWidget):
         self._document = document
         self._selection = None
         self._caret = -1
-        self.setMinimumHeight(self.minimum_height_for(len(document.sequence), self._translation_row_count()))
+        self._scroll_offset = 0.0
+        self._refresh_height()
         self.update()
 
     def set_theme(self, theme: EditorTheme) -> None:
@@ -98,8 +181,9 @@ class SequenceView(QWidget):
         self.update()
 
     def set_caret(self, position: int) -> None:
-        """Move the caret to ``position`` and repaint."""
+        """Move the caret to ``position``, scroll it into view, and repaint."""
         self._caret = position
+        self._ensure_caret_visible()
         self.update()
 
     def set_overlay(self, overlay: EditorOverlay | None) -> None:
@@ -120,6 +204,7 @@ class SequenceView(QWidget):
         row (or one per enabled frame, whichever is larger), and the view repaints.
         """
         self._translation_visible = visible
+        self._layout = self._make_layout()
         self._refresh_height()
         self.update()
 
@@ -131,6 +216,7 @@ class SequenceView(QWidget):
         minimum height is recomputed and the view repaints.
         """
         self._translation_frames = list(frames)
+        self._layout = self._make_layout()
         self._refresh_height()
         self.update()
 
@@ -147,7 +233,7 @@ class SequenceView(QWidget):
 
     def _row_pitch(self) -> int:
         """Return the vertical distance between the tops of consecutive base rows."""
-        return self.ROW_HEIGHT + self._translation_row_count() * _TRANSLATION_ROW_HEIGHT
+        return self._layout.row_pitch
 
     @staticmethod
     def minimum_height_for(length: int, translation_rows: int = 0) -> int:
@@ -157,20 +243,25 @@ class SequenceView(QWidget):
         ``ceil(length / 60)`` base rows of :attr:`ROW_HEIGHT` each, plus
         ``translation_rows`` rows of ``_TRANSLATION_ROW_HEIGHT`` per base row.
         """
-        rows = max(1, math.ceil(length / _BASES_PER_ROW))
-        return rows * (SequenceView.ROW_HEIGHT + translation_rows * _TRANSLATION_ROW_HEIGHT)
+        return SequenceLayout(
+            bases_per_row=_BASES_PER_ROW,
+            row_height=SequenceView.ROW_HEIGHT,
+            translation_rows=translation_rows,
+            translation_height=_TRANSLATION_ROW_HEIGHT,
+        ).total_height(length)
 
     def paint_to(self, device: QPaintDevice) -> None:
-        """Paint the text onto ``device`` at the current widget size."""
+        """Paint the visible window onto ``device`` (its size defines the viewport)."""
         painter = QPainter()
         painter.begin(device)
-        self._paint(painter)
+        self._paint(painter, QRectF(0, 0, device.width(), device.height()))
         painter.end()
 
-    def paintEvent(self, _event: object) -> None:
-        """Paint the text into the widget."""
+    def paintEvent(self, event: object) -> None:
+        """Paint the text into the widget, limited to the exposed region."""
         painter = QPainter(self)
-        self._paint(painter)
+        rect = getattr(event, "rect", lambda: QRectF(0, 0, self.width(), self.height()))()
+        self._paint(painter, QRectF(rect))
         painter.end()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
@@ -193,19 +284,17 @@ class SequenceView(QWidget):
         """
         Move the caret to the base index under ``(x, y)``.
 
-        The point's row and column select the index (the column is the base
-        whose cell ``x`` falls in, floor-mapped); the index is clamped to a
+        The point's row and column select the index; the index is clamped to a
         valid position. Emits ``caretMoved`` and repaints. Points outside the
-        sequence are ignored.
+        sequence are clamped.
         """
         document = self._document
         if document is None or not document.sequence:
             return
         length = len(document.sequence)
-        row = (y - _TOP) // self._row_pitch()
-        column = self._column_for_x(x)
-        position = int(row * _BASES_PER_ROW + column)
-        position = min(max(position, 0), length - 1)
+        position = self._layout.position_for(
+            x, y, self._scroll_offset, length, self._font_metrics().horizontalAdvance("A")
+        )
         self._caret = position
         self.caretMoved.emit(position)
         self.update()
@@ -220,7 +309,7 @@ class SequenceView(QWidget):
         """
         metrics = self._font_metrics()
         column = int((x - _LEFT) // metrics.horizontalAdvance("A"))
-        return min(max(column, 0), _BASES_PER_ROW - 1)
+        return min(max(column, 0), self._bases_per_row - 1)
 
     def _font_metrics(self) -> QFontMetrics:
         """Return metrics for the monospace font used by this view."""
@@ -233,8 +322,23 @@ class SequenceView(QWidget):
         font.setPointSize(max(1, int(self.ROW_HEIGHT * 0.65)))
         return font
 
-    def _paint(self, painter: QPainter) -> None:
-        """Draw the full text: background, annotation bands, base letters, selection, caret."""
+    def _ensure_caret_visible(self) -> None:
+        """Emit the scroll offset needed to show the caret row."""
+        document = self._document
+        if document is None or not document.sequence or self._caret < 0:
+            return
+        first, last = self._layout.visible_rows(self._scroll_offset, self.viewport_height, len(document.sequence))
+        row = self._layout.row_for_position(self._caret)
+        if first <= row < last:
+            return
+        if row < first:
+            target = float(row * self._layout.row_pitch)
+        else:
+            target = (row + 1) * self._layout.row_pitch - self.viewport_height
+        self.scrollRequested.emit(max(int(target), 0))
+
+    def _paint(self, painter: QPainter, clip: QRectF) -> None:
+        """Draw the visible text: background, bands, base letters, selection, caret."""
         theme = self._theme
         width, height = self.width(), self.height()
         painter.fillRect(QRectF(0, 0, width, height), theme.background)
@@ -248,57 +352,87 @@ class SequenceView(QWidget):
         metrics = QFontMetrics(font)
         painter.setFont(font)
 
+        first_row, last_row = self._layout.visible_rows(self._scroll_offset + clip.top(), clip.height(), length)
+
         # Annotation bands behind the text.
         for annotation in document.annotations:
             color = QColor(annotation.color) if annotation.color else theme.color_for(annotation.kind)
             alpha = _BAND_ALPHA.get(annotation.kind, _BAND_ALPHA["feature"])
             for segment in annotation.segments:
-                self._paint_band(painter, segment.start, segment.end, alpha, color)
+                self._paint_band(painter, segment.start, segment.end, alpha, color, first_row, last_row)
 
         # Mutation codon highlights and note markers, if any.
         if self._overlay is not None:
-            self._paint_overlay(painter, metrics, length, theme, width)
+            self._paint_overlay(painter, metrics, length, theme, width, first_row, last_row)
 
         # Selection highlight, if any.
         if self._selection is not None:
-            self._paint_selection(painter, metrics, length, theme)
+            self._paint_selection(painter, metrics, length, theme, first_row, last_row)
 
         # Base letters, row by row (translation rows follow each base row).
-        pitch = self._row_pitch()
-        for row in range(math.ceil(length / _BASES_PER_ROW)):
-            row_top = _TOP + row * pitch
-            painter.setPen(theme.foreground)
-            painter.drawText(
-                QRectF(_LEFT, row_top, width - _LEFT, self.ROW_HEIGHT),
-                _ALIGN_LEFT_CENTER,
-                sequence[row * _BASES_PER_ROW : (row + 1) * _BASES_PER_ROW],
-            )
-            if self._translation_visible:
-                self._paint_translation_rows(painter, sequence, row, row_top, theme, width)
+        painter.setClipRect(clip)
+        for row in range(first_row, last_row):
+            self._paint_row_block(painter, row, sequence, metrics, theme, width)
+        painter.setClipping(False)
 
         # Caret line on top of everything.
         if 0 <= self._caret < length:
             self._paint_caret(painter, metrics, theme)
 
-    def _paint_band(self, painter: QPainter, start: int, end: int, alpha: int, color: QColor) -> None:
-        """Draw a full-row translucent ``color`` band over ``[start, end)``, on every row it spans."""
+    def _paint_row_block(
+        self, painter: QPainter, row: int, sequence: str, metrics: QFontMetrics, theme: EditorTheme, width: float
+    ) -> None:
+        """Draw one base row and, when enabled, its translation rows."""
+        row_top = self._layout.row_top(row) - self._scroll_offset
+        painter.setPen(theme.foreground)
+        painter.drawText(
+            QRectF(_LEFT, row_top, width - _LEFT, self.ROW_HEIGHT),
+            _ALIGN_LEFT_CENTER,
+            sequence[row * self._bases_per_row : (row + 1) * self._bases_per_row],
+        )
+        if self._translation_visible:
+            self._paint_translation_rows(painter, sequence, row, row_top, theme, width)
+
+    def _paint_band(
+        self,
+        painter: QPainter,
+        start: int,
+        end: int,
+        alpha: int,
+        color: QColor,
+        first_row: int = 0,
+        last_row: int | None = None,
+    ) -> None:
+        """Draw a full-row translucent ``color`` band over ``[start, end)`` on visible rows."""
         band_color = QColor(color)
         band_color.setAlpha(alpha)
         metrics = self._font_metrics()
         advance = metrics.horizontalAdvance("A")
-        for row in range(math.ceil(end / _BASES_PER_ROW)):
-            row_start = row * _BASES_PER_ROW
-            first = max(start, row_start)
-            last = min(end, row_start + _BASES_PER_ROW)
-            if first >= last:
+        last = math.ceil(end / self._bases_per_row)
+        if last_row is not None:
+            last = min(last, last_row)
+        for row in range(max(0, start // self._bases_per_row), last):
+            if row < first_row:
                 continue
-            row_top = _TOP + row * self._row_pitch()
+            row_start = row * self._bases_per_row
+            first = max(start, row_start)
+            last_base = min(end, row_start + self._bases_per_row)
+            if first >= last_base:
+                continue
+            row_top = self._layout.row_top(row) - self._scroll_offset
             x0 = _LEFT + (first - row_start) * advance
-            x1 = _LEFT + (last - row_start) * advance
+            x1 = _LEFT + (last_base - row_start) * advance
             painter.fillRect(QRectF(x0, row_top, x1 - x0, self.ROW_HEIGHT), QBrush(band_color))
 
     def _paint_overlay(
-        self, painter: QPainter, metrics: QFontMetrics, length: int, theme: EditorTheme, width: float
+        self,
+        painter: QPainter,
+        metrics: QFontMetrics,
+        length: int,
+        theme: EditorTheme,
+        width: float,
+        first_row: int = 0,
+        last_row: int | None = None,
     ) -> None:
         """
         Draw the overlay marks: mutation codon highlights and note markers.
@@ -316,28 +450,43 @@ class SequenceView(QWidget):
                 continue
             highlight = QColor(theme.mutation)
             highlight.setAlpha(_MUTATION_ALPHA)
-            for row in range(math.ceil(mutation.codon_end / _BASES_PER_ROW)):
-                row_start = row * _BASES_PER_ROW
-                first = max(mutation.codon_start, row_start)
-                last = min(mutation.codon_end, row_start + _BASES_PER_ROW)
-                if first >= last:
+            last = math.ceil(mutation.codon_end / self._bases_per_row)
+            if last_row is not None:
+                last = min(last, last_row)
+            for row in range(mutation.codon_start // self._bases_per_row, last):
+                if row < first_row:
                     continue
-                row_top = _TOP + row * self._row_pitch()
+                row_start = row * self._bases_per_row
+                first = max(mutation.codon_start, row_start)
+                last_base = min(mutation.codon_end, row_start + self._bases_per_row)
+                if first >= last_base:
+                    continue
+                row_top = self._layout.row_top(row) - self._scroll_offset
                 x0 = _LEFT + (first - row_start) * advance
-                x1 = _LEFT + (last - row_start) * advance
+                x1 = _LEFT + (last_base - row_start) * advance
                 painter.fillRect(QRectF(x0, row_top, x1 - x0, self.ROW_HEIGHT), QBrush(highlight))
         for note in overlay.notes:
             if not 0 <= note.position < length:
                 continue
-            row = note.position // _BASES_PER_ROW
-            row_top = _TOP + row * self._row_pitch()
+            row = note.position // self._bases_per_row
+            if row < first_row or (last_row is not None and row >= last_row):
+                continue
+            row_top = self._layout.row_top(row) - self._scroll_offset
             painter.setBrush(QBrush(theme.foreground))
             painter.setPen(Qt.PenStyle.NoPen)
             painter.drawRoundedRect(
                 QRectF(width - _NOTE_WIDTH, row_top + 2, _NOTE_WIDTH - 2, self.ROW_HEIGHT - 4), 2.0, 2.0
             )
 
-    def _paint_selection(self, painter: QPainter, metrics: QFontMetrics, length: int, theme: EditorTheme) -> None:
+    def _paint_selection(
+        self,
+        painter: QPainter,
+        metrics: QFontMetrics,
+        length: int,
+        theme: EditorTheme,
+        first_row: int = 0,
+        last_row: int | None = None,
+    ) -> None:
         """Draw the current selection as a translucent block behind the base letters."""
         selection = self._selection
         if selection is None:
@@ -345,15 +494,20 @@ class SequenceView(QWidget):
         start, end = selection.normalized(length=length, circular=False)
         highlight = QColor(theme.selection)
         highlight.setAlpha(64)
-        for row in range(math.ceil(end / _BASES_PER_ROW)):
-            row_start = row * _BASES_PER_ROW
-            first = max(start, row_start)
-            last = min(end, row_start + _BASES_PER_ROW)
-            if first >= last:
+        last = math.ceil(end / self._bases_per_row)
+        if last_row is not None:
+            last = min(last, last_row)
+        for row in range(start // self._bases_per_row, last):
+            if row < first_row:
                 continue
-            row_top = _TOP + row * self._row_pitch()
+            row_start = row * self._bases_per_row
+            first = max(start, row_start)
+            last_base = min(end, row_start + self._bases_per_row)
+            if first >= last_base:
+                continue
+            row_top = self._layout.row_top(row) - self._scroll_offset
             x0 = _LEFT + (first - row_start) * metrics.horizontalAdvance("A")
-            x1 = _LEFT + (last - row_start) * metrics.horizontalAdvance("A")
+            x1 = _LEFT + (last_base - row_start) * metrics.horizontalAdvance("A")
             painter.fillRect(QRectF(x0, row_top, x1 - x0, self.ROW_HEIGHT), QBrush(highlight))
 
     def _paint_translation_rows(
@@ -368,21 +522,21 @@ class SequenceView(QWidget):
         """
         metrics = self._font_metrics()
         advance = metrics.horizontalAdvance("A")
-        row_start = row * _BASES_PER_ROW
+        row_start = row * self._bases_per_row
         muted = QColor(theme.axis)
         painter.setPen(muted)
         for i, frame in enumerate(self._translation_frames):
             top = base_row_top + self.ROW_HEIGHT + i * _TRANSLATION_ROW_HEIGHT
-            for column, residue in translation_row_entries(sequence, frame, row_start, _BASES_PER_ROW):
+            for column, residue in translation_row_entries(sequence, frame, row_start, self._bases_per_row):
                 x = _LEFT + column * advance
                 painter.drawText(QRectF(x, top, 3 * advance, _TRANSLATION_ROW_HEIGHT), _ALIGN_LEFT_CENTER, residue)
 
     def _paint_caret(self, painter: QPainter, metrics: QFontMetrics, theme: EditorTheme) -> None:
         """Draw the caret as a vertical line at the base index ``self._caret``."""
         caret = self._caret
-        row = caret // _BASES_PER_ROW
-        column = caret % _BASES_PER_ROW
-        row_top = _TOP + row * self._row_pitch()
+        row = caret // self._bases_per_row
+        column = caret % self._bases_per_row
+        row_top = self._layout.row_top(row) - self._scroll_offset
         x = _LEFT + column * metrics.horizontalAdvance("A")
         painter.setPen(QPen(theme.foreground, 1.0))
         painter.setBrush(QBrush(QColor(0, 0, 0, 0)))
