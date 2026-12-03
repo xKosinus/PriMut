@@ -124,6 +124,9 @@ class CircularMapView(QWidget):
     annotationActivated = Signal(object)
     """Emitted with the :class:`Annotation` when an annotation arc is clicked."""
 
+    contextRequested = Signal(object, object)
+    """Emitted with ``(position, point)`` when a context menu is requested."""
+
     viewportChanged = Signal(object)
     """Emitted with the new :class:`AngularViewport` after zooming or rotating."""
 
@@ -313,6 +316,16 @@ class CircularMapView(QWidget):
     def mouseReleaseEvent(self, _event: QMouseEvent) -> None:
         """End a rotation drag."""
         self._rotate_origin_x = None
+
+    def contextMenuEvent(self, event: object) -> None:
+        """Request a context menu for the position under the cursor."""
+        point = event.pos()  # type: ignore[attr-defined]
+        position = (
+            self._geometry().position_for_point(point.x(), point.y(), len(self._document.sequence))
+            if self._document
+            else None
+        )
+        self.contextRequested.emit(None if position is None else int(position), point)
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
         """Double-clicking empty space resets the view."""

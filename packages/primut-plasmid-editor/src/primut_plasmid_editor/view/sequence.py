@@ -68,6 +68,9 @@ class SequenceView(QWidget):
     caretMoved = Signal(int)
     """Emitted with the new caret position (a base index) when the cursor moves."""
 
+    contextRequested = Signal(object, object)
+    """Emitted with ``(position, point)`` when a context menu is requested."""
+
     scrollRequested = Signal(int)
     """Emitted with the vertical offset needed to bring the caret into view."""
 
@@ -279,6 +282,18 @@ class SequenceView(QWidget):
             self._selection = Selection(self._caret, self._caret)
             self.selectionChanged.emit(self._selection)
             self.update()
+
+    def contextMenuEvent(self, event: object) -> None:
+        """Request a context menu for the base under the cursor."""
+        point = event.pos()  # type: ignore[attr-defined]
+        position = self._layout.position_for(
+            point.x(),
+            point.y(),
+            self._scroll_offset,
+            len(self._document.sequence) if self._document else 0,
+            self._font_metrics().horizontalAdvance("A"),
+        )
+        self.contextRequested.emit(position, point)
 
     def _move_caret_to(self, x: float, y: float) -> None:
         """

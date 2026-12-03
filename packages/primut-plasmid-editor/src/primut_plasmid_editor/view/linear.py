@@ -23,6 +23,7 @@ from primut_plasmid_editor.render.labels import LabelRequest, layout_labels
 from primut_plasmid_editor.render.layout import LinearGeometry
 from primut_plasmid_editor.render.palette import EditorTheme
 from primut_plasmid_editor.render.viewport import Viewport
+from primut_plasmid_editor.view.interaction import SelectionGestureMixin
 from primut_plasmid_editor.view.tracks import TrackVisibility, hit_test_linear
 
 #: Horizontal padding (pixels) left of ``x = 0`` and right of ``x = length``.
@@ -110,6 +111,9 @@ class LinearMapView(QWidget):
     annotationActivated = Signal(object)
     """Emitted with the :class:`Annotation` when an annotation bar is clicked."""
 
+    contextRequested = Signal(object, object)
+    """Emitted with ``(position, point)`` when a context menu is requested."""
+
     viewportChanged = Signal(object)
     """Emitted with the new :class:`Viewport` after zooming or panning."""
 
@@ -123,6 +127,7 @@ class LinearMapView(QWidget):
         self._show_cutsites = False
         self._viewport = Viewport.fit(1)
         self._pan_origin_x: float | None = None
+        self._gestures = SelectionGestureMixin()
 
     @property
     def overlay(self) -> EditorOverlay | None:
@@ -255,19 +260,54 @@ class LinearMapView(QWidget):
         if event.button() == Qt.MouseButton.MiddleButton:
             self._pan_origin_x = event.position().x()
             return
-        self._activate_at(event.position().x(), event.position().y())
+        shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+        self._activate_at(event.position().x(), event.position().y(), shift=shift)
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        """Double-click selects the whole annotation under the cursor."""
+        document = self._document
+        if document is None:
+            return
+        geometry = self._geometry()
+        annotation = hit_test_linear(document, event.position().x(), geometry)
+        if annotation is not None:
+            self._selection = Selection(annotation.start, annotation.end)
+            self.selectionChanged.emit(self._selection)
+            self.annotationActivated.emit(annotation)
+            self.update()
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
-        """Pan while the middle button is dragged."""
+        """Pan with the middle button, or drag-extend a selection."""
         if event.buttons() & Qt.MouseButton.MiddleButton and self._pan_origin_x is not None:
             x = event.position().x()
             self.pan(x - self._pan_origin_x)
             self._pan_origin_x = x
+            return
+        if event.buttons() & Qt.MouseButton.LeftButton and self._gestures._gesture_press is not None:
+            if not _RULER_TOP <= event.position().y() <= _CDS_BOTTOM:
+                return
+            position = round(self._geometry().position_for(event.position().x()))
+            selection = self._gestures.drag(position)
+            if selection is not None:
+                self._set_selection(selection)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        """End a middle-button pan."""
+        """End a middle-button pan or a selection drag."""
         if event.button() == Qt.MouseButton.MiddleButton:
             self._pan_origin_x = None
+            return
+        self._gestures.release()
+
+    def contextMenuEvent(self, event: object) -> None:
+        """Request a context menu for the annotation or position under the cursor."""
+        point = event.pos()  # type: ignore[attr-defined]
+        self.contextRequested.emit(round(self._geometry().position_for(point.x())), point)
+
+    def _set_selection(self, selection: Selection) -> None:
+        """Store and broadcast a gesture selection."""
+        self._selection = selection
+        self.selectionChanged.emit(selection)
+        self.update()
 
     def wheelEvent(self, event: QWheelEvent) -> None:
         """Zoom in or out around the cursor by one step per wheel notch."""
@@ -283,7 +323,7 @@ class LinearMapView(QWidget):
         length = len(self._document.sequence) if self._document else 1.0
         return LinearGeometry(left=_MARGIN, width=width, length=length, viewport=self._viewport)
 
-    def _activate_at(self, x: float, y: float) -> None:
+    def _activate_at(self, x: float, y: float, shift: bool = False) -> None:
         """
         Activate whatever lies under ``(x, y)``.
 
@@ -309,9 +349,8 @@ class LinearMapView(QWidget):
             self.annotationActivated.emit(annotation)
             return
         position = round(geometry.position_for(x))
-        self._selection = Selection(position, position)
-        self.selectionChanged.emit(self._selection)
-        self.update()
+        anchor = self._selection.start if (shift and self._selection is not None) else None
+        self._set_selection(self._gestures.press(position, anchor, shift, shift))
 
     def _paint(self, painter: QPainter) -> None:
         """Draw the full map: background, ruler, tracks, and the selection marker."""

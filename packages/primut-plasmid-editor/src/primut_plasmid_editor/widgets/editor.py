@@ -12,9 +12,19 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import QDialog, QFileDialog, QScrollArea, QSplitter, QTabWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QFileDialog,
+    QMenu,
+    QScrollArea,
+    QSplitter,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
 
 from primut_plasmid_editor.commands.undo import UndoStack
 from primut_plasmid_editor.io import open_document, save_document
@@ -150,6 +160,11 @@ class PlasmidEditorWidget(QWidget):
         self._linear_view.viewportChanged.connect(self._on_linear_viewport_changed)
         self._minimap.viewportDragged.connect(self._on_minimap_dragged)
         self._sequence_view.scrollRequested.connect(self._sequence_scroll.verticalScrollBar().setValue)
+        for view in (self._circular_view, self._linear_view, self._sequence_view):
+            view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            view.contextRequested.connect(self._on_context_menu)
+        self._escape_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
+        self._escape_shortcut.activated.connect(self.clear_selection)
         self._sequence_view.selectionChanged.connect(self._on_view_selection)
         self._circular_view.annotationActivated.connect(self._on_annotation_activated)
         self._linear_view.annotationActivated.connect(self._on_annotation_activated)
@@ -620,6 +635,60 @@ class PlasmidEditorWidget(QWidget):
         self._refresh_views()
         self._refresh_status()
         self.selectionChanged.emit(selection)
+
+    def select_all(self) -> None:
+        """Select the whole sequence."""
+        if self._document is None:
+            return
+        self.select_range(0, len(self._document.sequence))
+
+    def clear_selection(self) -> None:
+        """Clear the current selection in every view."""
+        self._selection = None
+        self._refresh_views()
+        self._refresh_status()
+        self.selectionChanged.emit(None)
+
+    def _annotation_at(self, position: int | None) -> Annotation | None:
+        """Return the first annotation containing ``position``, if any."""
+        if self._document is None or position is None:
+            return None
+        for annotation in self._document.annotations:
+            if any(segment.contains(position) for segment in annotation.segments):
+                return annotation
+        return None
+
+    def build_context_menu(self, position: int | None) -> QMenu:
+        """Return the context menu for ``position`` (Edit/Delete/Copy/Note)."""
+        menu = QMenu(self)
+        annotation = self._annotation_at(position)
+        if annotation is not None:
+            menu.addAction("Edit", lambda: self.edit_annotation(annotation.id, {}))
+            menu.addAction("Delete", lambda: self.delete_annotation(annotation.id))
+            menu.addAction(
+                "Copy sequence",
+                lambda: QApplication.clipboard().setText(
+                    self._document.sequence[annotation.start : annotation.end] if self._document else ""
+                ),
+            )
+            menu.addAction("Add note", lambda: self._inspector.set_annotation(annotation))
+            if annotation.kind == "cds":
+                menu.addAction(
+                    "Set as target CDS",
+                    lambda: self.update_annotation(annotation.id, {"is_target": True}),
+                )
+        else:
+            menu.addAction("Select all", self.select_all)
+            menu.addAction("Find", lambda: self.show_find_bar(True))
+        return menu
+
+    def _on_context_menu(self, position: int | None, point: object) -> None:
+        """Show the context menu at ``point``."""
+        menu = self.build_context_menu(position)
+        if isinstance(point, (tuple, list)):
+            menu.exec(QPoint(int(point[0]), int(point[1])))
+        elif isinstance(point, QPoint):
+            menu.exec(point)
 
     def _on_linear_viewport_changed(self, viewport: Viewport) -> None:
         """Keep the minimap in sync and show it only while the linear view is zoomed."""

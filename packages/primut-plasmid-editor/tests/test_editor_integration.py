@@ -1,7 +1,9 @@
 from pathlib import Path
 
-from primut_plasmid_editor.model.annotations import Annotation, Segment
+from primut_plasmid_editor.model.annotations import Annotation, CDSAnnotation, Segment
+from primut_plasmid_editor.model.document import PlasmidDocument
 from primut_plasmid_editor.model.overlay import EditorOverlay, MutationMark
+from primut_plasmid_editor.model.selection import Selection
 from primut_plasmid_editor.widgets.editor import PlasmidEditorWidget
 from PySide6.QtWidgets import QApplication
 
@@ -59,3 +61,43 @@ def test_editor_compute_cutsites_and_orfs(qapp: QApplication) -> None:
     assert isinstance(cuts, list)
     orfs = editor.compute_orfs(min_aa=1)
     assert isinstance(orfs, list)
+
+
+def test_editor_context_menu_for_annotation(qapp: QApplication) -> None:
+    editor = PlasmidEditorWidget()
+    editor.set_document(
+        PlasmidDocument.from_sequence("p", "A" * 100).add_annotation(
+            Annotation(id="f", name="GFP", segments=[Segment(10, 30)])
+        )
+    )
+    menu = editor.build_context_menu(15)
+    texts = [action.text() for action in menu.actions()]
+    assert texts == ["Edit", "Delete", "Copy sequence", "Add note"]
+
+
+def test_editor_context_menu_for_empty_position(qapp: QApplication) -> None:
+    editor = PlasmidEditorWidget()
+    editor.set_document(PlasmidDocument.from_sequence("p", "A" * 100))
+    texts = [action.text() for action in editor.build_context_menu(50).actions()]
+    assert "Select all" in texts
+    assert "Find" in texts
+
+
+def test_editor_select_all_and_clear(qapp: QApplication) -> None:
+    editor = PlasmidEditorWidget()
+    editor.set_document(PlasmidDocument.from_sequence("p", "A" * 100))
+    editor.select_all()
+    assert editor._selection == Selection(0, 100)
+    editor.clear_selection()
+    assert editor._selection is None
+
+
+def test_editor_cds_context_menu_offers_target(qapp: QApplication) -> None:
+    editor = PlasmidEditorWidget()
+    editor.set_document(
+        PlasmidDocument.from_sequence("p", "A" * 100).add_annotation(
+            CDSAnnotation(id="c", name="cds", segments=[Segment(10, 40)], frame=0)
+        )
+    )
+    texts = [action.text() for action in editor.build_context_menu(20).actions()]
+    assert "Set as target CDS" in texts
