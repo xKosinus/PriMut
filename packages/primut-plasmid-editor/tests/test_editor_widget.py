@@ -305,10 +305,34 @@ def test_editor_find_text_empty_query_clears(qapp: QApplication) -> None:
 
 def test_editor_find_bar_toggle(qapp: QApplication) -> None:
     editor = PlasmidEditorWidget()
-    editor.show_find_bar(True)
-    assert editor.find_bar.isVisible() is False or editor.find_bar.isVisibleTo(editor)
+    editor.show()
+    assert editor.find_bar.isHidden() is True
     editor._toggle_find_bar()
+    assert editor.find_bar.isHidden() is False
     editor.show_find_bar(False)
+    assert editor.find_bar.isHidden() is True
+
+
+def test_editor_autosave_dir_and_save_now(qapp: QApplication, tmp_path: Path) -> None:
+    editor = PlasmidEditorWidget()
+    editor.set_autosave_dir(tmp_path)
+    editor.set_document(PlasmidDocument.from_sequence("p", "ATGAAATAG"))
+    assert editor.is_dirty is True
+    editor.save_now()
+    recovered = editor.recover_autosave()
+    assert recovered is not None
+    assert recovered.sequence == "ATGAAATAG"
+    assert (tmp_path / "recovery.json").exists()
+    assert editor.is_dirty is False
+
+
+def test_editor_save_file_clears_recovery(qapp: QApplication, tmp_path: Path) -> None:
+    editor = PlasmidEditorWidget()
+    editor.set_autosave_dir(tmp_path)
+    editor.set_document(PlasmidDocument.from_sequence("p", "ATGAAATAG"))
+    editor.save_now()
+    assert editor.save_file(tmp_path / "p.gb", fmt="genbank") is True
+    assert editor.recover_autosave() is None
 
 
 def test_editor_theme_is_exported_from_package_root() -> None:

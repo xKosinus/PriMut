@@ -19,6 +19,7 @@ from PySide6.QtWidgets import QFileDialog, QSplitter, QTabWidget, QVBoxLayout, Q
 from primut_plasmid_editor.commands.undo import UndoStack
 from primut_plasmid_editor.io import open_document, save_document
 from primut_plasmid_editor.model.annotations import Annotation, CDSAnnotation, PrimerAnnotation
+from primut_plasmid_editor.model.autosave import AutosaveManager
 from primut_plasmid_editor.model.document import PlasmidDocument
 from primut_plasmid_editor.model.edits import (
     AddAnnotation,
@@ -42,6 +43,8 @@ from primut_plasmid_editor.widgets.inspector import InspectorPanel
 from primut_plasmid_editor.widgets.status_bar import StatusBar
 from primut_plasmid_editor.widgets.toolbar import EditorToolBar
 
+DEFAULT_AUTOSAVE_DIR = Path.home() / ".primut" / "editor_recovery"
+
 
 class PlasmidEditorWidget(QWidget):
     """The embeddable plasmid editor: toolbar, tabbed views, and status bar."""
@@ -61,9 +64,10 @@ class PlasmidEditorWidget(QWidget):
     statusMessage = Signal(str)
     """Emitted with a human-readable status string."""
 
-    def __init__(self) -> None:
+    def __init__(self, autosave_dir: str | Path | None = None) -> None:
         """Create the editor with no document and the default dark theme."""
         super().__init__()
+        self._autosave = AutosaveManager(autosave_dir or DEFAULT_AUTOSAVE_DIR, parent=self)
         self._document: PlasmidDocument | None = None
         self._stack: UndoStack | None = None
         self._theme: EditorTheme = EditorTheme()
@@ -168,10 +172,7 @@ class PlasmidEditorWidget(QWidget):
         self._stack = UndoStack(document)
         self._selection = None
         self._read_only = read_only
-        self._refresh_views()
-        self._refresh_toolbar()
-        self._refresh_status()
-        self.documentChanged.emit(document)
+        self._commit_document(document)
 
     def set_read_only(self, read_only: bool) -> None:
         """Set the read-only flag; edits are ignored while it is set."""
@@ -324,6 +325,30 @@ class PlasmidEditorWidget(QWidget):
         """Return the annotation inspector panel."""
         return self._inspector
 
+    # --------------------------------------------------------------- autosave
+
+    @property
+    def autosave(self) -> AutosaveManager:
+        """Return the autosave manager."""
+        return self._autosave
+
+    @property
+    def is_dirty(self) -> bool:
+        """Return ``True`` when the document has unsaved recovery changes."""
+        return self._autosave.is_dirty
+
+    def set_autosave_dir(self, path: str | Path) -> None:
+        """Point autosave at ``path`` (used by hosts to avoid the user home)."""
+        self._autosave = AutosaveManager(path, parent=self)
+
+    def save_now(self) -> bool:
+        """Write the current document to the recovery file immediately."""
+        return self._autosave.save_now()
+
+    def recover_autosave(self) -> PlasmidDocument | None:
+        """Return the autosaved document for the host to load, if any."""
+        return self._autosave.recover()
+
     def undo(self) -> None:
         """Undo the most recent edit (a no-op when there is nothing to undo)."""
         if self._stack is None or not self._stack.can_undo:
@@ -331,10 +356,7 @@ class PlasmidEditorWidget(QWidget):
         document = self._stack.undo()
         self._selection = None
         self._document = document
-        self._refresh_views()
-        self._refresh_toolbar()
-        self._refresh_status()
-        self.documentChanged.emit(document)
+        self._commit_document(document)
 
     def redo(self) -> None:
         """Redo the most recently undone edit (a no-op when there is nothing to redo)."""
@@ -343,10 +365,7 @@ class PlasmidEditorWidget(QWidget):
         document = self._stack.redo()
         self._selection = None
         self._document = document
-        self._refresh_views()
-        self._refresh_toolbar()
-        self._refresh_status()
-        self.documentChanged.emit(document)
+        self._commit_document(document)
 
     # ---------------------------------------------------------------- file I/O
 
@@ -393,11 +412,20 @@ class PlasmidEditorWidget(QWidget):
             self.statusMessage.emit(f"Failed to save {target}: {exc}")
             return False
         self._path = target
+        self._autosave.clear()
         self.statusMessage.emit(f"Saved {target.name}")
         self.saveRequested.emit(written)
         return True
 
     # --------------------------------------------------------------- internals
+
+    def _commit_document(self, document: PlasmidDocument) -> None:
+        """Sync views, toolbar, status, and autosave after the document changed; emit the signal."""
+        self._refresh_views()
+        self._refresh_toolbar()
+        self._refresh_status()
+        self._autosave.schedule(document)
+        self.documentChanged.emit(document)
 
     def _execute(self, command: EditCommand) -> None:
         """Apply ``command`` through the undo stack, syncing views and signals."""
@@ -411,10 +439,7 @@ class PlasmidEditorWidget(QWidget):
             self.statusMessage.emit(str(exc))
             return
         self._document = document
-        self._refresh_views()
-        self._refresh_toolbar()
-        self._refresh_status()
-        self.documentChanged.emit(document)
+        self._commit_document(document)
 
     def _on_view_selection(self, selection: Selection) -> None:
         """Forward a view selection change and mirror it into all views."""
