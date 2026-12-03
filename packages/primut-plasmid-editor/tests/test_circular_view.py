@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import pytest
 from primut_plasmid_editor.model.annotations import Annotation, Segment
 from primut_plasmid_editor.model.document import PlasmidDocument
 from primut_plasmid_editor.model.selection import Selection
-from primut_plasmid_editor.render.layout import CircularGeometry
+from primut_plasmid_editor.render.arc_viewport import AngularViewport
+from primut_plasmid_editor.render.layout import MAX_RING_RADIUS_FACTOR, CircularGeometry
 from primut_plasmid_editor.view.circular import CircularMapView, qt_arc_angles, selection_arc_span
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
@@ -144,3 +146,116 @@ def test_circular_view_renders_with_overlay(qapp: QApplication) -> None:
     image.fill(0)
     view.paint_to(image)
     assert any(image.pixelColor(x, y).alpha() for x in range(0, 400, 20) for y in range(0, 400, 20))
+
+
+# ---------------------------------------------------------------- eccentric zoom
+
+
+def _zoomed_view(zoom: float, length: int = 1000) -> CircularMapView:
+    from primut_plasmid_editor.render.arc_viewport import AngularViewport
+
+    view = CircularMapView()
+    view.resize(400, 400)
+    view.set_document(PlasmidDocument.from_sequence("p", "A" * length))
+    view.set_arc_viewport(AngularViewport.fit(length).zoom_at(angle=0.0, factor=zoom))
+    return view
+
+
+def test_circular_eccentric_zoom_windows_positions(qapp: QApplication) -> None:
+    view = _zoomed_view(10.0)
+    geom = view._geometry()
+    assert geom.angle_for(0, 1000) is not None
+    assert geom.angle_for(500, 1000) is None  # outside the 100 bp window
+
+
+def test_circular_click_inside_window_hits_correct_base(qapp: QApplication) -> None:
+    view = _zoomed_view(10.0)
+    point = view._geometry().point_for(30, 1000)
+    assert point is not None
+    x, y = point
+    got: list[int] = []
+    view.selectionChanged.connect(lambda s: got.append(s.start))
+    view._activate_at(x, y)
+    assert got and abs(got[0] - 30) <= 2
+
+
+def test_circular_fit_restores_closed_ring(qapp: QApplication) -> None:
+    view = _zoomed_view(10.0)
+    view.fit()
+    assert view.arc_viewport.is_fit
+    assert view.render_mode == "ring"
+    assert view._geometry().angle_for(500, 1000) == 180.0
+
+
+def test_circular_rotation_composes_with_zoom(qapp: QApplication) -> None:
+    view = _zoomed_view(2.0)
+    view.set_rotation(90.0)
+    assert view._geometry().angle_for(0, 1000) == 90.0
+
+
+def test_circular_ring_widens_to_fill_width(qapp: QApplication) -> None:
+    view = CircularMapView()
+    view.resize(400, 400)
+    view.set_document(PlasmidDocument.from_sequence("p", "A" * 1000))
+    fitted_radius = view._geometry().radius
+    view.set_arc_viewport(AngularViewport.fit(1000).zoom_at(angle=0.0, factor=4.0))
+    widened = view._geometry().radius
+    assert widened > fitted_radius
+    # The ring is fitted to the widget but still leaves a margin for labels.
+    assert 2 * widened <= min(view.width(), view.height())
+    assert 2 * widened >= 0.85 * min(view.width(), view.height())
+
+
+def test_circular_radius_is_capped_at_max(qapp: QApplication) -> None:
+    import math
+
+    view = _zoomed_view(10.0)
+    cap = MAX_RING_RADIUS_FACTOR * min(view.width(), view.height())
+    assert view._geometry().radius <= cap
+    assert math.isclose(view._geometry().radius, cap) or view._geometry().radius < cap
+
+
+def test_circular_fit_restores_base_radius(qapp: QApplication) -> None:
+    view = CircularMapView()
+    view.resize(400, 400)
+    view.set_document(PlasmidDocument.from_sequence("p", "A" * 1000))
+    base = view._geometry().radius
+    view.set_arc_viewport(AngularViewport.fit(1000).zoom_at(angle=0.0, factor=4.0))
+    view.fit()
+    assert view._geometry().radius == base
+
+
+def test_circular_render_mode_ring_arc_band(qapp: QApplication) -> None:
+    view = _zoomed_view(4.0)  # 250 bp visible
+    assert view.render_mode == "arc"
+    band = _zoomed_view(20.0)  # 50 bp visible
+    assert band.render_mode == "band"
+    fitted = _zoomed_view(1.0)
+    assert fitted.render_mode == "ring"
+
+
+def test_circular_render_mode_follows_constant(qapp: QApplication, monkeypatch: pytest.MonkeyPatch) -> None:
+    import primut_plasmid_editor.render.arc_viewport as arc_module
+
+    view = _zoomed_view(20.0)  # 50 bp
+    monkeypatch.setattr(arc_module, "DETAIL_BAND_SPAN_BP", 10.0)
+    assert view.render_mode == "arc"
+    monkeypatch.setattr(arc_module, "DETAIL_BAND_SPAN_BP", 100.0)
+    assert view.render_mode == "band"
+
+
+def test_circular_band_mode_click_is_linear(qapp: QApplication) -> None:
+    view = _zoomed_view(20.0)  # 50 bp window
+    assert view.render_mode == "band"
+    got: list[int] = []
+    view.selectionChanged.connect(lambda s: got.append(s.start))
+    view._activate_at(view.width() / 2, view.height() / 2)
+    assert got and abs(got[0] - 25) <= 2
+
+
+def test_circular_band_click_outside_is_ignored(qapp: QApplication) -> None:
+    view = _zoomed_view(20.0)
+    got: list[int] = []
+    view.selectionChanged.connect(lambda s: got.append(s.start))
+    view._activate_at(view.width() + 50, view.height() / 2)
+    assert got == []

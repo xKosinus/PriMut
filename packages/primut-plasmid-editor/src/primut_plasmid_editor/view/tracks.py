@@ -8,7 +8,6 @@ headless tests can exercise the same logic.
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 
 from primut_plasmid_editor.model.annotations import Annotation
@@ -94,19 +93,15 @@ def hit_test_circular(
     Return the first visible annotation under pixel ``(x, y)`` in the circular view, or ``None``.
 
     The point must lie within ``hit_band`` pixels of the outer radius; the
-    centre of the circle never matches. The angle is converted to a normalized
-    sequence position and compared against each segment, wrapping-aware.
+    centre of the circle never matches. The angle is converted to a sequence
+    position through :meth:`CircularGeometry.position_for_point`, so rotation
+    and angular zoom apply identically to painting and hit-testing.
     """
     if not document.sequence:
         return None
-    dx = x - geometry.center_x
-    dy = y - geometry.center_y
-    distance = math.hypot(dx, dy)
-    if not geometry.radius - hit_band <= distance <= geometry.radius + hit_band:
+    position = geometry.position_for_point(x, y, len(document.sequence), hit_band)
+    if position is None:
         return None
-    # 0 at 12 o'clock, clockwise, in degrees; normalize into [0, 360).
-    angle = math.degrees(math.atan2(dx, -dy)) % 360.0
-    position = angle * len(document.sequence) / 360.0
     for annotation in document.annotations:
         if not _is_visible(annotation, visibility):
             continue

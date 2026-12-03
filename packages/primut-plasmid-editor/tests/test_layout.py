@@ -36,6 +36,7 @@ def test_hit_test_circular_selects_feature_by_angle() -> None:
     )
     geometry = CircularGeometry(100, 100, 80)
     point = geometry.point_for(5, 100, 80)
+    assert point is not None
     assert hit_test_circular(doc, *point, geometry) is not None
     assert hit_test_circular(doc, 100, 100, geometry) is None
 
