@@ -5,9 +5,10 @@ from primut_plasmid_editor.model.annotations import Annotation, Segment
 from primut_plasmid_editor.model.document import PlasmidDocument
 from primut_plasmid_editor.model.selection import Selection
 from primut_plasmid_editor.render.palette import EditorTheme
+from primut_plasmid_editor.render.viewport import Viewport
 from primut_plasmid_editor.view.linear import _ARROW_SIZE, _CDS_BOTTOM, LinearMapView, _bar_arrow_points, _track_for_y
-from PySide6.QtCore import QRectF
-from PySide6.QtGui import QImage
+from PySide6.QtCore import QPoint, QPointF, QRectF, Qt
+from PySide6.QtGui import QImage, QWheelEvent
 from PySide6.QtWidgets import QApplication
 
 
@@ -183,6 +184,83 @@ def test_linear_view_renders_with_overlay(qapp: QApplication) -> None:
     image.fill(0)
     view.paint_to(image)
     assert any(image.pixelColor(x, y).alpha() for x in range(0, 600, 10) for y in range(0, 200, 10))
+
+
+def test_window_renders_only_visible_annotations(qapp: QApplication) -> None:
+    doc = PlasmidDocument.from_sequence("p", "A" * 1000, topology="linear").add_annotation(
+        Annotation(id="f", name="f", kind="feature", segments=[Segment(800, 900)])
+    )
+    view = LinearMapView()
+    view.resize(600, 200)
+    view.set_document(doc)
+    view.set_viewport(Viewport(start=0.0, span=100.0, length=1000))
+    assert view._visible_annotations() == []
+    view.set_viewport(Viewport(start=750.0, span=100.0, length=1000))
+    assert [a.id for a in view._visible_annotations()] == ["f"]
+
+
+def test_linear_wheel_zoom_keeps_anchor_and_emits(qapp: QApplication) -> None:
+    view = LinearMapView()
+    view.resize(600, 200)
+    view.set_document(PlasmidDocument.from_sequence("p", "A" * 1000, topology="linear"))
+    assert view.viewport.is_fit
+    signals: list[Viewport] = []
+    view.viewportChanged.connect(signals.append)
+    anchor = 300.0
+    before = view._geometry().position_for(anchor)
+    event = QWheelEvent(
+        QPointF(anchor, 100.0),
+        QPointF(anchor, 100.0),
+        QPoint(0, 0),
+        QPoint(0, 120),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    view.wheelEvent(event)
+    assert view.viewport.zoom > 1.0
+    assert abs(view._geometry().position_for(anchor) - before) < 1.0
+    assert signals and signals[-1] == view.viewport
+
+
+def test_linear_wheel_zoom_out_stops_at_fit(qapp: QApplication) -> None:
+    view = LinearMapView()
+    view.resize(600, 200)
+    view.set_document(PlasmidDocument.from_sequence("p", "A" * 1000, topology="linear"))
+    event = QWheelEvent(
+        QPointF(300.0, 100.0),
+        QPointF(300.0, 100.0),
+        QPoint(0, 0),
+        QPoint(0, -120),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    view.wheelEvent(event)
+    assert view.viewport.is_fit
+
+
+def test_linear_pan_by_pixels_moves_view(qapp: QApplication) -> None:
+    view = LinearMapView()
+    view.resize(600, 200)
+    view.set_document(PlasmidDocument.from_sequence("p", "A" * 1000, topology="linear"))
+    view.set_viewport(Viewport(start=100.0, span=200.0, length=1000))
+    view.pan(60.0)  # drag content right by 60px = 10% of the plot width
+    assert view.viewport.start < 100.0
+    view.fit()
+    assert view.viewport.is_fit
+
+
+def test_set_document_resets_viewport_to_fit(qapp: QApplication) -> None:
+    view = LinearMapView()
+    view.resize(600, 200)
+    view.set_document(PlasmidDocument.from_sequence("a", "A" * 1000, topology="linear"))
+    view.set_viewport(Viewport(start=100.0, span=200.0, length=1000))
+    view.set_document(PlasmidDocument.from_sequence("b", "C" * 500, topology="linear"))
+    assert view.viewport.is_fit
+    assert view.viewport.length == 500
 
 
 def test_ruler_edge_labels_need_room_on_both_sides(qapp: QApplication) -> None:

@@ -11,7 +11,7 @@ Clicking emits ``annotationActivated`` for a hit on an annotation, or
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QMouseEvent, QPaintDevice, QPainter, QPen
+from PySide6.QtGui import QBrush, QColor, QMouseEvent, QPaintDevice, QPainter, QPen, QWheelEvent
 from PySide6.QtWidgets import QWidget
 
 from primut_plasmid_editor.model.annotations import Annotation
@@ -21,6 +21,7 @@ from primut_plasmid_editor.model.overlay import EditorOverlay
 from primut_plasmid_editor.model.selection import Selection
 from primut_plasmid_editor.render.layout import LinearGeometry
 from primut_plasmid_editor.render.palette import EditorTheme
+from primut_plasmid_editor.render.viewport import Viewport
 from primut_plasmid_editor.view.tracks import TrackVisibility, hit_test_linear
 
 #: Horizontal padding (pixels) left of ``x = 0`` and right of ``x = length``.
@@ -58,6 +59,9 @@ _MIN_TICK_SPACING = 60.0
 
 #: Powers-of-ten candidates for the major tick step, in positions.
 _TICK_STEPS = (1, 2, 5)
+
+#: Zoom factor applied per wheel notch.
+_ZOOM_STEP = 1.25
 
 
 def _bar_arrow_points(x0: float, x1: float, mid_y: float, strand: int, size: float = 6.0) -> list[tuple[float, float]]:
@@ -102,6 +106,9 @@ class LinearMapView(QWidget):
     annotationActivated = Signal(object)
     """Emitted with the :class:`Annotation` when an annotation bar is clicked."""
 
+    viewportChanged = Signal(object)
+    """Emitted with the new :class:`Viewport` after zooming or panning."""
+
     def __init__(self) -> None:
         super().__init__()
         self._document: PlasmidDocument | None = None
@@ -110,6 +117,8 @@ class LinearMapView(QWidget):
         self._overlay: EditorOverlay | None = None
         self._cutsites: list[Cutsite] = []
         self._show_cutsites = False
+        self._viewport = Viewport.fit(1)
+        self._pan_origin_x: float | None = None
 
     @property
     def overlay(self) -> EditorOverlay | None:
@@ -120,6 +129,53 @@ class LinearMapView(QWidget):
     def cutsites(self) -> list[Cutsite]:
         """Return the cutsite positions currently drawn over the map."""
         return list(self._cutsites)
+
+    # -------------------------------------------------------------- viewport
+
+    @property
+    def viewport(self) -> Viewport:
+        """Return the visible position window."""
+        return self._viewport
+
+    def set_viewport(self, viewport: Viewport) -> None:
+        """Set the visible window, repaint, and emit ``viewportChanged``."""
+        self._viewport = viewport.clamp()
+        self.update()
+        self.viewportChanged.emit(self._viewport)
+
+    def zoom(self, anchor_x: float, factor: float) -> None:
+        """Zoom by ``factor`` keeping the base under ``anchor_x`` fixed."""
+        geometry = self._geometry()
+        self.set_viewport(self._viewport.zoom_at(anchor_x, factor, geometry.width, geometry.left))
+
+    def pan(self, delta_px: float) -> None:
+        """
+        Pan the view by dragging the content ``delta_px`` pixels to the right.
+
+        Positive ``delta_px`` (a rightward drag) moves the window left, matching
+        scroll-style panning.
+        """
+        geometry = self._geometry()
+        if not geometry.width:
+            return
+        positions = -delta_px * self._viewport.span / geometry.width
+        self.set_viewport(self._viewport.pan(positions))
+
+    def fit(self) -> None:
+        """Show the whole sequence again."""
+        self.set_viewport(Viewport.fit(max(len(self._document.sequence), 1) if self._document else 1))
+
+    def _visible_annotations(self) -> list[Annotation]:
+        """Return the annotations with at least one segment intersecting the window."""
+        document = self._document
+        if document is None:
+            return []
+        start, end = self._viewport.visible_range()
+        visible: list[Annotation] = []
+        for annotation in document.annotations:
+            if any(segment.start < end and start < segment.end for segment in annotation.segments):
+                visible.append(annotation)
+        return visible
 
     def set_cutsites(self, cutsites: list[Cutsite]) -> None:
         """Set (or clear) the restriction cutsite ticks drawn over the map, and repaint."""
@@ -132,9 +188,10 @@ class LinearMapView(QWidget):
         self.update()
 
     def set_document(self, document: PlasmidDocument) -> None:
-        """Replace the displayed document, clear the selection, and repaint."""
+        """Replace the displayed document, clear the selection, fit the view, and repaint."""
         self._document = document
         self._selection = None
+        self._viewport = Viewport.fit(max(len(document.sequence), 1))
         self.update()
 
     def set_overlay(self, overlay: EditorOverlay | None) -> None:
@@ -166,17 +223,37 @@ class LinearMapView(QWidget):
         painter.end()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        """Handle a press: activate the annotation under the cursor, or select a position."""
+        """Handle a press: pan with the middle button, else activate or select."""
+        if event.button() == Qt.MouseButton.MiddleButton:
+            self._pan_origin_x = event.position().x()
+            return
         self._activate_at(event.position().x(), event.position().y())
 
-    def wheelEvent(self, _event: object) -> None:
-        """Pan/zoom is not supported in Phase 1; ignore the event."""
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        """Pan while the middle button is dragged."""
+        if event.buttons() & Qt.MouseButton.MiddleButton and self._pan_origin_x is not None:
+            x = event.position().x()
+            self.pan(x - self._pan_origin_x)
+            self._pan_origin_x = x
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        """End a middle-button pan."""
+        if event.button() == Qt.MouseButton.MiddleButton:
+            self._pan_origin_x = None
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        """Zoom in or out around the cursor by one step per wheel notch."""
+        delta = event.angleDelta().y()
+        if not delta:
+            return
+        factor = _ZOOM_STEP if delta > 0 else 1.0 / _ZOOM_STEP
+        self.zoom(event.position().x(), factor)
 
     def _geometry(self) -> LinearGeometry:
-        """Return the linear geometry derived from the current widget size."""
+        """Return the linear geometry derived from the current widget size and window."""
         width = max(self.width() - 2 * _MARGIN, 1.0)
         length = len(self._document.sequence) if self._document else 1.0
-        return LinearGeometry(left=_MARGIN, width=width, length=length)
+        return LinearGeometry(left=_MARGIN, width=width, length=length, viewport=self._viewport)
 
     def _activate_at(self, x: float, y: float) -> None:
         """
@@ -223,8 +300,8 @@ class LinearMapView(QWidget):
         # Ruler: baseline and adaptive ticks.
         self._paint_ruler(painter, geometry, length, theme)
 
-        # Annotation tracks: features, primers, CDS.
-        for annotation in document.annotations:
+        # Annotation tracks: features, primers, CDS (only those inside the window).
+        for annotation in self._visible_annotations():
             color = QColor(annotation.color) if annotation.color else theme.color_for(annotation.kind)
             if annotation.kind == "primer":
                 top, bottom = _PRIMER_TOP, _PRIMER_BOTTOM
@@ -248,15 +325,21 @@ class LinearMapView(QWidget):
             self._paint_cutsites(painter, geometry, length, theme)
 
     def _paint_ruler(self, painter: QPainter, geometry: LinearGeometry, length: int, theme: EditorTheme) -> None:
-        """Draw the ruler baseline, adaptive ticks, and their labels."""
+        """Draw the ruler baseline, adaptive ticks, and their labels for the visible span."""
         x0 = geometry.left
         x1 = geometry.left + geometry.width
         painter.setPen(QPen(theme.axis, 1.0))
         painter.drawLine(QPointF(x0, _RULER_BOTTOM), QPointF(x1, _RULER_BOTTOM))
 
-        step = self._tick_step(length)
-        for position in range(0, length + 1, step):
+        start, end = self._viewport.visible_range()
+        step = self._tick_step(max(1, round(end - start)))
+        first = int(start // step) * step
+        for position in range(first, min(length, int(end)) + step, step):
+            if position > length:
+                break
             x = geometry.x_for(position)
+            if x < x0 or x > x1:
+                continue
             painter.setPen(QPen(theme.axis, 1.0))
             painter.drawLine(QPointF(x, _RULER_TOP), QPointF(x, _RULER_BOTTOM))
             # Label only when the label box fits between the ruler ends, so an

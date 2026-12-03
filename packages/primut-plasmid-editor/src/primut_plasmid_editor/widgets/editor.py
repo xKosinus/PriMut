@@ -37,8 +37,10 @@ from primut_plasmid_editor.model.overlay import EditorOverlay
 from primut_plasmid_editor.model.search import SearchMatch, find_annotations, find_sequence
 from primut_plasmid_editor.model.selection import Selection
 from primut_plasmid_editor.render.palette import EditorTheme
+from primut_plasmid_editor.render.viewport import Viewport
 from primut_plasmid_editor.view.circular import CircularMapView
 from primut_plasmid_editor.view.linear import LinearMapView
+from primut_plasmid_editor.view.minimap import MinimapView
 from primut_plasmid_editor.view.sequence import SequenceView
 from primut_plasmid_editor.widgets.annotation_dialogs import CDSDialog, FeatureDialog, PrimerDialog
 from primut_plasmid_editor.widgets.enzyme_dialog import EnzymeDialog
@@ -118,9 +120,20 @@ class PlasmidEditorWidget(QWidget):
         self._tabs.addTab(self._circular_view, "Circular")
         self._tabs.addTab(self._linear_view, "Linear")
         self._tabs.addTab(self._sequence_view, "Sequence")
+        self._tabs.currentChanged.connect(self._on_tab_changed)
+
+        self._minimap = MinimapView()
+        self._minimap.setVisible(False)
+
+        views = QWidget(self)
+        views_layout = QVBoxLayout(views)
+        views_layout.setContentsMargins(0, 0, 0, 0)
+        views_layout.setSpacing(0)
+        views_layout.addWidget(self._tabs, stretch=1)
+        views_layout.addWidget(self._minimap)
 
         self._splitter = QSplitter(Qt.Orientation.Horizontal, self)
-        self._splitter.addWidget(self._tabs)
+        self._splitter.addWidget(views)
         self._splitter.addWidget(self._inspector)
         self._splitter.setStretchFactor(0, 1)
         self._splitter.setStretchFactor(1, 0)
@@ -131,6 +144,8 @@ class PlasmidEditorWidget(QWidget):
 
         self._circular_view.selectionChanged.connect(self._on_view_selection)
         self._linear_view.selectionChanged.connect(self._on_view_selection)
+        self._linear_view.viewportChanged.connect(self._on_linear_viewport_changed)
+        self._minimap.viewportDragged.connect(self._on_minimap_dragged)
         self._sequence_view.selectionChanged.connect(self._on_view_selection)
         self._circular_view.annotationActivated.connect(self._on_annotation_activated)
         self._linear_view.annotationActivated.connect(self._on_annotation_activated)
@@ -602,6 +617,22 @@ class PlasmidEditorWidget(QWidget):
         self._refresh_status()
         self.selectionChanged.emit(selection)
 
+    def _on_linear_viewport_changed(self, viewport: Viewport) -> None:
+        """Keep the minimap in sync and show it only while the linear view is zoomed."""
+        self._minimap.set_viewport(viewport)
+        self._minimap.setVisible(self._tabs.currentWidget() is self._linear_view and not viewport.is_fit)
+
+    def _on_minimap_dragged(self, start: float) -> None:
+        """Scroll the linear view to the window dragged in the minimap."""
+        viewport = self._linear_view.viewport
+        self._linear_view.set_viewport(Viewport(start=start, span=viewport.span, length=viewport.length))
+
+    def _on_tab_changed(self, _index: int) -> None:
+        """Show the minimap only on the zoomed linear tab."""
+        self._minimap.setVisible(
+            self._tabs.currentWidget() is self._linear_view and not self._linear_view.viewport.is_fit
+        )
+
     def _on_annotation_activated(self, annotation: Annotation) -> None:
         """Show the activated annotation in the inspector and relay the signal."""
         self._inspector.set_annotation(annotation)
@@ -656,6 +687,8 @@ class PlasmidEditorWidget(QWidget):
             view.set_theme(self._theme)
             view.set_selection(self._selection)
             view.set_overlay(self._overlay)
+        self._minimap.set_document(self._document)
+        self._minimap.set_viewport(self._linear_view.viewport)
         self._sequence_view.set_caret(self._selection.start if self._selection else -1)
         # Re-resolve the inspected annotation: edits and undo replace the document.
         inspected = self._inspector.current_annotation
