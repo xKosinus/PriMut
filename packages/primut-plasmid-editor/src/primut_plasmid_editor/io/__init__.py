@@ -16,7 +16,7 @@ from primut_plasmid_editor.io.genbank import read_genbank, write_genbank
 from primut_plasmid_editor.model.document import PlasmidDocument
 
 #: Input formats and the file extensions they cover.
-GENBANK_EXTENSIONS = (".gb", ".gbk", ".genbank")
+GENBANK_EXTENSIONS = (".gb", ".gbk", ".genbank", ".gbf", ".gbff", ".seq")
 FASTA_EXTENSIONS = (".fa", ".fasta")
 NATIVE_JSON_EXTENSIONS = (".json",)
 SNAPGENE_EXTENSIONS = (".dna",)
