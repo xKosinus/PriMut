@@ -6,6 +6,7 @@ from primut_plasmid_editor.commands.undo import UndoStack
 from primut_plasmid_editor.model.annotations import Annotation, PrimerAnnotation, Segment
 from primut_plasmid_editor.model.document import PlasmidDocument
 from primut_plasmid_editor.model.edits import (
+    AddAnnotations,
     DeleteRange,
     InsertBases,
     ReplaceRange,
@@ -46,6 +47,28 @@ def test_replace_is_delete_plus_insert() -> None:
     doc = _doc()
     result = ReplaceRange(3, 6, "CCC").apply(doc)
     assert result.sequence == "ATGCCCTAG"
+
+
+def test_add_annotations_applies_as_one_step() -> None:
+    batch = [
+        Annotation(id="a", name="a", segments=[Segment(1, 4)]),
+        Annotation(id="b", name="b", segments=[Segment(5, 8)]),
+    ]
+    stack = UndoStack(_doc())
+    stack.execute(AddAnnotations(batch))
+    assert {a.id for a in stack.document.annotations} == {"a", "b"}
+    assert stack.undo().annotations == []
+    # A duplicate id inside the batch must fail atomically.
+    stack = UndoStack(_doc())
+    duplicate = [
+        Annotation(id="a", name="a", segments=[Segment(1, 4)]),
+        Annotation(id="a", name="b", segments=[Segment(5, 8)]),
+    ]
+    try:
+        stack.execute(AddAnnotations(duplicate))
+    except ValueError:
+        pass
+    assert stack.document.annotations == []
 
 
 def test_undo_redo_round_trip() -> None:

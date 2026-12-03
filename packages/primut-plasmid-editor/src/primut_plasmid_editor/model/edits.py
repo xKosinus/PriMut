@@ -259,6 +259,20 @@ class AddAnnotation(EditCommand):
 
 
 @dataclass(frozen=True)
+class AddAnnotations(EditCommand):
+    """Append several annotations to the document in one undoable step."""
+
+    annotations: list[Annotation]
+
+    def apply(self, document: PlasmidDocument) -> PlasmidDocument:
+        """Return a new document with every annotation appended in order."""
+        updated = document
+        for annotation in self.annotations:
+            updated = updated.add_annotation(annotation)
+        return updated
+
+
+@dataclass(frozen=True)
 class UpdateAnnotation(EditCommand):
     """Update the fields of the annotation ``annotation_id`` given in ``changes``."""
 

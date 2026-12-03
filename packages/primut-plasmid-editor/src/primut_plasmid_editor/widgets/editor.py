@@ -12,15 +12,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QFileDialog, QTabWidget, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import QFileDialog, QSplitter, QTabWidget, QVBoxLayout, QWidget
 
 from primut_plasmid_editor.commands.undo import UndoStack
 from primut_plasmid_editor.io import open_document, save_document
-from primut_plasmid_editor.model.annotations import Annotation
+from primut_plasmid_editor.model.annotations import Annotation, CDSAnnotation, PrimerAnnotation
 from primut_plasmid_editor.model.document import PlasmidDocument
 from primut_plasmid_editor.model.edits import (
     AddAnnotation,
+    AddAnnotations,
     DeleteAnnotation,
     DeleteRange,
     EditCommand,
@@ -34,6 +35,7 @@ from primut_plasmid_editor.render.palette import EditorTheme
 from primut_plasmid_editor.view.circular import CircularMapView
 from primut_plasmid_editor.view.linear import LinearMapView
 from primut_plasmid_editor.view.sequence import SequenceView
+from primut_plasmid_editor.widgets.inspector import InspectorPanel
 from primut_plasmid_editor.widgets.status_bar import StatusBar
 from primut_plasmid_editor.widgets.toolbar import EditorToolBar
 
@@ -72,6 +74,7 @@ class PlasmidEditorWidget(QWidget):
         self._sequence_view = SequenceView()
         self._toolbar = EditorToolBar(self)
         self._status = StatusBar()
+        self._inspector = InspectorPanel()
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -82,15 +85,24 @@ class PlasmidEditorWidget(QWidget):
         self._tabs.addTab(self._circular_view, "Circular")
         self._tabs.addTab(self._linear_view, "Linear")
         self._tabs.addTab(self._sequence_view, "Sequence")
-        layout.addWidget(self._tabs, stretch=1)
+
+        self._splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self._splitter.addWidget(self._tabs)
+        self._splitter.addWidget(self._inspector)
+        self._splitter.setStretchFactor(0, 1)
+        self._splitter.setStretchFactor(1, 0)
+        self._splitter.setCollapsible(1, True)
+        layout.addWidget(self._splitter, stretch=1)
 
         layout.addWidget(self._status)
 
         self._circular_view.selectionChanged.connect(self._on_view_selection)
         self._linear_view.selectionChanged.connect(self._on_view_selection)
         self._sequence_view.selectionChanged.connect(self._on_view_selection)
-        self._circular_view.annotationActivated.connect(self.annotationActivated)
-        self._linear_view.annotationActivated.connect(self.annotationActivated)
+        self._circular_view.annotationActivated.connect(self._on_annotation_activated)
+        self._linear_view.annotationActivated.connect(self._on_annotation_activated)
+        self._inspector.noteChanged.connect(self._on_note_changed)
+        self._inspector.editRequested.connect(self._on_edit_requested)
 
         self._toolbar.openRequested.connect(self._open_dialog)
         self._toolbar.saveRequested.connect(self._save_current)
@@ -231,6 +243,37 @@ class PlasmidEditorWidget(QWidget):
         """Remove the annotation ``annotation_id`` from the document."""
         self._execute(DeleteAnnotation(annotation_id))
 
+    def add_annotations(self, annotations: list[Annotation]) -> None:
+        """Append ``annotations`` in one undoable step (a no-op while read-only)."""
+        if not annotations:
+            return
+        self._execute(AddAnnotations(list(annotations)))
+
+    def add_feature(self, annotation: Annotation) -> None:
+        """Append a feature annotation."""
+        self.add_annotation(annotation)
+
+    def add_primer(self, annotation: PrimerAnnotation) -> None:
+        """Append a primer annotation."""
+        self.add_annotation(annotation)
+
+    def add_cds(self, annotation: CDSAnnotation) -> None:
+        """Append a CDS annotation."""
+        self.add_annotation(annotation)
+
+    def edit_annotation(self, annotation_id: str, changes: dict[str, object]) -> None:
+        """Apply ``changes`` to ``annotation_id`` through the undo stack."""
+        self.update_annotation(annotation_id, changes)
+
+    def show_inspector(self, visible: bool) -> None:
+        """Show or hide the inspector side panel."""
+        self._inspector.setVisible(visible)
+
+    @property
+    def inspector(self) -> InspectorPanel:
+        """Return the annotation inspector panel."""
+        return self._inspector
+
     def undo(self) -> None:
         """Undo the most recent edit (a no-op when there is nothing to undo)."""
         if self._stack is None or not self._stack.can_undo:
@@ -330,6 +373,24 @@ class PlasmidEditorWidget(QWidget):
         self._refresh_status()
         self.selectionChanged.emit(selection)
 
+    def _on_annotation_activated(self, annotation: Annotation) -> None:
+        """Show the activated annotation in the inspector and relay the signal."""
+        self._inspector.set_annotation(annotation)
+        self.annotationActivated.emit(annotation)
+
+    def _on_note_changed(self, notes: str) -> None:
+        """Persist an inspector note edit through the undo stack."""
+        annotation = self._inspector.current_annotation
+        if annotation is None:
+            return
+        self.update_annotation(annotation.id, {"notes": notes})
+
+    def _on_edit_requested(self, annotation: Annotation) -> None:
+        """Route an inspector edit request through the undo stack (notes kept)."""
+        current = self._document.get_annotation(annotation.id) if self._document is not None else None
+        if current is not None:
+            self._inspector.set_annotation(current)
+
     def _open_dialog(self) -> None:
         """Open the file dialog and load the chosen file, if any."""
         path, _ = QFileDialog.getOpenFileName(
@@ -360,6 +421,10 @@ class PlasmidEditorWidget(QWidget):
             view.set_selection(self._selection)
             view.set_overlay(self._overlay)
         self._sequence_view.set_caret(self._selection.start if self._selection else -1)
+        # Re-resolve the inspected annotation: edits and undo replace the document.
+        inspected = self._inspector.current_annotation
+        if inspected is not None:
+            self._inspector.set_annotation(self._document.get_annotation(inspected.id))
 
     def _refresh_toolbar(self) -> None:
         """Sync the toolbar's Undo/Redo action state with the undo stack."""

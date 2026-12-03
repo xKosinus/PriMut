@@ -240,6 +240,50 @@ def test_open_document_reads_lowercase_fasta_file(tmp_path: Path) -> None:
     assert doc.name == "lower"
 
 
+def test_editor_add_annotations_bulk_and_undo(qapp: QApplication) -> None:
+    from primut_plasmid_editor.model.annotations import Annotation, Segment
+
+    editor = PlasmidEditorWidget()
+    editor.set_document(PlasmidDocument.from_sequence("p", "A" * 20))
+    batch = [
+        Annotation(id="a", name="a", segments=[Segment(1, 4)]),
+        Annotation(id="b", name="b", segments=[Segment(5, 8)]),
+    ]
+    editor.add_annotations(batch)
+    document = editor.document()
+    assert document is not None
+    assert {a.id for a in document.annotations} == {"a", "b"}
+    editor.undo()
+    document = editor.document()
+    assert document is not None
+    assert document.annotations == []
+
+
+def test_editor_add_feature_and_inspector(qapp: QApplication) -> None:
+    from primut_plasmid_editor.model.annotations import Annotation, Segment
+
+    editor = PlasmidEditorWidget()
+    editor.set_document(PlasmidDocument.from_sequence("p", "A" * 20))
+    editor.add_feature(Annotation(id="f", name="GFP", segments=[Segment(1, 4)], notes="x"))
+    editor.inspector.set_annotation(editor.document().get_annotation("f"))  # type: ignore[union-attr]
+    assert editor.inspector.name_text() == "GFP"
+    editor.show_inspector(False)
+    assert editor.inspector.isVisible() is False
+
+
+def test_editor_note_change_goes_through_undo(qapp: QApplication) -> None:
+    from primut_plasmid_editor.model.annotations import Annotation, Segment
+
+    editor = PlasmidEditorWidget()
+    editor.set_document(PlasmidDocument.from_sequence("p", "A" * 20))
+    editor.add_feature(Annotation(id="f", name="GFP", segments=[Segment(1, 4)], notes="old"))
+    editor.inspector.set_annotation(editor.document().get_annotation("f"))  # type: ignore[union-attr]
+    editor.inspector.set_notes("new")
+    assert editor.document().get_annotation("f").notes == "new"  # type: ignore[union-attr]
+    editor.undo()
+    assert editor.document().get_annotation("f").notes == "old"  # type: ignore[union-attr]
+
+
 def test_editor_theme_is_exported_from_package_root() -> None:
     from primut_plasmid_editor import __all__
 
