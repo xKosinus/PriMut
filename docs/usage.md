@@ -78,9 +78,10 @@ primut --cli check-display
 primut            # or: python -m primut
 ```
 
-The GUI opens on a **selection (home) page** with three clickable strategy
-diagrams — *primer design*, *build order*, and *SLiCE assembly* — that jump to the
-matching module. Key behaviours:
+The GUI opens on a **Plans dashboard** listing recent mutagenesis plans with
+their status and step progress. With an empty database it opens the **New Plan
+wizard** instead, walking through the base sequence, the target CDS, the
+mutations, and a review before saving a draft plan. Key behaviours:
 
 - **Reactive layout** — the window rescales with screen resolution (fonts, padding,
   and the sidebar width all scale with the display DPI), and labels wrap so text is
@@ -93,6 +94,9 @@ matching module. Key behaviours:
   controlled with **horizontal sliders** (min / max Tm) with live value labels.
 - **Build order** — the planner reuses existing constructs from the variant
   databank to minimise reactions.
+- **New Plan wizard** — base sequence → target CDS → mutations → review; Finish
+  creates one draft plan (and its plasmid/CDS) in a single transaction. Cancel
+  leaves nothing behind.
 - **Plasmid Editor** — a standalone editor with circular/linear/sequence views,
   overlays, translation tracks, cutsites, ORFs, an inspector, find, and autosave.
   The autosave (recovery) folder is configurable under **Settings → Plasmid editor
