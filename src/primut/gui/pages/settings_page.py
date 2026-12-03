@@ -2,10 +2,23 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import contextlib
+from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QComboBox, QFrame, QGridLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from primut.gui.theme import (
     ColorScheme,
@@ -19,6 +32,7 @@ from primut.gui.widgets import ScrollableFrame
 
 if TYPE_CHECKING:
     from primut.gui.app import MutagenesisApp
+    from primut.gui.pages.editor_page import EditorPage
 
 
 class SettingsPage(ScrollableFrame):
@@ -161,6 +175,8 @@ class SettingsPage(ScrollableFrame):
         residue_row_layout.addWidget(self._residue_combo)
         layout.addWidget(residue_row)
 
+        self._build_autosave_row(layout)
+
         layout.addStretch(1)
 
     def _on_scheme_changed(self, index: int) -> None:
@@ -203,3 +219,66 @@ class SettingsPage(ScrollableFrame):
         config = self._app.config_manager.get_config()
         config.residue_color_scheme = str(value)
         self._app.config_manager.save_config(config)
+
+    # ------------------------------------------------------------------
+    # Plasmid editor autosave
+    # ------------------------------------------------------------------
+
+    def _build_autosave_row(self, layout: QVBoxLayout) -> None:
+        """Build the autosave-directory row for the plasmid editor."""
+        palette = self._app.active_palette
+        row = QWidget()
+        row_layout = QVBoxLayout(row)
+        row_layout.setContentsMargins(0, 12, 0, 0)
+        title = QLabel("Plasmid editor autosave folder")
+        title.setStyleSheet(f"color: {palette.fg};")
+        row_layout.addWidget(title)
+        hint = QLabel(
+            "The editor writes a recovery file here after every change. Leave it empty to use the "
+            "default location (~/.primut/editor_recovery)."
+        )
+        hint.setWordWrap(True)
+        hint.setStyleSheet(f"color: {palette.fg_secondary};")
+        row_layout.addWidget(hint)
+
+        edit_row = QHBoxLayout()
+        self._autosave_dir_edit = QLineEdit(self._app.config_manager.get_config().editor_autosave_dir)
+        self._autosave_dir_edit.setPlaceholderText("(default)")
+        edit_row.addWidget(self._autosave_dir_edit, stretch=1)
+        browse = QPushButton("Browse…")
+        browse.clicked.connect(self._browse_autosave_dir)
+        edit_row.addWidget(browse)
+        apply_button = QPushButton("Apply")
+        apply_button.clicked.connect(self._on_autosave_dir_changed)
+        edit_row.addWidget(apply_button)
+        row_layout.addLayout(edit_row)
+        layout.addWidget(row)
+
+    def _browse_autosave_dir(self) -> None:
+        """Let the user pick an autosave directory, then apply it."""
+        start = self._autosave_dir_edit.text() or str(Path.home())
+        chosen = QFileDialog.getExistingDirectory(self, "Choose autosave folder", start)
+        if chosen:
+            self._autosave_dir_edit.setText(chosen)
+            self._on_autosave_dir_changed()
+
+    def _on_autosave_dir_changed(self) -> None:
+        """Persist the autosave directory and apply it to the live editor."""
+        with contextlib.suppress(AttributeError, ValueError):
+            self.set_autosave_dir(self._autosave_dir_edit.text())
+
+    def set_autosave_dir(self, path: str) -> None:
+        """
+        Persist ``path`` as the editor autosave directory and apply it to the editor page.
+
+        An empty string restores the editor default.
+
+        :param path: the absolute autosave directory, or ``""`` for the default.
+        """
+        config = self._app.config_manager.get_config()
+        config.editor_autosave_dir = path.strip()
+        self._app.config_manager.save_config(config)
+        self._autosave_dir_edit.setText(config.editor_autosave_dir)
+        with contextlib.suppress(AttributeError, KeyError, ValueError):
+            editor_page = cast("EditorPage", self._app._page("EditorPage"))
+            editor_page.set_autosave_dir(config.editor_autosave_dir or None)

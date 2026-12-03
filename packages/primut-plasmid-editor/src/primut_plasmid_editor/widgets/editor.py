@@ -50,6 +50,15 @@ from primut_plasmid_editor.widgets.toolbar import EditorToolBar
 
 DEFAULT_AUTOSAVE_DIR = Path.home() / ".primut" / "editor_recovery"
 
+#: File-dialog filter for opening plasmids. Uppercase variants are listed
+#: explicitly because Qt's native filters are case-sensitive on Linux, and an
+#: ``All files`` entry lets users pick unusual extensions (the open path
+#: dispatches by lowercased suffix).
+OPEN_PLASMID_FILTER = (
+    "Plasmid files (*.gb *.gbk *.genbank *.gbf *.gbff *.seq *.fa *.fasta *.json *.dna "
+    "*.GB *.GBK *.GENBANK *.GBF *.GBFF *.SEQ *.FA *.FASTA *.JSON *.DNA);;All files (*)"
+)
+
 
 def _unique_id(prefix: str, existing: set[str]) -> str:
     """Return ``prefix-N`` for the first unused ``N`` in ``existing``."""
@@ -481,6 +490,10 @@ class PlasmidEditorWidget(QWidget):
         """Point autosave at ``path`` (used by hosts to avoid the user home)."""
         self._autosave = AutosaveManager(path, parent=self)
 
+    def reset_autosave_dir(self) -> None:
+        """Restore the default autosave directory (:data:`DEFAULT_AUTOSAVE_DIR`)."""
+        self._autosave = AutosaveManager(DEFAULT_AUTOSAVE_DIR, parent=self)
+
     def save_now(self) -> bool:
         """Write the current document to the recovery file immediately."""
         return self._autosave.save_now()
@@ -620,7 +633,7 @@ class PlasmidEditorWidget(QWidget):
             self,
             "Open plasmid",
             str(Path.cwd()),
-            "Plasmid files (*.gb *.gbk *.genbank *.fa *.fasta *.json *.dna)",
+            OPEN_PLASMID_FILTER,
         )
         if path:
             self.open_file(path)

@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from primut_plasmid_editor import PlasmidEditorWidget
+from primut_plasmid_editor.widgets.editor import OPEN_PLASMID_FILTER
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 if TYPE_CHECKING:
@@ -21,13 +22,14 @@ if TYPE_CHECKING:
 class EditorPage(QWidget):
     """The plasmid editor page."""
 
-    PLASMID_FILTER = "Plasmid files (*.gb *.gbk *.genbank *.fa *.fasta *.json *.dna);;All files (*)"
+    PLASMID_FILTER = OPEN_PLASMID_FILTER
 
     def __init__(self, parent: QWidget, app: MutagenesisApp) -> None:
         """Create the page and embed the editor widget."""
         super().__init__(parent)
         self.app = app
-        self.editor = PlasmidEditorWidget()
+        configured = self._configured_autosave_dir()
+        self.editor = PlasmidEditorWidget(configured)
 
         header = QHBoxLayout()
         header.addWidget(QLabel("Plasmid Editor", self))
@@ -44,6 +46,25 @@ class EditorPage(QWidget):
         layout.addWidget(self.editor, stretch=1)
 
         self.editor.statusMessage.connect(self._on_status)
+        self._refresh_recover_button()
+
+    def _configured_autosave_dir(self) -> str | None:
+        """Return the configured autosave directory, or ``None`` for the editor default."""
+        configured = getattr(self.app.config_manager.get_config(), "editor_autosave_dir", "")
+        return configured or None
+
+    def set_autosave_dir(self, path: str | None) -> None:
+        """
+        Re-point the editor's autosave to ``path`` (``None`` restores the default).
+
+        Called by the Settings page when the user changes the autosave folder.
+
+        :param path: the new recovery directory, or ``None`` for the default.
+        """
+        if path is None:
+            self.editor.reset_autosave_dir()
+        else:
+            self.editor.set_autosave_dir(path)
         self._refresh_recover_button()
 
     def _open_dialog(self) -> None:

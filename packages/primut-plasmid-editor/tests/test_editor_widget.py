@@ -335,6 +335,16 @@ def test_editor_save_file_clears_recovery(qapp: QApplication, tmp_path: Path) ->
     assert editor.recover_autosave() is None
 
 
+def test_editor_reset_autosave_dir_restores_default(qapp: QApplication, tmp_path: Path) -> None:
+    from primut_plasmid_editor.widgets.editor import DEFAULT_AUTOSAVE_DIR
+
+    editor = PlasmidEditorWidget()
+    editor.set_autosave_dir(tmp_path)
+    assert editor.autosave.recovery_path == tmp_path / "recovery.json"
+    editor.reset_autosave_dir()
+    assert editor.autosave.recovery_path == DEFAULT_AUTOSAVE_DIR / "recovery.json"
+
+
 def test_editor_theme_is_exported_from_package_root() -> None:
     from primut_plasmid_editor import __all__
 

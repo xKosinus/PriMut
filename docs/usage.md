@@ -93,6 +93,10 @@ matching module. Key behaviours:
   controlled with **horizontal sliders** (min / max Tm) with live value labels.
 - **Build order** — the planner reuses existing constructs from the variant
   databank to minimise reactions.
+- **Plasmid Editor** — a standalone editor with circular/linear/sequence views,
+  overlays, translation tracks, cutsites, ORFs, an inspector, find, and autosave.
+  The autosave (recovery) folder is configurable under **Settings → Plasmid editor
+  autosave folder**; leave it empty for the default `~/.primut/editor_recovery`.
 
 ### Headless operation
 

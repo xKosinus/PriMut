@@ -272,6 +272,45 @@ def test_settings_page_has_residue_colour_scheme(app_instance) -> None:
     )
 
 
+def test_settings_page_autosave_dir_persists(app_instance, tmp_path) -> None:
+    """The Settings page lets the user point autosave at a custom directory."""
+    from primut.gui.pages.settings_page import SettingsPage
+
+    page = app_instance._page("SettingsPage")
+    assert isinstance(page, SettingsPage)
+    target = tmp_path / "my_recovery"
+    page.set_autosave_dir(str(target))
+    assert app_instance.config_manager.get_config().editor_autosave_dir == str(target)
+    # The live editor page follows the new setting.
+    editor_page = app_instance._page("EditorPage")
+    assert editor_page.editor.autosave.recovery_path == target / "recovery.json"
+
+
+def test_editor_page_uses_configured_autosave_dir(qapp, tmp_path) -> None:
+    """The editor page applies the configured autosave directory on construction."""
+    from types import SimpleNamespace
+
+    from primut.core.config import ConfigManager
+    from primut.gui.pages.editor_page import EditorPage
+
+    manager = ConfigManager(tmp_path / "config")
+    config = manager.get_config()
+    configured = tmp_path / "configured"
+    config.editor_autosave_dir = str(configured)
+    manager.save_config(config)
+
+    fake_app = SimpleNamespace(config_manager=manager, statusBar=lambda: _FakeStatusBar())
+    page = EditorPage(None, fake_app)
+    assert page.editor.autosave.recovery_path == configured / "recovery.json"
+
+
+class _FakeStatusBar:
+    """Minimal stand-in for ``QMainWindow.statusBar()`` used by the editor page."""
+
+    def showMessage(self, _message: str) -> None:
+        """Accept and discard a status message."""
+
+
 def test_sequence_view_geometry_and_hit_test(qapp) -> None:
     """The SequenceView lays out boxes in rows and hit-tests them correctly."""
     from primut.gui.widgets import SequenceView
