@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import pytest
 from primut_plasmid_editor.model.annotations import Annotation, CDSAnnotation, Segment
 from primut_plasmid_editor.model.document import PlasmidDocument
 from primut_plasmid_editor.model.overlay import EditorOverlay, MutationMark
@@ -101,3 +102,45 @@ def test_editor_cds_context_menu_offers_target(qapp: QApplication) -> None:
     )
     texts = [action.text() for action in editor.build_context_menu(20).actions()]
     assert "Set as target CDS" in texts
+
+
+def test_editor_zoom_slots_and_fit(qapp: QApplication) -> None:
+    editor = PlasmidEditorWidget()
+    editor.resize(900, 600)
+    editor.set_document(PlasmidDocument.from_sequence("p", "A" * 1000, topology="linear"))
+    editor._tabs.setCurrentWidget(editor._linear_view)
+    editor.zoom_in()
+    assert editor._linear_view.viewport.zoom > 1.0
+    editor.fit_view()
+    assert editor._linear_view.viewport.is_fit
+    editor._tabs.setCurrentWidget(editor._sequence_scroll)
+    editor.zoom_out()
+    assert editor._sequence_view.bases_per_row == 120
+
+
+def test_editor_zoom_and_select_shortcuts_exist(qapp: QApplication) -> None:
+    editor = PlasmidEditorWidget()
+    keys = {
+        editor._zoom_in_shortcut.key().toString(),
+        editor._zoom_out_shortcut.key().toString(),
+        editor._fit_shortcut.key().toString(),
+        editor._select_all_shortcut.key().toString(),
+        editor._escape_shortcut.key().toString(),
+    }
+    assert "+" in keys
+    assert "-" in keys
+    assert "Ctrl+0" in keys
+    assert "Ctrl+A" in keys
+    assert "Esc" in keys
+
+
+def test_editor_delete_selection_confirms(qapp: QApplication, monkeypatch: pytest.MonkeyPatch) -> None:
+    from PySide6.QtWidgets import QMessageBox
+
+    editor = PlasmidEditorWidget()
+    editor.set_document(PlasmidDocument.from_sequence("p", "A" * 100))
+    editor.select_range(10, 20)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    editor.delete_selection()
+    assert editor.document() is not None
+    assert len(editor.document().sequence) == 90  # type: ignore[union-attr]

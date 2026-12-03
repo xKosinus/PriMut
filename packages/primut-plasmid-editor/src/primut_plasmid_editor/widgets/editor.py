@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QMenu,
+    QMessageBox,
     QScrollArea,
     QSplitter,
     QTabWidget,
@@ -165,6 +166,16 @@ class PlasmidEditorWidget(QWidget):
             view.contextRequested.connect(self._on_context_menu)
         self._escape_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
         self._escape_shortcut.activated.connect(self.clear_selection)
+        self._select_all_shortcut = QShortcut(QKeySequence.StandardKey.SelectAll, self)
+        self._select_all_shortcut.activated.connect(self.select_all)
+        self._zoom_in_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Plus), self)
+        self._zoom_in_shortcut.activated.connect(self.zoom_in)
+        self._zoom_out_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Minus), self)
+        self._zoom_out_shortcut.activated.connect(self.zoom_out)
+        self._fit_shortcut = QShortcut(QKeySequence("Ctrl+0"), self)
+        self._fit_shortcut.activated.connect(self.fit_view)
+        self._delete_shortcut = QShortcut(QKeySequence.StandardKey.Delete, self)
+        self._delete_shortcut.activated.connect(self.delete_selection)
         self._sequence_view.selectionChanged.connect(self._on_view_selection)
         self._circular_view.annotationActivated.connect(self._on_annotation_activated)
         self._linear_view.annotationActivated.connect(self._on_annotation_activated)
@@ -635,6 +646,60 @@ class PlasmidEditorWidget(QWidget):
         self._refresh_views()
         self._refresh_status()
         self.selectionChanged.emit(selection)
+
+    # ------------------------------------------------------------- view zoom
+
+    def _active_view(self) -> object:
+        """Return the view widget shown in the current tab."""
+        widget = self._tabs.currentWidget()
+        if widget is self._sequence_scroll:
+            return self._sequence_view
+        return widget
+
+    def zoom_in(self) -> None:
+        """Zoom the active view in by one step."""
+        view = self._active_view()
+        if view is self._linear_view:
+            self._linear_view.zoom(self._linear_view.width() / 2, 1.25)
+        elif view is self._circular_view:
+            self._circular_view.zoom_at_pixel(self._circular_view.width() / 2, self._circular_view.height() / 2, 1.25)
+        elif view is self._sequence_view:
+            self._sequence_view.zoom_in()
+
+    def zoom_out(self) -> None:
+        """Zoom the active view out by one step."""
+        view = self._active_view()
+        if view is self._linear_view:
+            self._linear_view.zoom(self._linear_view.width() / 2, 1 / 1.25)
+        elif view is self._circular_view:
+            self._circular_view.zoom_at_pixel(
+                self._circular_view.width() / 2, self._circular_view.height() / 2, 1 / 1.25
+            )
+        elif view is self._sequence_view:
+            self._sequence_view.zoom_out()
+
+    def fit_view(self) -> None:
+        """Reset the active view to show the whole sequence."""
+        view = self._active_view()
+        if view is self._linear_view:
+            self._linear_view.fit()
+        elif view is self._circular_view:
+            self._circular_view.fit()
+
+    def delete_selection(self) -> None:
+        """Delete the selected range after confirmation (no-op when empty)."""
+        selection = self._selection
+        if selection is None or selection.length == 0 or self._document is None:
+            return
+        start, end = selection.normalized(len(self._document.sequence), circular=False)
+        answer = QMessageBox.question(
+            self,
+            "Delete bases",
+            f"Delete {end - start} bases at {start}-{end}?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.delete_range(start, end)
 
     def select_all(self) -> None:
         """Select the whole sequence."""
