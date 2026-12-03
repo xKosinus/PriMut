@@ -208,72 +208,172 @@ git commit -m "feat(editor): add linear zoom/pan and minimap"
 
 ---
 
-### Task 3: Circular map zoom and rotation
+### Task 3: Circular map angular (eccentric) zoom, rotation, and open-arc detail view
 
 **Files:**
 - Modify: `packages/primut-plasmid-editor/src/primut_plasmid_editor/view/circular.py`
+- Modify: `packages/primut-plasmid-editor/src/primut_plasmid_editor/view/tracks.py`
 - Modify: `packages/primut-plasmid-editor/src/primut_plasmid_editor/render/layout.py`
-- Test: `packages/primut-plasmid-editor/tests/test_circular_view.py` (extend)
+- Create: `packages/primut-plasmid-editor/src/primut_plasmid_editor/render/arc_viewport.py`
+- Test: `packages/primut-plasmid-editor/tests/test_arc_viewport.py`
+- Test: extend `packages/primut-plasmid-editor/tests/test_circular_view.py`
 
 **Interfaces:**
-- Produces: `CircularGeometry` gains `rotation: float = 0.0` and `zoom: float = 1.0`; `angle_for` becomes `(360 * position / length + rotation) % 360` and `radius` is multiplied by `zoom`.
-- Produces: `CircularMapView.zoom(factor)`, `set_rotation(degrees)`, `rotation` property, `zoom` property, `fit()`, `viewportChanged(object)`.
-- Consumes: nothing new beyond `layout`.
+- Produces: `AngularViewport(start: float, span: float, length: int)` in `render/arc_viewport.py` (Qt-free) with `fit(length) -> AngularViewport`, `zoom_at(angle, factor) -> AngularViewport`, `pan_degrees(delta) -> AngularViewport`, `clamp() -> AngularViewport`, `angle_for(position, length) -> float | None` (maps a sequence position to an on-screen angle, or `None` when outside the visible span), `position_for_angle(angle, length) -> float | None`, `visible_positions() -> tuple[float, float]`, `screen_span() -> float` (always `360.0` when fitted), and properties `is_fit`, `zoom`.
+- Produces: `CircularGeometry` gains `arc_viewport: AngularViewport | None = None`, `rotation: float = 0.0`, and `zoom: float = 1.0`. Every angle goes through `arc_viewport.angle_for` (falling back to today's `360 * position / length` when it is `None`), then is rotated by `rotation` and wrapped into `[0, 360)`. `radius` is multiplied by `zoom`.
+- Produces: `CircularGeometry.is_visible_angle(angle) -> bool`, `CircularGeometry.clip_arc(start_angle, span_angle) -> list[tuple[float, float]]`, and `CircularGeometry.position_for_point(x, y) -> float | None` (the single angle→position path used by hit-testing).
+- Produces: `CircularMapView.set_arc_viewport(vp)`, `arc_viewport` property, `set_rotation(degrees)`, `rotation` property, `set_zoom(factor)` / `zoom` property (radius), `zoom_at_pixel(x, y, factor)`, `pan_arc(degrees)`, `fit()`, `viewportChanged(object)`.
+- Produces: `hit_test_circular` delegates angle→position to `geometry.position_for_point`, so painting and clicking cannot drift.
 
 **Rules:**
-- Wheel zooms the ring about its centre (radius scaling), clamped to `[0.4, 3.0]` of the fitted radius.
-- Drag-to-rotate is an **optional toggle** (spec §5.5): holding `Shift` while dragging rotates; plain drag does nothing yet (range selection arrives in Task 6). Rotation wraps modulo 360 and is displayed as an offset.
-- Hit-testing (`hit_test_circular`) must use the same rotation/zoom geometry; clicking after a rotation selects the correct position.
-- A "reset" action (`R` key or double-click) restores `fit()`.
+- **Wheel = eccentric angular zoom.** Wheel-up shrinks `span` by `1 / 1.25` centred on the sequence position under the cursor, so the base under the pointer stays under the pointer; wheel-down grows it by `1.25`; at `fit` it is a no-op. Clamp `span` to `[min_span, length]` with `min_span = max(1.0, length / MAX_ANGULAR_ZOOM)` and `MAX_ANGULAR_ZOOM = 360` (~one base per degree at full zoom).
+- **Open-arc detail view.** When `not arc_viewport.is_fit`, draw only the visible span as an open arc with straight radial end caps and a "×N" zoom badge near the caps. When fitted, keep the closed ring and the centre name/length label exactly as today.
+- **Centre label.** When zoomed, show the visible position range (`1234–1789 bp`) instead of the name, so the user always knows which region is on screen.
+- **Shift+drag rotates** (wraps modulo 360, applied after the angular mapping). Plain drag stays a no-op until Task 6.
+- **Reset** (`R`, double-click on empty space, or `fit()`) restores the closed ring and the unrotated viewport.
+- **Radius zoom is secondary:** `set_zoom`/`zoom` scale `radius` within `[0.4, 3.0]`; the eccentric zoom above never grows the radius, so the ring stays on screen.
+- **Clipping applies to everything drawn on the arc:** annotations, cutsites, overlay marks, and (from Task 5) label anchors all go through `clip_arc`/`is_visible_angle`. Cost is `O(annotations)` per paint, never per base.
+- Origin-spanning features still render: `clip_arc` runs on each piece returned by `arcs_for` **before** windowing.
 
 - [ ] **Step 1: Write the failing tests**
 
+Create `tests/test_arc_viewport.py`:
+
 ```python
-def test_circular_zoom_and_rotation(qapp: QApplication) -> None:
-    view = CircularMapView()
-    view.resize(400, 400)
-    view.set_document(PlasmidDocument.from_sequence("p", "ATGAAATAG"))
-    base = view._geometry().radius
-    view.zoom(1.5)
-    assert view._geometry().radius > base
-    view.set_rotation(90.0)
-    assert view.rotation == 90.0
-    # Rotation offsets the angle of position 0.
-    assert round(view._geometry().angle_for(0, 9)) == 90
+from primut_plasmid_editor.render.arc_viewport import AngularViewport
 
 
-def test_circular_click_after_rotation_hits_correct_base(qapp: QApplication) -> None:
+def test_fit_maps_full_length_to_360() -> None:
+    vp = AngularViewport.fit(1000)
+    assert vp.is_fit
+    assert vp.angle_for(0, 1000) == 0.0
+    assert vp.angle_for(500, 1000) == 180.0
+    assert vp.angle_for(1000, 1000) == 360.0
+    assert vp.screen_span() == 360.0
+
+
+def test_zoom_at_keeps_angle_fixed() -> None:
+    vp = AngularViewport.fit(1000)
+    zoomed = vp.zoom_at(angle=180.0, factor=2.0)
+    assert zoomed.span == 500.0
+    assert zoomed.angle_for(500, 1000) == 180.0
+
+
+def test_positions_outside_span_map_to_none() -> None:
+    vp = AngularViewport.fit(1000).zoom_at(angle=180.0, factor=4.0)  # span 250, centred on 500
+    assert vp.angle_for(500, 1000) is not None
+    assert vp.angle_for(10, 1000) is None
+    assert vp.angle_for(990, 1000) is None
+
+
+def test_zoom_out_never_exceeds_fit() -> None:
+    vp = AngularViewport.fit(1000).zoom_at(angle=0.0, factor=0.5)
+    assert vp.is_fit and vp.span == 1000.0
+
+
+def test_angle_position_round_trip() -> None:
+    vp = AngularViewport.fit(1000).zoom_at(angle=90.0, factor=2.0)
+    position = vp.position_for_angle(200.0, 1000)
+    assert position is not None
+    assert abs(vp.angle_for(position, 1000) - 200.0) < 1e-9
+
+
+def test_clip_arc_windows_the_visible_piece() -> None:
+    vp = AngularViewport.fit(1000).zoom_at(angle=180.0, factor=4.0)  # 250 positions centred on 500
+    assert vp.visible_positions() == (375.0, 625.0)
+    # Arcs live in screen degrees; only the part inside [0, 360] survives.
+    assert vp.clip_arc(0.0, 360.0) == [(0.0, 360.0)]
+    assert vp.clip_arc(300.0, 120.0) == [(300.0, 60.0)]
+    assert vp.clip_arc(370.0, 20.0) == [(10.0, 20.0)]
+    assert vp.clip_arc(359.0, 2.0) == [(359.0, 1.0)]
+```
+
+Extend `tests/test_circular_view.py`:
+
+```python
+def test_circular_eccentric_zoom_windows_positions(qapp: QApplication) -> None:
+    from primut_plasmid_editor.render.arc_viewport import AngularViewport
     view = CircularMapView()
     view.resize(400, 400)
-    view.set_document(PlasmidDocument.from_sequence("p", "ATGCATGCAT"))
-    view.set_rotation(90.0)
+    view.set_document(PlasmidDocument.from_sequence("p", "A" * 1000))
+    view.set_arc_viewport(AngularViewport.fit(1000).zoom_at(angle=0.0, factor=10.0))
     geom = view._geometry()
-    x, y = geom.point_for(0, 10)  # position 0 is now at 3 o'clock
+    assert geom.angle_for(0, 1000) is not None
+    assert geom.angle_for(500, 1000) is None  # opposite side is off-screen
+
+
+def test_circular_click_inside_window_hits_correct_base(qapp: QApplication) -> None:
+    from primut_plasmid_editor.render.arc_viewport import AngularViewport
+    view = CircularMapView()
+    view.resize(400, 400)
+    view.set_document(PlasmidDocument.from_sequence("p", "ACGT" * 250))
+    view.set_arc_viewport(AngularViewport.fit(1000).zoom_at(angle=0.0, factor=10.0))
+    x, y = view._geometry().point_for(30, 1000)
     got: list[int] = []
     view.selectionChanged.connect(lambda s: got.append(s.start))
     view._activate_at(x, y)
-    assert got and got[0] in (9, 0)  # exactly one base tick to the left of 0```
+    assert got and abs(got[0] - 30) <= 2
+
+
+def test_circular_click_outside_window_selects_nothing(qapp: QApplication) -> None:
+    from primut_plasmid_editor.render.arc_viewport import AngularViewport
+    view = CircularMapView()
+    view.resize(400, 400)
+    view.set_document(PlasmidDocument.from_sequence("p", "A" * 1000))
+    # Span 100 positions starting at 0 = screen angles 0..36 degrees.
+    view.set_arc_viewport(AngularViewport.fit(1000).zoom_at(angle=0.0, factor=10.0))
+    geom = view._geometry()
+    got: list[int] = []
+    view.selectionChanged.connect(lambda s: got.append(s.start))
+    view._activate_at(geom.center_x, geom.center_y + geom.radius)  # 6 o'clock = 180 deg, hidden
+    assert got == []
+
+
+def test_circular_fit_restores_closed_ring(qapp: QApplication) -> None:
+    from primut_plasmid_editor.render.arc_viewport import AngularViewport
+    view = CircularMapView()
+    view.resize(400, 400)
+    view.set_document(PlasmidDocument.from_sequence("p", "A" * 1000))
+    view.set_arc_viewport(AngularViewport.fit(1000).zoom_at(angle=0.0, factor=10.0))
+    view.fit()
+    assert view.arc_viewport.is_fit
+    assert view._geometry().angle_for(500, 1000) == 180.0
+
+
+def test_circular_rotation_composes_with_zoom(qapp: QApplication) -> None:
+    from primut_plasmid_editor.render.arc_viewport import AngularViewport
+    view = CircularMapView()
+    view.resize(400, 400)
+    view.set_document(PlasmidDocument.from_sequence("p", "A" * 1000))
+    view.set_arc_viewport(AngularViewport.fit(1000).zoom_at(angle=0.0, factor=2.0))
+    view.set_rotation(90.0)
+    assert view._geometry().angle_for(0, 1000) == 90.0
+```
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
-Run: `uv run pytest packages/primut-plasmid-editor/tests/test_circular_view.py -q`
-Expected: FAIL with missing `zoom`/`set_rotation`.
+Run: `uv run pytest packages/primut-plasmid-editor/tests/test_arc_viewport.py packages/primut-plasmid-editor/tests/test_circular_view.py -q`
+Expected: FAIL with missing `render/arc_viewport.py` / missing `set_arc_viewport`.
 
-- [ ] **Step 3: Implement zoom, rotation, and a reset**
+- [ ] **Step 3: Implement the angular viewport, geometry clipping, and view wiring**
 
-- `_geometry()` multiplies `radius` by `self._zoom` and passes `rotation=self._rotation`.
-- `point_for`/`angle_for` stay in `layout.py` so both painting and hit-testing share them.
+- `AngularViewport` stores `start` (sequence position at screen angle 0) and `span`; normalise `start` modulo `length`.
+- `angle_for`: `offset = (position - start) % length`; return `None` if `offset > span`, else `offset / span * 360`. To keep the familiar `[0, 360]` endpoints when fitted, `position == start` maps to `0.0` and `position == start + span` (before wrapping) maps to `360.0`; every other position wraps into `[0, 360)`.
+- `position_for_angle`: inverse mapping; return `None` for angles outside `[0, 360]`.
+- **`clip_arc` works in screen degrees.** `arcs_for` has already mapped positions through `angle_for`, so `clip_arc(start_angle, span_angle)` intersects the drawn arc with the on-screen window `[0, 360]`: a full arc while zoomed returns `[(0.0, 360.0)]`, a partly visible one returns only its visible piece (clamped and offset into `[0, 360]`), and an invisible one returns `[]`. When fitted it is the identity (`[(start_angle % 360, span_angle)]`).
+- **Centralise hit-testing:** add `CircularGeometry.position_for_point(x, y)` (returns `float | None`) and make `hit_test_circular` and `_activate_at` both use it. Remove the inline `angle * length / 360` conversion in `tracks.py`.
+- In `circular.py`, route every `arcs_for(...)` result through `clip_arc(...)` before drawing; skip empties. Draw end caps, the "×N" badge, and the visible-range label only when `not arc_viewport.is_fit`.
 
 - [ ] **Step 4: Run the tests**
 
-Run: `uv run pytest packages/primut-plasmid-editor/tests/test_circular_view.py -q`
+Run: `uv run pytest packages/primut-plasmid-editor/tests/test_arc_viewport.py packages/primut-plasmid-editor/tests/test_circular_view.py packages/primut-plasmid-editor/tests/test_layout.py -q`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add packages/primut-plasmid-editor/src/primut_plasmid_editor/view/circular.py packages/primut-plasmid-editor/src/primut_plasmid_editor/render/layout.py packages/primut-plasmid-editor/tests/test_circular_view.py
-git commit -m "feat(editor): add circular zoom and rotation"
+git add packages/primut-plasmid-editor/src/primut_plasmid_editor/render/arc_viewport.py packages/primut-plasmid-editor/src/primut_plasmid_editor/render/layout.py packages/primut-plasmid-editor/src/primut_plasmid_editor/view/circular.py packages/primut-plasmid-editor/src/primut_plasmid_editor/view/tracks.py packages/primut-plasmid-editor/tests/test_arc_viewport.py packages/primut-plasmid-editor/tests/test_circular_view.py
+git commit -m "feat(editor): add eccentric arc zoom and open-arc detail view"
 ```
 
 ---
@@ -390,6 +490,7 @@ git commit -m "feat(editor): virtualize the sequence view"
 - Pure function (Qt-free): takes widths/heights as numbers (compute text width with `len(text) * advance` or an injected measurer).
 - Greedy placement in priority order (CDS > feature > primer > orf); a label is dropped when no free box is found within `max_rings` offsets.
 - When zoomed out below the threshold, no labels are drawn (spec: "labels are culled when zoomed out").
+- **Circular labels must respect the arc window (Task 3):** a label whose annotation is wholly outside `arc_viewport` is not requested at all, and a label anchored to a clipped arc is anchored to the visible end of that arc, not the hidden one. "Zoomed out below the threshold" applies to the linear view; on the circular map labels are allowed once the angular zoom exceeds `LABEL_ANGULAR_ZOOM_THRESHOLD = 2.0` (the detail view is the place where labels are most useful).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -644,7 +745,8 @@ git commit -m "docs(editor): document zoom/pan and record performance"
 
 ## Self-review notes
 
-- **Spec coverage:** §5.5 circular interactions (Tasks 2–3, 5), linear zoom/pan + minimap + GC track (Tasks 2, and GC is a follow-up: it is not in the 2A model and needs a track model — see *deferred* below), sequence rows 60/120/240 + virtualization (Task 4), labels (Task 5); §5.6 selection/caret/shortcuts/context menus (Tasks 6–7); §5.13 performance (Task 8).
+- **Spec coverage:** §5.5 circular interactions including eccentric arc zoom and the open-arc detail view (Tasks 2–3, 5), linear zoom/pan + minimap + GC track (Tasks 2, and GC is a follow-up: it is not in the 2A model and needs a track model — see *deferred* below), sequence rows 60/120/240 + virtualization (Task 4), labels (Task 5); §5.6 selection/caret/shortcuts/context menus (Tasks 6–7); §5.13 performance (Task 8).
+- **Circular zoom decision:** Task 3 implements **angular (eccentric) zoom** chosen by the user — the visible span shrinks while the ring stays on screen as an open arc with end caps, rather than the simpler "grow the radius" zoom. This is why `AngularViewport` is a separate type from the linear `Viewport` and why `hit_test_circular` is refactored to share one angle→position path.
 - **Type consistency:** `Viewport` is immutable; geometry classes take it as an optional field so every existing call site keeps working. All coordinates remain 0-based half-open; view pixel math never leaks into the model.
 - **Deferred (explicitly out of this plan):** GC-content track, track visibility persisted per document (needs a `TrackModel`), worker-thread parsing, drag-to-rotate as a persisted preference, and the remaining §5.6 clipboard formats beyond plain DNA. These are candidates for Phase 2C.
-- **Review focus mapping:** anchor-correct zoom (Task 1 tests), clamping (Task 1), virtualization correctness (Task 4), gesture parity (Task 6), performance (Task 8).
+- **Review focus mapping:** anchor-correct zoom (Task 1 tests), clamping (Task 1), eccentric arc zoom + hit-test parity + open-arc rendering (Task 3), virtualization correctness (Task 4), gesture parity (Task 6), performance (Task 8).
