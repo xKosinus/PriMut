@@ -286,3 +286,26 @@ def test_ruler_edge_labels_need_room_on_both_sides(qapp: QApplication) -> None:
     assert (x1, "500") not in labels
     assert all(x0 + 25 <= x <= x1 - 25 for x, _ in labels)
     assert labels
+
+
+def test_linear_labels_appear_when_zoomed(qapp: QApplication) -> None:
+    doc = PlasmidDocument.from_sequence("p", "A" * 1000, topology="linear").add_annotation(
+        Annotation(id="f", name="GFP", segments=[Segment(100, 200)])
+    )
+    view = LinearMapView()
+    view.resize(600, 200)
+    view.set_document(doc)
+    assert view.label_requests() == []
+    view.set_viewport(Viewport(start=80.0, span=250.0, length=1000))
+    assert [r.text for r in view.label_requests()] == ["GFP"]
+
+
+def test_linear_labels_skip_annotations_outside_window(qapp: QApplication) -> None:
+    doc = PlasmidDocument.from_sequence("p", "A" * 1000, topology="linear").add_annotation(
+        Annotation(id="f", name="GFP", segments=[Segment(800, 900)])
+    )
+    view = LinearMapView()
+    view.resize(600, 200)
+    view.set_document(doc)
+    view.set_viewport(Viewport(start=0.0, span=100.0, length=1000))
+    assert view.label_requests() == []

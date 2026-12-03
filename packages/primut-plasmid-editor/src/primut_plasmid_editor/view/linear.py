@@ -19,6 +19,7 @@ from primut_plasmid_editor.model.document import PlasmidDocument
 from primut_plasmid_editor.model.enzymes import Cutsite
 from primut_plasmid_editor.model.overlay import EditorOverlay
 from primut_plasmid_editor.model.selection import Selection
+from primut_plasmid_editor.render.labels import LabelRequest, layout_labels
 from primut_plasmid_editor.render.layout import LinearGeometry
 from primut_plasmid_editor.render.palette import EditorTheme
 from primut_plasmid_editor.render.viewport import Viewport
@@ -62,6 +63,9 @@ _TICK_STEPS = (1, 2, 5)
 
 #: Zoom factor applied per wheel notch.
 _ZOOM_STEP = 1.25
+
+#: Minimum viewport zoom before annotation labels are drawn.
+LABEL_ZOOM_THRESHOLD = 2.0
 
 
 def _bar_arrow_points(x0: float, x1: float, mid_y: float, strand: int, size: float = 6.0) -> list[tuple[float, float]]:
@@ -142,6 +146,30 @@ class LinearMapView(QWidget):
         self._viewport = viewport.clamp()
         self.update()
         self.viewportChanged.emit(self._viewport)
+
+    def label_requests(self) -> list[LabelRequest]:
+        """
+        Return the labels that should be drawn for the current window.
+
+        Nothing is returned when the viewport is fitted or below
+        :data:`LABEL_ZOOM_THRESHOLD`; annotations outside the window are skipped.
+        """
+        document = self._document
+        if document is None or self._viewport.zoom < LABEL_ZOOM_THRESHOLD:
+            return []
+        geometry = self._geometry()
+        top, bottom = _FEATURE_TOP, _FEATURE_BOTTOM
+        requests: list[LabelRequest] = []
+        for annotation in self._visible_annotations():
+            if annotation.kind == "primer":
+                top, bottom = _PRIMER_TOP, _PRIMER_BOTTOM
+            elif annotation.kind == "cds":
+                top, bottom = _CDS_TOP, _CDS_BOTTOM
+            else:
+                top, bottom = _FEATURE_TOP, _FEATURE_BOTTOM
+            middle = (annotation.start + annotation.end) / 2
+            requests.append(LabelRequest(annotation.name, geometry.x_for(middle), (top + bottom) / 2, priority=0))
+        return requests
 
     def zoom(self, anchor_x: float, factor: float) -> None:
         """Zoom by ``factor`` keeping the base under ``anchor_x`` fixed."""
@@ -324,6 +352,9 @@ class LinearMapView(QWidget):
         if self._show_cutsites:
             self._paint_cutsites(painter, geometry, length, theme)
 
+        # Annotation labels, when zoomed in far enough to have room.
+        self._paint_labels(painter, theme)
+
     def _paint_ruler(self, painter: QPainter, geometry: LinearGeometry, length: int, theme: EditorTheme) -> None:
         """Draw the ruler baseline, adaptive ticks, and their labels for the visible span."""
         x0 = geometry.left
@@ -393,6 +424,18 @@ class LinearMapView(QWidget):
             points = [QPointF(px, py) for px, py in _bar_arrow_points(x0, x1, mid, annotation.strand, _ARROW_SIZE)]
             painter.setBrush(QBrush(self._theme.background))
             painter.drawPolygon(points)
+
+    def _paint_labels(self, painter: QPainter, theme: EditorTheme) -> None:
+        """Draw annotation names above their bars, dropping colliding labels."""
+        requests = self.label_requests()
+        if not requests:
+            return
+        advance = max(self.fontMetrics().horizontalAdvance("A"), 1)
+        placed = layout_labels(requests, (self.width(), self.height()), float(advance))
+        painter.setPen(theme.foreground)
+        for index, (x, y) in placed.items():
+            request = requests[index]
+            painter.drawText(QRectF(x, y, self.width() - x, 14), _ALIGN_LEFT_CENTER, request.text)
 
     def _paint_overlay(self, painter: QPainter, geometry: LinearGeometry, length: int, theme: EditorTheme) -> None:
         """

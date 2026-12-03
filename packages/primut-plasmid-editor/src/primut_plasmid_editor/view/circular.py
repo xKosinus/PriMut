@@ -24,6 +24,7 @@ from primut_plasmid_editor.model.overlay import EditorOverlay, PrimerMark
 from primut_plasmid_editor.model.selection import Selection
 from primut_plasmid_editor.render import arc_viewport as arc_viewport_module
 from primut_plasmid_editor.render.arc_viewport import AngularViewport
+from primut_plasmid_editor.render.labels import LabelRequest, layout_labels
 from primut_plasmid_editor.render.layout import (
     CircularGeometry,
     widened_radius,
@@ -70,6 +71,9 @@ _BAND_GAP = 6.0
 
 #: Angular gap (degrees) left at the seam of the open arc when zoomed.
 _SEAM_GAP = 12.0
+
+#: Minimum angular zoom before annotation labels are drawn.
+LABEL_ANGULAR_ZOOM_THRESHOLD = 2.0
 
 
 def qt_arc_angles(start_angle: float, span_angle: float) -> tuple[int, int]:
@@ -145,6 +149,28 @@ class CircularMapView(QWidget):
     def cutsites(self) -> list[Cutsite]:
         """Return the cutsite positions currently drawn over the map."""
         return list(self._cutsites)
+
+    def label_requests(self) -> list[LabelRequest]:
+        """
+        Return the labels that should be drawn for the current window.
+
+        Nothing is returned when fitted or below :data:`LABEL_ANGULAR_ZOOM_THRESHOLD`,
+        and annotations outside the angular window are skipped.
+        """
+        document = self._document
+        if document is None or self._arc_viewport.zoom < LABEL_ANGULAR_ZOOM_THRESHOLD:
+            return []
+        geometry = self._geometry()
+        length = len(document.sequence)
+        requests: list[LabelRequest] = []
+        for annotation in document.annotations:
+            for segment in annotation.segments:
+                middle = (segment.start + segment.end) / 2
+                point = geometry.point_for(middle, length, geometry.radius + 14.0)
+                if point is None:
+                    continue
+                requests.append(LabelRequest(annotation.name, point[0], point[1], priority=0))
+        return requests
 
     def set_cutsites(self, cutsites: list[Cutsite]) -> None:
         """Set (or clear) the restriction cutsite ticks drawn over the map, and repaint."""
@@ -425,6 +451,20 @@ class CircularMapView(QWidget):
             first = int(self._arc_viewport.start)
             last = int(self._arc_viewport.start + self._arc_viewport.span)
             painter.drawText(QRectF(0, 0, width, height), _ALIGN_CENTER, f"{first + 1}-{last} bp")
+        self._paint_labels(painter, theme)
+
+    def _paint_labels(self, painter: QPainter, theme: EditorTheme) -> None:
+        """Draw annotation names with leader lines, dropping colliding labels."""
+        requests = self.label_requests()
+        if not requests:
+            return
+        advance = max(self.fontMetrics().horizontalAdvance("A"), 1)
+        placed = layout_labels(requests, (self.width(), self.height()), float(advance))
+        painter.setPen(theme.foreground)
+        for index, (x, y) in placed.items():
+            request = requests[index]
+            painter.drawLine(QPointF(request.anchor_x, request.anchor_y), QPointF(x, y + 7))
+            painter.drawText(QRectF(x, y, self.width() - x, 14), _ALIGN_LEFT_CENTER, request.text)
 
     def _clip_sweep(self, start_angle: float, span: float) -> list[tuple[float, float]]:
         """Clip an arc to the drawn sweep, leaving a seam gap at the window ends."""

@@ -259,3 +259,32 @@ def test_circular_band_click_outside_is_ignored(qapp: QApplication) -> None:
     view.selectionChanged.connect(lambda s: got.append(s.start))
     view._activate_at(view.width() + 50, view.height() / 2)
     assert got == []
+
+
+# ---------------------------------------------------------------------- labels
+
+
+def test_circular_labels_appear_only_when_zoomed(qapp: QApplication) -> None:
+    view = CircularMapView()
+    view.resize(600, 600)
+    view.set_document(
+        PlasmidDocument.from_sequence("p", "A" * 1000).add_annotation(
+            Annotation(id="f", name="GFP", segments=[Segment(100, 200)])
+        )
+    )
+    assert view.label_requests() == []
+    view.set_arc_viewport(AngularViewport.fit(1000).zoom_at(angle=60.0, factor=4.0))  # window 125..375
+    requests = view.label_requests()
+    assert [r.text for r in requests] == ["GFP"]
+
+
+def test_circular_labels_skip_annotations_outside_window(qapp: QApplication) -> None:
+    view = CircularMapView()
+    view.resize(600, 600)
+    view.set_document(
+        PlasmidDocument.from_sequence("p", "A" * 1000).add_annotation(
+            Annotation(id="f", name="GFP", segments=[Segment(700, 800)])
+        )
+    )
+    view.set_arc_viewport(AngularViewport.fit(1000).zoom_at(angle=0.0, factor=10.0))  # 0..100
+    assert view.label_requests() == []
