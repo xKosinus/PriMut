@@ -64,6 +64,8 @@ def launch_gui() -> int:
         qapp.setFont(base_font)  # type: ignore[attr-defined]
         window = MutagenesisApp()
         window.show()
+        # First launch (no plans) goes straight into the New Plan wizard.
+        window.startup()
     except Exception as error:
         print(f"Could not open the PriMut GUI: {error}", file=sys.stderr)
         print("If you are running headless, use `primut --cli` for the command line.", file=sys.stderr)

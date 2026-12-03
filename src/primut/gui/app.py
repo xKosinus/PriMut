@@ -34,7 +34,7 @@ from primut.gui.theme import (
     get_palette,
     scheme_display_name,
 )
-from primut.io import databank_io
+from primut.io import databank_io, plan_io
 from primut.io.db import get_engine
 
 
@@ -75,6 +75,7 @@ class MutagenesisApp(QMainWindow):
         self.repair_variants: set[str] = set()
         # Background worker/thread pairs kept alive until their thread finishes.
         self._active_workers: list[Any] = []
+        self._wizard_open = False
 
         config = self.config_manager.get_config()
         scheme_name = config.color_scheme or ColorScheme.DARK.value
@@ -153,6 +154,45 @@ class MutagenesisApp(QMainWindow):
             f"QStatusBar {{ background: {self.active_palette.bg_secondary}; color: {self.active_palette.fg}; }}"
         )
         self.setStatusBar(self._status_bar)
+
+    def startup(self) -> None:
+        """
+        Show the dashboard and open the New Plan wizard when no plan exists.
+
+        This replaces the retired static home page: a first-time user is taken
+        straight into the wizard, while a returning user lands on the dashboard.
+        """
+        self.show_frame("DashboardPage")
+        if not plan_io.list_plans(self.engine, limit=1):
+            self.open_new_plan_wizard()
+
+    def open_new_plan_wizard(self) -> None:
+        """Show the New Plan wizard and refresh the dashboard after a save."""
+        from primut.gui.wizard import NewPlanWizard
+
+        if self._wizard_open:
+            return
+        self._wizard_open = True
+        try:
+            wizard = NewPlanWizard(self, self)
+            wizard.planSaved.connect(self._on_plan_saved)
+            wizard.finished.connect(lambda _result: self._clear_wizard_flag())
+            wizard.show()
+        except Exception:
+            self._clear_wizard_flag()
+            raise
+
+    def _clear_wizard_flag(self) -> None:
+        """Allow a new wizard once the previous one has closed."""
+        self._wizard_open = False
+
+    def _on_plan_saved(self, _plan_id: int) -> None:
+        """Refresh the dashboard after the wizard creates a plan."""
+        self.show_frame("DashboardPage")
+        page = self._page("DashboardPage")
+        refresh = getattr(page, "refresh", None)
+        if callable(refresh):
+            refresh()
 
     def show_frame(self, page_class_name: str) -> None:
         """
