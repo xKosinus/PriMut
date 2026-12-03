@@ -72,6 +72,19 @@ ENV LANG=C.UTF-8\
 ENV UV_PROJECT_ENVIRONMENT=${PROJECT_ROOT}/.venv 
 
 
+# Qt (PySide6) runtime libraries needed to import QtWidgets, even headless:
+# libGL.so.1 (libgl1), libEGL, libxkbcommon-x11, libdbus, fontconfig and libxcb-cursor0
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        libgl1 \
+        libglx-mesa0 \
+        libegl1 \
+        libxkbcommon-x11-0 \
+        libdbus-1-3 \
+        libfontconfig1 \
+        libxcb-cursor0 \
+    && rm -rf /var/lib/apt/lists/*
+
 # Create non-root user 'appuser' for security BEFORE setting workdir
 # some base image allow the --disabled-login flag
 # remove set -x for production images (it is only for debugging)
