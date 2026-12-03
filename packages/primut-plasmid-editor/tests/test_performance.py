@@ -1,4 +1,5 @@
-"""Performance budgets for large plasmids (spec section 5.13).
+"""
+Performance budgets for large plasmids (spec section 5.13).
 
 Budgets are deliberately generous in-process so CI noise does not flap the
 30 fps target; the measured values are reported on failure.
