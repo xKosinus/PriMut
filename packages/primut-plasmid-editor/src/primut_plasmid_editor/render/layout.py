@@ -12,6 +12,7 @@ import math
 from dataclasses import dataclass
 
 from primut_plasmid_editor.model.annotations import Annotation, Segment
+from primut_plasmid_editor.render.viewport import Viewport
 
 
 @dataclass(frozen=True)
@@ -72,15 +73,20 @@ class LinearGeometry:
     left: float
     width: float
     length: float
+    viewport: Viewport | None = None
 
     def x_for(self, position: float) -> float:
         """Return the x coordinate of ``position``."""
+        if self.viewport is not None:
+            return self.viewport.x_for(position, self.width, self.left)
         if not self.length:
             return self.left
         return self.left + self.width * (position / self.length)
 
     def position_for(self, x: float) -> float:
         """Return the sequence position at ``x``, clamped to ``[0, length]``."""
+        if self.viewport is not None:
+            return self.viewport.position_for(x, self.width, self.left)
         if not self.width:
             return 0.0
         position = (x - self.left) * self.length / self.width
