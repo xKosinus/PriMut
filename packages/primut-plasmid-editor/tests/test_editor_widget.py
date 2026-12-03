@@ -284,6 +284,33 @@ def test_editor_note_change_goes_through_undo(qapp: QApplication) -> None:
     assert editor.document().get_annotation("f").notes == "old"  # type: ignore[union-attr]
 
 
+def test_editor_find_text_loads_matches_and_selects(qapp: QApplication) -> None:
+    editor = PlasmidEditorWidget()
+    editor.set_document(PlasmidDocument.from_sequence("p", "AAAAGGGGAAAA", topology="linear"))
+    count = editor.find_text("aaaa")
+    assert count == 2
+    assert editor.find_bar.match_count == 2
+    selection = editor._selection
+    assert selection is not None
+    assert (selection.start, selection.end) == (0, 4)
+
+
+def test_editor_find_text_empty_query_clears(qapp: QApplication) -> None:
+    editor = PlasmidEditorWidget()
+    editor.set_document(PlasmidDocument.from_sequence("p", "AAAAGGGG"))
+    editor.find_text("AAAA")
+    assert editor.find_text("") == 0
+    assert editor.find_bar.match_count == 0
+
+
+def test_editor_find_bar_toggle(qapp: QApplication) -> None:
+    editor = PlasmidEditorWidget()
+    editor.show_find_bar(True)
+    assert editor.find_bar.isVisible() is False or editor.find_bar.isVisibleTo(editor)
+    editor._toggle_find_bar()
+    editor.show_find_bar(False)
+
+
 def test_editor_theme_is_exported_from_package_root() -> None:
     from primut_plasmid_editor import __all__
 

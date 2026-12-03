@@ -13,6 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QFileDialog, QSplitter, QTabWidget, QVBoxLayout, QWidget
 
 from primut_plasmid_editor.commands.undo import UndoStack
@@ -30,11 +31,13 @@ from primut_plasmid_editor.model.edits import (
     UpdateAnnotation,
 )
 from primut_plasmid_editor.model.overlay import EditorOverlay
+from primut_plasmid_editor.model.search import SearchMatch, find_annotations, find_sequence
 from primut_plasmid_editor.model.selection import Selection
 from primut_plasmid_editor.render.palette import EditorTheme
 from primut_plasmid_editor.view.circular import CircularMapView
 from primut_plasmid_editor.view.linear import LinearMapView
 from primut_plasmid_editor.view.sequence import SequenceView
+from primut_plasmid_editor.widgets.find_bar import FindBar
 from primut_plasmid_editor.widgets.inspector import InspectorPanel
 from primut_plasmid_editor.widgets.status_bar import StatusBar
 from primut_plasmid_editor.widgets.toolbar import EditorToolBar
@@ -75,11 +78,14 @@ class PlasmidEditorWidget(QWidget):
         self._toolbar = EditorToolBar(self)
         self._status = StatusBar()
         self._inspector = InspectorPanel()
+        self._find_bar = FindBar()
+        self._find_bar.setVisible(False)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(self._toolbar)
+        layout.addWidget(self._find_bar)
 
         self._tabs = QTabWidget()
         self._tabs.addTab(self._circular_view, "Circular")
@@ -103,6 +109,11 @@ class PlasmidEditorWidget(QWidget):
         self._linear_view.annotationActivated.connect(self._on_annotation_activated)
         self._inspector.noteChanged.connect(self._on_note_changed)
         self._inspector.editRequested.connect(self._on_edit_requested)
+        self._find_bar.matchSelected.connect(self._on_match_selected)
+        self._find_bar.queryChanged.connect(self.find_text)
+
+        self._find_shortcut = QShortcut(QKeySequence.StandardKey.Find, self)
+        self._find_shortcut.activated.connect(self._toggle_find_bar)
 
         self._toolbar.openRequested.connect(self._open_dialog)
         self._toolbar.saveRequested.connect(self._save_current)
@@ -269,6 +280,45 @@ class PlasmidEditorWidget(QWidget):
         """Show or hide the inspector side panel."""
         self._inspector.setVisible(visible)
 
+    # ----------------------------------------------------------------- search
+
+    @property
+    def find_bar(self) -> FindBar:
+        """Return the find bar."""
+        return self._find_bar
+
+    def show_find_bar(self, visible: bool = True) -> None:
+        """Show or hide the find bar, focusing the query field when shown."""
+        self._find_bar.setVisible(visible)
+        if visible:
+            self._find_bar.setFocus()
+
+    def find_text(self, query: str) -> int:
+        """
+        Search the document for ``query`` and load the matches into the find bar.
+
+        An empty query clears the matches. Returns the number of matches. The
+        first match is selected immediately.
+        """
+        self._find_bar.set_query(query)
+        if self._document is None or not query:
+            self._find_bar.set_matches([])
+            return 0
+        matches = find_sequence(
+            self._document.sequence,
+            query,
+            circular=self._document.topology == "circular",
+        )
+        matches += find_annotations(self._document, query)
+        self._find_bar.set_matches(matches)
+        if matches:
+            self._find_bar.next_match()
+        return len(matches)
+
+    def _on_match_selected(self, match: SearchMatch) -> None:
+        """Select the matched range in all views."""
+        self.select_range(match.start, min(match.end, len(self._document.sequence) if self._document else match.end))
+
     @property
     def inspector(self) -> InspectorPanel:
         """Return the annotation inspector panel."""
@@ -390,6 +440,13 @@ class PlasmidEditorWidget(QWidget):
         current = self._document.get_annotation(annotation.id) if self._document is not None else None
         if current is not None:
             self._inspector.set_annotation(current)
+
+    def _toggle_find_bar(self) -> None:
+        """Toggle the find bar, or focus its query field when already visible."""
+        if self._find_bar.isVisible():
+            self._find_bar.setFocus()
+        else:
+            self.show_find_bar(True)
 
     def _open_dialog(self) -> None:
         """Open the file dialog and load the chosen file, if any."""
