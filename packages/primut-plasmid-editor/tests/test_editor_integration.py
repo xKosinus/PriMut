@@ -1,0 +1,61 @@
+from pathlib import Path
+
+from primut_plasmid_editor.model.annotations import Annotation, Segment
+from primut_plasmid_editor.model.overlay import EditorOverlay, MutationMark
+from primut_plasmid_editor.widgets.editor import PlasmidEditorWidget
+from PySide6.QtWidgets import QApplication
+
+FIXTURE = Path(__file__).parent / "fixtures" / "example.gb"
+
+
+def test_editor_annotate_find_overlay_autosave(qapp: QApplication, tmp_path: Path) -> None:
+    editor = PlasmidEditorWidget()
+    editor.set_autosave_dir(tmp_path)
+    editor.open_file(FIXTURE)
+    editor.add_annotations([Annotation(id="new", name="new feature", kind="feature", segments=[Segment(2, 5)])])
+    document = editor.document()
+    assert document is not None
+    assert document.get_annotation("new") is not None
+
+    editor.find_text("cds")
+    assert editor.find_bar.match_count >= 1
+
+    editor.set_overlay(
+        EditorOverlay(
+            mutations=[
+                MutationMark(
+                    mutation="M1G",
+                    codon_start=0,
+                    codon_end=3,
+                    wt_codon="ATG",
+                    mutant_codon="GGG",
+                    wt_residue="M",
+                    mutant_residue="G",
+                )
+            ]
+        )
+    )
+    assert editor.overlay is not None
+
+    editor.save_now()
+    assert (tmp_path / "recovery.json").exists()
+
+
+def test_editor_toolbar_actions_and_shortcuts(qapp: QApplication) -> None:
+    editor = PlasmidEditorWidget()
+    editor.show()
+    toolbar = editor._toolbar
+    for name in ("feature_action", "primer_action", "cds_action", "find_action", "enzymes_action", "orf_action"):
+        assert hasattr(toolbar, name), name
+    shortcuts = {editor._feature_shortcut.key().toString(), editor._primer_shortcut.key().toString()}
+    assert shortcuts == {"Ctrl+Shift+F", "Ctrl+Shift+P"}
+    assert editor._find_shortcut.key().toString() == "Ctrl+F"
+
+
+def test_editor_compute_cutsites_and_orfs(qapp: QApplication) -> None:
+    editor = PlasmidEditorWidget()
+    editor.open_file(FIXTURE)
+    cuts = editor.compute_cutsites(["EcoRI", "BamHI"])
+    assert isinstance(cuts, list)
+    orfs = editor.compute_orfs(min_aa=1)
+    assert isinstance(orfs, list)

@@ -54,8 +54,10 @@ The public API is re-exported from the package root (`primut_plasmid_editor`);
 ## `PlasmidEditorWidget`
 
 `PlasmidEditorWidget` is a `QWidget` composing the circular, linear, and
-sequence views in tabs, with a toolbar (Open/Save/Undo/Redo) and a status bar.
-It owns the current `PlasmidDocument` and an undo stack; every edit checks the
+sequence views in tabs, an annotation inspector in a splitter, a find bar, and
+a toolbar (Open/Save/Undo/Redo, Add Feature/Primer/CDS, Find, Enzymes, ORFs,
+Inspector) with a status bar (message, autosave state, document context). It
+owns the current `PlasmidDocument` and an undo stack; every edit checks the
 read-only flag and is applied through the undo stack.
 
 ### Signals
@@ -89,9 +91,50 @@ read-only flag and is applied through the undo stack.
 - `delete_range(start: int, end: int)`
 - `replace_range(start: int, end: int, bases: str)`
 - `add_annotation(annotation: Annotation)`
+- `add_annotations(annotations: list[Annotation])` — bulk add as one undo step
+- `add_feature(annotation)` / `add_primer(annotation)` / `add_cds(annotation)`
 - `update_annotation(annotation_id: str, changes: dict[str, object])`
+- `edit_annotation(annotation_id: str, changes: dict[str, object])`
 - `delete_annotation(annotation_id: str)`
 - `undo()` / `redo()`
+
+### Dialogs, inspector, and plan overlays
+
+- `add_feature_dialog`/`add_primer_dialog`/`add_cds_dialog` are triggered by the
+  toolbar and the shortcuts `Ctrl+Shift+F` (feature), `Ctrl+Shift+P` (primer),
+  and `Ctrl+Shift+C` (CDS). The dialogs build annotations through the model
+  constructors (`FeatureDialog`, `PrimerDialog`, `CDSDialog`), so invalid input
+  is rejected rather than added.
+- `inspector: InspectorPanel` shows the selected annotation (name, kind,
+  coordinates, strand, protein, notes). Note edits go through the undo stack;
+  `show_inspector(visible: bool)` toggles the panel (toolbar *Inspector*).
+- `set_overlay(overlay: EditorOverlay | None)` / `overlay` render read-only plan
+  marks: mutations (codon highlight), primers, and notes.
+
+### Find, enzymes, ORFs
+
+- `find_bar: FindBar`, `find_text(query) -> int`, `show_find_bar(visible)`.
+  `Ctrl+F` toggles the find bar. Search is case-insensitive and overlapping; on
+  circular documents it also matches across the origin. Annotation names,
+  notes, and qualifier values are searched too. Selecting a match sets the
+  selection in every view.
+- `compute_cutsites(enzymes=None) -> list[Cutsite]` and `set_enzymes(list[str])`.
+  The curated palindromic enzyme set (`COMMON_ENZYMES`) is used; the *Enzymes*
+  action opens the selection dialog and repaints the cutsite ticks.
+- `compute_orfs(min_aa=30) -> list[ORF]`. The *ORFs* action detects ORFs (both
+  strands) and adds the selected ones as `orf` annotations via one undo step.
+
+### Autosave and recovery
+
+- `PlasmidEditorWidget(autosave_dir=None)` / `set_autosave_dir(path)` choose the
+  recovery directory (default `~/.primut/editor_recovery`).
+- Every document change schedules a debounced write of `recovery.json`
+  (atomic). An empty or absent document is never written over an existing
+  recovery file.
+- `is_dirty`, `save_now() -> bool`, `recover_autosave() -> PlasmidDocument | None`.
+  Recovery is explicit: the host loads the returned document if it wants to.
+  A successful `save_file` clears the recovery file.
+- The status bar shows `saved`/`unsaved`.
 
 ### File I/O
 
@@ -145,17 +188,24 @@ Phase 1 delivers the editor foundation:
 - the embeddable `PlasmidEditorWidget` with toolbar and status bar;
 - a headless test suite (the editor test suite) that runs without a display.
 
-## Phase 2 (out of scope here)
+Phase 2A (interaction completion) adds:
 
-The following are explicitly out of scope for Phase 1 and are deferred to
-Phase 2:
+- plan overlays (mutations, primers, notes) rendered in all views;
+- translation tracks (frames 0/1/2 and reverse-complement -1/-2/-3);
+- restriction cutsites with an enzyme selection dialog (`COMMON_ENZYMES`);
+- ORF detection and an ORF dialog that adds chosen ORFs as annotations;
+- annotation creation dialogs and the annotation inspector;
+- the find bar and sequence/annotation search;
+- debounced autosave with explicit recovery;
+- toolbar actions, keyboard shortcuts, and autosave status.
 
-- dialogs, an annotation inspector, and find/search;
-- restriction enzymes and ORF finding;
-- plan overlays (mutations, primers, notes) shared with PriMut;
-- autosave and version history of the document;
+## Phase 2B (out of scope here)
+
+The following remain out of scope and are deferred to Phase 2B:
+
 - zoom/pan and virtualization of the sequence view;
-- worker-thread parsing (the 50 kb < 300 ms performance target).
+- the 50 kb / 30 fps rendering performance targets and worker-thread parsing;
+- custom enzyme managers, digest gels, and PCR.
 
 ## Headless testing
 

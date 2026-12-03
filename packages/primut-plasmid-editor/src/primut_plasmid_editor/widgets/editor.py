@@ -14,7 +14,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import QFileDialog, QSplitter, QTabWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QDialog, QFileDialog, QSplitter, QTabWidget, QVBoxLayout, QWidget
 
 from primut_plasmid_editor.commands.undo import UndoStack
 from primut_plasmid_editor.io import open_document, save_document
@@ -31,6 +31,8 @@ from primut_plasmid_editor.model.edits import (
     ReplaceRange,
     UpdateAnnotation,
 )
+from primut_plasmid_editor.model.enzymes import COMMON_ENZYMES, Cutsite, find_cutsites
+from primut_plasmid_editor.model.orfs import ORF, find_orfs
 from primut_plasmid_editor.model.overlay import EditorOverlay
 from primut_plasmid_editor.model.search import SearchMatch, find_annotations, find_sequence
 from primut_plasmid_editor.model.selection import Selection
@@ -38,12 +40,23 @@ from primut_plasmid_editor.render.palette import EditorTheme
 from primut_plasmid_editor.view.circular import CircularMapView
 from primut_plasmid_editor.view.linear import LinearMapView
 from primut_plasmid_editor.view.sequence import SequenceView
+from primut_plasmid_editor.widgets.annotation_dialogs import CDSDialog, FeatureDialog, PrimerDialog
+from primut_plasmid_editor.widgets.enzyme_dialog import EnzymeDialog
 from primut_plasmid_editor.widgets.find_bar import FindBar
 from primut_plasmid_editor.widgets.inspector import InspectorPanel
+from primut_plasmid_editor.widgets.orf_dialog import ORFDialog
 from primut_plasmid_editor.widgets.status_bar import StatusBar
 from primut_plasmid_editor.widgets.toolbar import EditorToolBar
 
 DEFAULT_AUTOSAVE_DIR = Path.home() / ".primut" / "editor_recovery"
+
+
+def _unique_id(prefix: str, existing: set[str]) -> str:
+    """Return ``prefix-N`` for the first unused ``N`` in ``existing``."""
+    index = 1
+    while f"{prefix}-{index}" in existing:
+        index += 1
+    return f"{prefix}-{index}"
 
 
 class PlasmidEditorWidget(QWidget):
@@ -75,6 +88,7 @@ class PlasmidEditorWidget(QWidget):
         self._overlay: EditorOverlay | None = None
         self._read_only = False
         self._path: Path | None = None
+        self._enzymes: list[str] = list(COMMON_ENZYMES)
 
         self._circular_view = CircularMapView()
         self._linear_view = LinearMapView()
@@ -118,6 +132,20 @@ class PlasmidEditorWidget(QWidget):
 
         self._find_shortcut = QShortcut(QKeySequence.StandardKey.Find, self)
         self._find_shortcut.activated.connect(self._toggle_find_bar)
+        self._feature_shortcut = QShortcut(QKeySequence("Ctrl+Shift+F"), self)
+        self._feature_shortcut.activated.connect(self._add_feature_dialog)
+        self._primer_shortcut = QShortcut(QKeySequence("Ctrl+Shift+P"), self)
+        self._primer_shortcut.activated.connect(self._add_primer_dialog)
+        self._cds_shortcut = QShortcut(QKeySequence("Ctrl+Shift+C"), self)
+        self._cds_shortcut.activated.connect(self._add_cds_dialog)
+
+        self._toolbar.featureRequested.connect(self._add_feature_dialog)
+        self._toolbar.primerRequested.connect(self._add_primer_dialog)
+        self._toolbar.cdsRequested.connect(self._add_cds_dialog)
+        self._toolbar.findRequested.connect(self._toggle_find_bar)
+        self._toolbar.enzymesRequested.connect(self._choose_enzymes)
+        self._toolbar.orfRequested.connect(self._find_orfs_dialog)
+        self._toolbar.inspectorRequested.connect(self.show_inspector)
 
         self._toolbar.openRequested.connect(self._open_dialog)
         self._toolbar.saveRequested.connect(self._save_current)
@@ -316,6 +344,118 @@ class PlasmidEditorWidget(QWidget):
             self._find_bar.next_match()
         return len(matches)
 
+    # ---------------------------------------------------------- analysis
+
+    def compute_cutsites(self, enzymes: list[str] | None = None) -> list[Cutsite]:
+        """Return the cutsites of ``enzymes`` (default: current selection) on the document."""
+        if self._document is None:
+            return []
+        names = enzymes if enzymes is not None else self._enzymes
+        return find_cutsites(
+            self._document.sequence,
+            enzymes=names,
+            circular=self._document.topology == "circular",
+        )
+
+    def set_enzymes(self, enzymes: list[str]) -> None:
+        """Set the enzymes used for cutsites and recompute them in the views."""
+        self._enzymes = list(enzymes)
+        self._refresh_cutsites()
+
+    def compute_orfs(self, min_aa: int = 30) -> list[ORF]:
+        """Return the ORFs of the current document."""
+        if self._document is None:
+            return []
+        return find_orfs(
+            self._document.sequence,
+            min_aa=min_aa,
+            circular=self._document.topology == "circular",
+        )
+
+    # --------------------------------------------------------- dialog actions
+
+    def _add_feature_dialog(self) -> None:
+        """Show the feature dialog and add the result (no-op on cancel)."""
+        if self._blocked():
+            return
+        dialog = FeatureDialog(self)
+        if self._selection is not None:
+            dialog.set_values(start=self._selection.start, end=self._selection.end)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._add_from_builder(dialog.annotation, "feature")
+
+    def _add_primer_dialog(self) -> None:
+        """Show the primer dialog and add the result (no-op on cancel)."""
+        if self._blocked():
+            return
+        dialog = PrimerDialog(self)
+        if self._selection is not None:
+            sequence = self._document.sequence[self._selection.start : self._selection.end] if self._document else ""
+            dialog.set_values(start=self._selection.start, end=self._selection.end, sequence=sequence)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._add_from_builder(dialog.annotation, "primer")
+
+    def _add_cds_dialog(self) -> None:
+        """Show the CDS dialog and add the result (no-op on cancel)."""
+        if self._blocked():
+            return
+        dialog = CDSDialog(self)
+        if self._selection is not None:
+            dialog.set_values(start=self._selection.start, end=self._selection.end)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._add_from_builder(dialog.annotation, "cds")
+
+    def _choose_enzymes(self) -> None:
+        """Let the user pick enzymes, then recompute and show cutsites."""
+        dialog = EnzymeDialog(self)
+        dialog.set_selected(self._enzymes)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.set_enzymes(dialog.selected_enzymes())
+
+    def _find_orfs_dialog(self) -> None:
+        """Detect ORFs, let the user pick some, and add them as annotations."""
+        orfs = self.compute_orfs()
+        if not orfs:
+            self.statusMessage.emit("No ORFs found")
+            return
+        dialog = ORFDialog(orfs, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        existing = {annotation.id for annotation in self._document.annotations} if self._document else set()
+        annotations = []
+        for orf in dialog.selected_orfs():
+            annotation_id = _unique_id("orf", existing)
+            existing.add(annotation_id)
+            annotations.append(orf.to_annotation(annotation_id))
+        self.add_annotations(annotations)
+
+    def _add_from_builder(self, builder: object, kind: str) -> None:
+        """Build an annotation with a unique id and add it via the undo stack."""
+        existing = {annotation.id for annotation in self._document.annotations} if self._document else set()
+        try:
+            annotation = builder(_unique_id(kind, existing))  # type: ignore[operator]
+        except Exception as exc:
+            self.statusMessage.emit(str(exc))
+            return
+        self.add_annotation(annotation)
+
+    def _blocked(self) -> bool:
+        """Return True (and report why) when no editable document is loaded."""
+        if self._document is None:
+            self.statusMessage.emit("Open a plasmid first")
+            return True
+        if self._read_only:
+            self.statusMessage.emit("Document is read-only")
+            return True
+        return False
+
+    def _refresh_cutsites(self) -> None:
+        """Recompute cutsites for the configured enzymes and push them to the map views."""
+        cutsites = self.compute_cutsites()
+        for view in (self._circular_view, self._linear_view):
+            view.set_cutsites(cutsites)
+            view.set_show_cutsites(bool(cutsites))
+
     def _on_match_selected(self, match: SearchMatch) -> None:
         """Select the matched range in all views."""
         self.select_range(match.start, min(match.end, len(self._document.sequence) if self._document else match.end))
@@ -425,6 +565,7 @@ class PlasmidEditorWidget(QWidget):
         self._refresh_toolbar()
         self._refresh_status()
         self._autosave.schedule(document)
+        self._refresh_cutsites()
         self.documentChanged.emit(document)
 
     def _execute(self, command: EditCommand) -> None:
@@ -517,3 +658,4 @@ class PlasmidEditorWidget(QWidget):
         name = self._document.name if self._document is not None else ""
         length = self._selection.length if self._selection else 0
         self._status.set_context(name, length, self._read_only)
+        self._status.set_autosave_state(self._autosave.is_dirty)

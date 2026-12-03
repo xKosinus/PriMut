@@ -21,12 +21,22 @@ class StatusBar(QWidget):
         layout.setSpacing(12)
         self._message = QLabel("")
         self._context = QLabel("")
+        self._autosave = QLabel("")
         layout.addWidget(self._message, stretch=1)
+        layout.addWidget(self._autosave)
         layout.addWidget(self._context)
 
     def set_message(self, message: str) -> None:
         """Set the status ``message`` (e.g. file open/save result)."""
         self._message.setText(message)
+
+    def set_autosave_state(self, dirty: bool) -> None:
+        """Show ``saved`` or ``unsaved`` for the autosave status."""
+        self._autosave.setText("unsaved" if dirty else "saved")
+
+    def autosave_text(self) -> str:
+        """Return the autosave status label text."""
+        return self._autosave.text()
 
     def set_context(self, document_name: str, selection_length: int, read_only: bool) -> None:
         """Set the right-hand context: document name, selection size, and lock state."""
