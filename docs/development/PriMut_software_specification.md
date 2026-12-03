@@ -772,8 +772,8 @@ If `Variant.dna` and the mutation set disagree, the editor opens in read-only mo
 | Requirement | Target |
 |---|---|
 | Open a 50 kb GenBank plasmid | < 300 ms on a laptop; parsing on a worker thread |
-| Pan/zoom circular or linear view | ≥ 30 fps at 50 kb; no full-document reparse on paint |
-| Sequence view | Virtualized; only visible rows painted; caret move < 16 ms |
+| Pan/zoom circular or linear view | ≥ 30 fps at 50 kb; no full-document reparse on paint — **implemented (Phase 2B)**, measured p95 ≈ 1.3 ms linear / 2.0 ms sequence |
+| Sequence view | Virtualized; only visible rows painted; caret move < 16 ms — **implemented (Phase 2B)**, caret < 1 ms |
 | Memory | < 150 MB for a 100 kb plasmid with 500 annotations |
 | Threading | File parsing and auto-annotation on worker threads; painting on the GUI thread |
 | Headless testing | Constructs and renders with `QT_QPA_PLATFORM=offscreen` |

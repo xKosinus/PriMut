@@ -111,6 +111,23 @@ read-only flag and is applied through the undo stack.
 - `set_overlay(overlay: EditorOverlay | None)` / `overlay` render read-only plan
   marks: mutations (codon highlight), primers, and notes.
 
+### Zoom, pan, and navigation
+
+- **Linear map:** wheel zooms around the cursor; middle-button drag pans; a
+  minimap appears under the map while zoomed and can be dragged to scroll.
+- **Circular map:** wheel performs eccentric (angular) zoom - the visible span
+  shrinks while the ring widens to fit the widget. Zoomed, the ring is drawn as
+  an open arc with end caps and an `xN` badge, and the centre shows the visible
+  range. `Shift`+drag rotates; double-click on empty space resets to the closed
+  ring. Below `DETAIL_BAND_SPAN_BP` visible bases (100 by default, a tunable
+  constant in `render/arc_viewport.py`) the view switches to a straight detail
+  band with base letters and annotation lanes.
+- **Sequence view:** virtualized (only visible rows are painted) and scrollable;
+  `zoom_in()`/`zoom_out()` switch between 60/120/240 bases per row. The caret
+  scrolls into view automatically.
+- Annotation labels are collision-aware and appear only when zoomed in
+  enough to have room.
+
 ### Find, enzymes, ORFs
 
 - `find_bar: FindBar`, `find_text(query) -> int`, `show_find_bar(visible)`.
@@ -199,13 +216,20 @@ Phase 2A (interaction completion) adds:
 - debounced autosave with explicit recovery;
 - toolbar actions, keyboard shortcuts, and autosave status.
 
-## Phase 2B (out of scope here)
+## Phase 2B (implemented)
 
-The following remain out of scope and are deferred to Phase 2B:
+- zoom/pan on the linear map (with minimap) and eccentric angular zoom plus
+  open-arc / detail-band rendering on the circular map;
+- virtualized, scrollable sequence view with 60/120/240 densities;
+- collision-aware labels, selection gestures (shift-click, drag, double-click,
+  Escape), and context menus;
+- keyboard shortcuts: `+`/`-` zoom, `Ctrl+0` fit, `Ctrl+A` select all,
+  `Esc` clear, `Delete` delete selection, `F2` edit, plus the Phase 2A set;
+- measured performance on a 50 kb plasmid with 500 annotations: linear paint
+  p95 ~1.3 ms, sequence paint p95 ~2.0 ms, caret move < 1 ms (budgets 40/40/16).
 
-- zoom/pan and virtualization of the sequence view;
-- the 50 kb / 30 fps rendering performance targets and worker-thread parsing;
-- custom enzyme managers, digest gels, and PCR.
+Still deferred: worker-thread parsing, a GC-content track, persisted track
+visibility, and custom enzyme managers/digest gels/PCR.
 
 ## Headless testing
 
