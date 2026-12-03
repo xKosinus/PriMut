@@ -4,15 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-import pytest
 from PySide6.QtWidgets import QApplication, QDialog
-
-
-@pytest.fixture
-def qapp() -> QApplication:
-    """Create (or reuse) a single offscreen QApplication for the tests."""
-    app = QApplication.instance() or QApplication([])
-    return app
 
 
 class _StubApp:

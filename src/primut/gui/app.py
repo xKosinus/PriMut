@@ -43,6 +43,7 @@ class MutagenesisApp(QMainWindow):
 
     #: (display name, page class name) for the sidebar navigation.
     NAVIGATION: tuple[tuple[str, str], ...] = (
+        ("Dashboard", "DashboardPage"),
         ("Home", "SelectionPage"),
         ("User Input", "InputPage"),
         ("Variant Databank", "DatabankPage"),
@@ -82,7 +83,7 @@ class MutagenesisApp(QMainWindow):
         apply_palette(self, self.color_scheme)
 
         self._build_layout()
-        self.show_frame("SelectionPage")
+        self.show_frame("DashboardPage")
 
     def _build_layout(self) -> None:
         """Build the sidebar, page container, and status bar."""

@@ -1,0 +1,164 @@
+"""
+Dashboard page: the startup screen listing recent mutagenesis plans.
+
+Shows the most recently modified plans with their status and step progress,
+plus a "New Plan" action. With an empty database it shows a short welcome
+panel whose button starts the New Plan wizard.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QVBoxLayout, QWidget
+
+from primut.gui.widgets import ScrollableFrame, WrappingLabel
+from primut.io import plan_io
+
+if TYPE_CHECKING:
+    from sqlalchemy.engine import Engine
+
+    from primut.gui.app import MutagenesisApp
+
+#: How many recent plans the dashboard lists.
+RECENT_LIMIT = 10
+
+
+def plan_progress(engine: Engine, plan: Any) -> tuple[int, int]:
+    """
+    Return ``(achieved, total)`` steps for the plan's current version.
+
+    :param engine: the database engine.
+    :param plan: the :class:`MutagenesisPlan` row.
+    :return: achieved and total step counts (both 0 when the version has none).
+    """
+    version = plan_io.get_version(engine, plan.id, plan.current_version or 1)
+    if version is None or version.id is None:
+        return (0, 0)
+    steps = plan_io.list_steps(engine, version.id)
+    return (sum(1 for step in steps if step.status == "achieved"), len(steps))
+
+
+class DashboardPage(ScrollableFrame):
+    """The startup dashboard listing recent plans."""
+
+    newPlanRequested = Signal()
+    """Emitted when the user asks for the New Plan wizard."""
+
+    openPlanRequested = Signal(int)
+    """Emitted with the plan id when the user opens a plan."""
+
+    def __init__(self, parent: QWidget, app: MutagenesisApp) -> None:
+        """Create the dashboard and populate it from the database."""
+        super().__init__(parent)
+        self._app = app
+        self._rows: list[dict[str, Any]] = []
+        self._build()
+        self.refresh()
+
+    # ---------------------------------------------------------------- layout
+
+    def _build(self) -> None:
+        """Build the static header and the container for plan cards."""
+        palette = self._app.active_palette
+        layout = self.layout()
+
+        header = QHBoxLayout()
+        title = QLabel("Plans")
+        title.setProperty("role", "heading")
+        title.setStyleSheet(f"color: {palette.fg};")
+        header.addWidget(title)
+        header.addStretch(1)
+        self._new_button = QPushButton("New Plan")
+        self._new_button.clicked.connect(self.newPlanRequested)
+        header.addWidget(self._new_button)
+        layout.addLayout(header)
+
+        self._empty = QWidget()
+        empty_layout = QVBoxLayout(self._empty)
+        empty_layout.setContentsMargins(0, 24, 0, 0)
+        welcome = QLabel("No plans yet")
+        welcome.setStyleSheet(f"color: {palette.fg};")
+        empty_layout.addWidget(welcome)
+        hint = WrappingLabel(
+            "Start a new mutagenesis plan: choose a base plasmid, pick the target CDS, "
+            "and add the mutations you want to build."
+        )
+        hint.setStyleSheet(f"color: {palette.fg_secondary};")
+        empty_layout.addWidget(hint)
+        start = QPushButton("Start a new plan")
+        start.clicked.connect(self.newPlanRequested)
+        empty_layout.addWidget(start, alignment=Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(self._empty)
+
+        self._cards = QWidget()
+        self._cards_layout = QVBoxLayout(self._cards)
+        self._cards_layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self._cards)
+        layout.addStretch(1)
+
+    # --------------------------------------------------------------- readback
+
+    def plan_rows(self) -> list[dict[str, Any]]:
+        """Return the currently displayed plan rows (id, name, status, progress)."""
+        return list(self._rows)
+
+    def empty_visible(self) -> bool:
+        """Return ``True`` when the welcome panel is shown (no plans)."""
+        return not self._empty.isHidden()
+
+    # ---------------------------------------------------------------- update
+
+    def refresh(self) -> None:
+        """Reload the recent plans from the database and rebuild the cards."""
+        plans = plan_io.recent_plans(self._app.engine, limit=RECENT_LIMIT)
+        self._rows = []
+        while self._cards_layout.count():
+            item = self._cards_layout.takeAt(0)
+            widget = item.widget() if item is not None else None
+            if widget is not None:
+                widget.deleteLater()
+        for plan in plans:
+            achieved, total = plan_progress(self._app.engine, plan)
+            self._rows.append(
+                {
+                    "id": plan.id,
+                    "name": plan.name,
+                    "status": plan.status,
+                    "achieved": achieved,
+                    "total": total,
+                }
+            )
+            if plan.id is not None:
+                self._cards_layout.addWidget(self._build_card(plan.name, plan.status, achieved, total, plan.id))
+        self._empty.setVisible(not plans)
+        self._cards.setVisible(bool(plans))
+
+    def _build_card(self, name: str, status: str, achieved: int, total: int, plan_id: int) -> QWidget:
+        """Return one plan card widget."""
+        palette = self._app.active_palette
+        card = QFrame()
+        card.setStyleSheet(f"QFrame {{ border: 1px solid {palette.border}; border-radius: 8px; padding: 10px; }}")
+        row = QHBoxLayout(card)
+
+        text = QVBoxLayout()
+        title = QLabel(name)
+        title.setStyleSheet(f"color: {palette.fg};")
+        text.addWidget(title)
+        subtitle = QLabel(f"{status}  ·  {achieved}/{total} steps")
+        subtitle.setStyleSheet(f"color: {palette.fg_secondary};")
+        text.addWidget(subtitle)
+        row.addLayout(text, stretch=1)
+
+        progress = QProgressBar()
+        progress.setRange(0, max(total, 1))
+        progress.setValue(achieved)
+        progress.setTextVisible(False)
+        progress.setMaximumWidth(180)
+        row.addWidget(progress)
+
+        open_button = QPushButton("Open")
+        open_button.clicked.connect(lambda: self.openPlanRequested.emit(plan_id))
+        row.addWidget(open_button)
+        return card

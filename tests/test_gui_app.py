@@ -8,9 +8,6 @@ navigation, palette application, and the SVG diagram rendering.
 
 from __future__ import annotations
 
-import pytest
-from PySide6.QtWidgets import QApplication
-
 from primut.gui.app import MutagenesisApp
 from primut.gui.theme import ColorScheme
 
@@ -29,28 +26,6 @@ class _StubMouseEvent:
     def button(self) -> object:
         """Return the reported mouse button."""
         return self._button
-
-
-@pytest.fixture
-def qapp() -> QApplication:
-    """Create (or reuse) a single offscreen QApplication for the tests."""
-    app = QApplication.instance() or QApplication([])
-    return app
-
-
-@pytest.fixture
-def app_instance(qapp: QApplication, tmp_path) -> MutagenesisApp:
-    """Create a MutagenesisApp with an isolated temp config and database."""
-    from primut.core.config import ConfigManager
-    from primut.io.db import get_engine
-
-    window = MutagenesisApp()
-    # Isolate the config and database into a temp directory.
-    window.config_manager = ConfigManager(tmp_path / "config")
-    window.engine = get_engine(tmp_path / "primut.db")
-    yield window
-    window.close()
-    window.deleteLater()
 
 
 def test_app_creates_window(qapp, app_instance) -> None:

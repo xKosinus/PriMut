@@ -32,8 +32,8 @@ class TestTasks:
 
 
 class TestNavigationWiring:
-    def test_home_is_first_navigation_entry(self) -> None:
-        assert MutagenesisApp.NAVIGATION[0] == ("Home", "SelectionPage")
+    def test_dashboard_is_first_navigation_entry(self) -> None:
+        assert MutagenesisApp.NAVIGATION[0] == ("Dashboard", "DashboardPage")
 
     def test_all_navigation_pages_are_importable(self) -> None:
         import primut.gui.pages as pages
@@ -41,12 +41,12 @@ class TestNavigationWiring:
         for _label, page_name in MutagenesisApp.NAVIGATION:
             assert hasattr(pages, page_name), f"unknown page {page_name!r}"
 
-    def test_init_opens_selection_page(self) -> None:
-        # The constructor shows the selection page on startup.
+    def test_init_opens_dashboard(self) -> None:
+        # Phase 3 retires the static home page: the dashboard is shown on startup.
         import inspect
 
         source = inspect.getsource(MutagenesisApp.__init__)
-        assert 'show_frame("SelectionPage")' in source
+        assert 'show_frame("DashboardPage")' in source
 
 
 class TestImports:

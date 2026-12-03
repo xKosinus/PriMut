@@ -51,3 +51,25 @@ def codon_at(template: str, position: int, flank_size: int = 30) -> str:
 def aa_at(template: str, position: int, flank_size: int = 30) -> str:
     """Return the wild-type amino acid at a 1-based coding position."""
     return GENETIC_CODE.get(codon_at(template, position, flank_size), "X")
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    """Create (or reuse) a single offscreen QApplication for GUI tests."""
+    from PySide6.QtWidgets import QApplication
+
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def app_instance(qapp, tmp_path: Path):
+    """Create a MutagenesisApp with an isolated temp config and database."""
+    from primut.core.config import ConfigManager
+    from primut.gui.app import MutagenesisApp
+
+    window = MutagenesisApp()
+    window.config_manager = ConfigManager(tmp_path / "config")
+    window.engine = get_engine(tmp_path / "primut.db")
+    yield window
+    window.close()
+    window.deleteLater()
