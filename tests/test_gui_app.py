@@ -69,6 +69,22 @@ def test_navigation_switches_pages(app_instance) -> None:
     assert app_instance._current_page_name() == "SelectionPage"
 
 
+def test_editor_page_embeds_editor_widget(app_instance, tmp_path) -> None:
+    """The EditorPage hosts a PlasmidEditorWidget and loads a document."""
+    app_instance.show_frame("EditorPage")
+    index = app_instance._page_index("EditorPage")
+    page = app_instance._stack.widget(index)
+    assert page is not None
+    editor = page.editor
+    assert type(editor).__name__ == "PlasmidEditorWidget"
+    editor.set_autosave_dir(tmp_path / "recovery")
+
+    from primut_plasmid_editor import PlasmidDocument
+
+    editor.set_document(PlasmidDocument.from_sequence("p", "ATGAAATAG"))
+    assert editor.document() is not None
+
+
 def test_all_pages_instantiated(app_instance) -> None:
     """Every navigation page is instantiated and present in the stack."""
     from primut.gui.app import MutagenesisApp as App

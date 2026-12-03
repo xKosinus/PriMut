@@ -10,6 +10,7 @@ The pages are thin: all business logic lives in the ``primut.core`` and
 from __future__ import annotations
 
 from primut.gui.pages.databank_page import DatabankPage
+from primut.gui.pages.editor_page import EditorPage
 from primut.gui.pages.input_page import InputPage
 from primut.gui.pages.mutation_extractor_page import MutationExtractorPage
 from primut.gui.pages.mutation_failure_page import MutationFailurePage
@@ -23,6 +24,7 @@ from primut.gui.pages.wt_protein_page import WtProteinPage
 
 __all__ = [
     "DatabankPage",
+    "EditorPage",
     "InputPage",
     "MutationExtractorPage",
     "MutationFailurePage",

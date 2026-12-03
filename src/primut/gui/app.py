@@ -53,6 +53,7 @@ class MutagenesisApp(QMainWindow):
         ("Mutation Extractor", "MutationExtractorPage"),
         ("Mutation Eraser", "MutationFailurePage"),
         ("SLiCE Designer", "SlicePage"),
+        ("Plasmid Editor", "EditorPage"),
         ("Settings", "SettingsPage"),
     )
 
