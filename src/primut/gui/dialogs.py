@@ -254,3 +254,109 @@ class ValidationWarningDialog(QDialog):
         ok = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok)
         ok.accepted.connect(self.close)
         layout.addWidget(ok, alignment=Qt.AlignmentFlag.AlignRight)
+
+
+class RePlanDialog(QDialog):
+    """Re-plan an existing plan from its saved inputs and graph."""
+
+    def __init__(self, app: Any, plan_id: int, parent: Any = None) -> None:
+        """Load the plan, populate the shared review widget, and prepare the dialog."""
+        super().__init__(parent)
+        self._app = app
+        self._plan_id = plan_id
+        self.setWindowTitle("Re-plan")
+        self.resize(960, 680)
+        from primut.gui.pages.review_widget import ReviewWidget
+
+        self.review = ReviewWidget(self, palette=getattr(app, "active_palette", None))
+        buttons = QDialogButtonBox(self)
+        save_button = buttons.addButton("Save", QDialogButtonBox.ButtonRole.AcceptRole)
+        buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
+        save_button.clicked.connect(self.save)
+        buttons.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.review, stretch=1)
+        layout.addWidget(buttons)
+        self._load()
+        self.review.replan()
+
+    def _load(self) -> None:
+        """Load the plan's plasmid, CDS, targets, settings, and available constructs."""
+        import json
+
+        from primut.io import plan_io, plasmid_io, variant_io
+        from primut.planning.model import CDSRef, PlasmidRef, PrimerSettings, TargetVariant
+        from primut.protocol_model import ProtocolMode
+
+        engine = self._app.engine
+        plan = plan_io.get_plan(engine, self._plan_id)
+        if plan is None:
+            return
+        plasmid = plasmid_io.get_plasmid(engine, plan.base_plasmid_id)
+        cds_rows = plasmid_io.list_cds(engine, plan.base_plasmid_id)
+        cds_row = next((row for row in cds_rows if row.id == plan.target_cds_id), None)
+        if plasmid is None or cds_row is None:
+            return
+        plasmid_ref = PlasmidRef(
+            key="",
+            name=plasmid.name,
+            sequence=plasmid.sequence,
+            topology=plasmid.topology,
+            plasmid_id=plasmid.id,
+            sequence_hash=plasmid.sequence_hash,
+        )
+        cds_ref = CDSRef(
+            name=cds_row.name,
+            start=cds_row.start,
+            end=cds_row.end,
+            strand=cds_row.strand,
+            cds_id=cds_row.id,
+        )
+        targets: list[TargetVariant] = []
+        for row in plan_io.list_targets(engine, self._plan_id):
+            variant = variant_io.get_variant_by_id(engine, row.variant_id)
+            if variant is None:
+                continue
+            mutations = tuple(m.strip() for m in variant.mutations.split(",") if m.strip())
+            targets.append(TargetVariant(label=variant.label, mutations=mutations))
+        stored = json.loads(plan.settings_json or "{}")
+        settings = PrimerSettings.from_dict(stored.get("primer_settings", {}))
+        mode_value = stored.get("mode", "standard")
+        try:
+            mode = ProtocolMode(mode_value)
+        except ValueError:
+            mode = ProtocolMode.STANDARD
+        prefix = stored.get("label_prefix", "")
+        excluded = tuple(stored.get("excluded_reuse", []))
+        available = tuple(
+            plan_io.list_available_constructs(engine, base_plasmid_id=plan.base_plasmid_id, cds_id=plan.target_cds_id)
+        )
+        self.review.set_plan_inputs(plasmid_ref, cds_ref, targets, available, settings, mode, prefix, excluded)
+        self.review._pairs_spin.setValue(int(stored.get("max_primer_groups_per_step", 1)))
+
+    def save(self) -> Any:
+        """Save the re-planned graph and close the dialog (returns the version or ``None``)."""
+        import json
+
+        from primut.io import plan_io
+
+        review = self.review
+        graph = review.replan()
+        if graph is None:
+            return None
+        settings = {
+            "max_primer_groups_per_step": review.max_primer_groups(),
+            "mode": review.mode(),
+            "label_prefix": review.label_prefix(),
+            "primer_settings": review._current_settings().to_dict(),
+            "excluded_reuse": list(review.excluded_reuse()),
+        }
+        version = plan_io.save_plan_graph(
+            self._app.engine,
+            self._plan_id,
+            graph,
+            settings_json=json.dumps(settings),
+            plan_note=review.plan_note() or None,
+        )
+        self.accept()
+        return version

@@ -640,6 +640,31 @@ def list_available_constructs(engine: Engine, *, base_plasmid_id: int, cds_id: i
         return result
 
 
+def activate_plan(engine: Engine, plan_id: int) -> MutagenesisPlan | None:
+    """
+    Activate a plan (set its lifecycle status to ``active``).
+
+    :param engine: the database engine.
+    :param plan_id: the plan id.
+    :return: the updated plan, or ``None`` if not found.
+    """
+    return update_plan_status(engine, plan_id, "active")
+
+
+def complete_if_done(engine: Engine, plan_id: int) -> MutagenesisPlan | None:
+    """
+    Mark a plan ``completed`` when every target is achieved or verified.
+
+    :param engine: the database engine.
+    :param plan_id: the plan id.
+    :return: the updated plan, or the plan unchanged if targets remain.
+    """
+    done, total = plan_targets_progress(engine, plan_id)
+    if total > 0 and done == total:
+        return update_plan_status(engine, plan_id, "completed")
+    return get_plan(engine, plan_id)
+
+
 def plan_targets_progress(engine: Engine, plan_id: int) -> tuple[int, int]:
     """
     Count a plan's achieved-or-verified targets.
