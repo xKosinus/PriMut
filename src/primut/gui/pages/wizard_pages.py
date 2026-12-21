@@ -8,6 +8,8 @@ wizard persists everything on Finish.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
@@ -18,6 +20,11 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from primut.planning.model import TargetVariant
+
+if TYPE_CHECKING:
+    from primut.gui.pages.review_widget import ReviewWidget
 
 #: Characters accepted in a DNA sequence (IUPAC ambiguity codes included).
 _DNA_BASES = set("ACGTUNRYSWKMBDHV")
@@ -159,56 +166,90 @@ class PlasmidStep(WizardStep):
 
 
 class MutationsStep(WizardStep):
-    """Collects the desired mutations (optional at draft time)."""
+    """Collects the desired target variants (optional at draft time)."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         """Create the mutations step."""
         super().__init__(parent)
         self._mutations = QPlainTextEdit(self)
-        self._mutations.setPlaceholderText("One mutation per line, e.g. N123G")
+        self._mutations.setPlaceholderText(
+            "One target variant per line, e.g. N123G,L58A or V2: N123G L58A\n# comments and blank lines are ignored"
+        )
         self._mutations.setMinimumHeight(120)
+        self._targets: list[TargetVariant] = []
+        self._errors: list[str] = []
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("Target mutations (optional for a draft)"))
         layout.addWidget(self._mutations)
+        self._mutations.textChanged.connect(self._parse)
+
+    def _parse(self) -> None:
+        """Re-parse the pasted list, recording targets or errors."""
+        from primut.planning.mutations import parse_target_list
+
+        text = self._mutations.toPlainText()
+        try:
+            self._targets = parse_target_list(text)
+            self._errors = []
+        except ValueError as error:
+            self._targets = []
+            self._errors = [str(error)]
 
     def set_mutations(self, text: str) -> None:
         """Set the mutation text."""
         self._mutations.setPlainText(text)
+        self._parse()
+
+    def targets(self) -> list[TargetVariant]:
+        """Return the parsed target variants (empty when the text is invalid)."""
+        return list(self._targets)
+
+    def validation_errors(self) -> list[str]:
+        """Return parse/validation error messages (empty when valid)."""
+        return list(self._errors)
 
     def mutations(self) -> list[str]:
-        """Return the mutation lines, trimmed and without blanks."""
-        return [line.strip() for line in self._mutations.toPlainText().splitlines() if line.strip()]
+        """Return the flattened mutation strings of all targets."""
+        return [mutation for target in self._targets for mutation in target.mutations]
 
     def is_valid(self) -> bool:
-        """Mutations are optional, so this step is always valid."""
-        return True
+        """Return ``True`` when every non-blank line parses into targets."""
+        return not self._errors
 
     def summary(self) -> str:
         """Return a one-line summary for the review page."""
-        return f"{len(self.mutations())} mutation(s)"
+        return f"{len(self._targets)} target(s)"
 
 
 class ReviewStep(WizardStep):
-    """Shows the collected choices before saving."""
+    """Shows the collected choices, graph preview, and re-planning controls."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        """Create the review step with an empty label."""
+        """Create the review step with the shared review widget."""
         super().__init__(parent)
+        from primut.gui.pages.review_widget import ReviewWidget
+
+        self._review = ReviewWidget(self)
         self._label = QLabel(self)
-        self._label.setWordWrap(True)
         layout = QVBoxLayout(self)
         layout.addWidget(self._label)
+        layout.addWidget(self._review, stretch=1)
+
+    @property
+    def review(self) -> ReviewWidget:
+        """Return the embedded review widget."""
+        return self._review
 
     def set_lines(self, lines: list[str]) -> None:
-        """Set the summary lines shown on the page."""
-        self._label.setText("\n".join(lines))
+        """Set the plain-text summary lines (kept for compatibility)."""
+        self._label.setText(" · ".join(lines))
 
     def text(self) -> str:
         """Return the shown summary text."""
         return self._label.text()
 
     def is_valid(self) -> bool:
-        """The review step is always valid."""
+        """The review step is always valid (saving validates the targets)."""
         return True
 
     def summary(self) -> str:

@@ -9,6 +9,7 @@ tested without showing the dialog.
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Signal
@@ -30,7 +31,9 @@ from primut.gui.pages.wizard_pages import (
     ReviewStep,
     WizardStep,
 )
-from primut.io import plan_io
+from primut.io import plan_io, plasmid_io
+from primut.planning.model import CDSRef, PlasmidRef, PrimerSettings
+from primut.protocol_model import ProtocolMode
 
 if TYPE_CHECKING:
     from primut.gui.app import MutagenesisApp
@@ -47,7 +50,7 @@ class NewPlanWizard(QDialog):
         super().__init__(parent)
         self._app = app
         self.setWindowTitle("New Plan")
-        self.resize(640, 520)
+        self.resize(960, 680)
 
         self._name = QLineEdit(self)
         self._name.setPlaceholderText("Plan name")
@@ -91,6 +94,7 @@ class NewPlanWizard(QDialog):
         self.plasmid_step._cds_name.textChanged.connect(self._refresh)
         self.plasmid_step._start.valueChanged.connect(self._refresh)
         self.plasmid_step._end.valueChanged.connect(self._refresh)
+        self.mutations_step._mutations.textChanged.connect(self._refresh)
         self._name.textChanged.connect(self._refresh)
 
         self._go_to(0)
@@ -158,6 +162,8 @@ class NewPlanWizard(QDialog):
                     f"Mutations: {self.mutations_step.summary()}",
                 ]
             )
+            self._refresh_review_inputs()
+            self.review_step.review.replan()
         self._title.setText(f"Step {index + 1} of {len(self._steps)}")
         self._refresh()
 
@@ -165,6 +171,41 @@ class NewPlanWizard(QDialog):
         """Keep the CDS bounds in sync with the sequence length."""
         self.plasmid_step.set_sequence_length(len(self.base_sequence_step.sequence()))
         self._refresh()
+
+    def _plasmid_ref(self) -> PlasmidRef:
+        """Return the planning reference for the base sequence entered so far."""
+        sequence = self.base_sequence_step.sequence()
+        return PlasmidRef(
+            key="",
+            name=self.base_sequence_step.plasmid_name(),
+            sequence=sequence,
+            topology=self.plasmid_step.topology(),
+            plasmid_id=None,
+            sequence_hash=plasmid_io.sequence_hash(sequence) if sequence else "",
+        )
+
+    def _cds_ref(self) -> CDSRef:
+        """Return the planning reference for the target CDS entered so far."""
+        return CDSRef(
+            name=self.plasmid_step.cds_name(),
+            start=self.plasmid_step.start(),
+            end=self.plasmid_step.end(),
+            strand=1,
+            cds_id=None,
+        )
+
+    def _refresh_review_inputs(self) -> None:
+        """Push the current wizard inputs into the review widget."""
+        self.review_step.review.set_plan_inputs(
+            self._plasmid_ref(),
+            self._cds_ref(),
+            self.mutations_step.targets(),
+            (),
+            PrimerSettings(),
+            ProtocolMode.STANDARD,
+            "",
+            (),
+        )
 
     def _refresh(self) -> None:
         """Enable/disable the navigation buttons for the current step."""
@@ -185,17 +226,46 @@ class NewPlanWizard(QDialog):
         """
         if not all(step.is_valid() for step in self._steps):
             return
-        plan = plan_io.create_draft_plan(
-            self._app.engine,
-            name=self.name(),
-            plasmid_name=self.base_sequence_step.plasmid_name(),
-            sequence=self.base_sequence_step.sequence(),
-            topology=self.plasmid_step.topology(),
-            cds_name=self.plasmid_step.cds_name(),
-            cds_start=self.plasmid_step.start(),
-            cds_end=self.plasmid_step.end(),
-            description="\n".join(self.mutations_step.mutations()),
-        )
+        targets = self.mutations_step.targets()
+        if not targets:
+            plan = plan_io.create_draft_plan(
+                self._app.engine,
+                name=self.name(),
+                plasmid_name=self.base_sequence_step.plasmid_name(),
+                sequence=self.base_sequence_step.sequence(),
+                topology=self.plasmid_step.topology(),
+                cds_name=self.plasmid_step.cds_name(),
+                cds_start=self.plasmid_step.start(),
+                cds_end=self.plasmid_step.end(),
+                description="",
+            )
+        else:
+            review = self.review_step.review
+            self._refresh_review_inputs()
+            graph = review.replan()
+            if graph is None:
+                return
+            settings = {
+                "max_primer_groups_per_step": review.max_primer_groups(),
+                "mode": review.mode(),
+                "label_prefix": review.label_prefix(),
+                "primer_settings": review._current_settings().to_dict(),
+                "excluded_reuse": list(review.excluded_reuse()),
+            }
+            plan = plan_io.create_planned_draft(
+                self._app.engine,
+                name=self.name(),
+                plasmid_name=self.base_sequence_step.plasmid_name(),
+                sequence=self.base_sequence_step.sequence(),
+                topology=self.plasmid_step.topology(),
+                cds_name=self.plasmid_step.cds_name(),
+                cds_start=self.plasmid_step.start(),
+                cds_end=self.plasmid_step.end(),
+                graph=graph,
+                settings_json=json.dumps(settings),
+                description="",
+                plan_note=review.plan_note(),
+            )
         if plan.id is None:
             return
         self.planSaved.emit(plan.id)

@@ -122,7 +122,9 @@ def test_wizard_finish_failure_rolls_everything_back(qapp: QApplication, app_ins
     wizard.planSaved.connect(saved.append)
     wizard.base_sequence_step.set_sequence("ATGAAGTAA")
     wizard.plasmid_step.set_cds(name="gfp", start=0, end=9)
-    monkeypatch.setattr(wizard_module.plan_io, "create_draft_plan", boom)
+    monkeypatch.setattr(wizard_module.plan_io, "create_planned_draft", boom)
+    wizard.mutations_step.set_mutations("K2N")
+    wizard.go_to_step(wizard.last_index)
     with pytest.raises(RuntimeError):
         wizard.finish()
     assert saved == []
@@ -152,3 +154,78 @@ def test_wizard_creates_plasmid_with_topology(app_instance, qapp: QApplication, 
     wizard.finish()
     plasmids = plasmid_io.list_plasmids(app_instance.engine)
     assert plasmids and plasmids[0].topology == topology
+
+
+# ---------------------------------------------------------------- phase 4
+
+
+FLANK = "AGCTAGCTAGCTAGCTAGCTAGCTAGCTAG"
+CDS = "ATGAAACTTATGCGAGTTGAGAGCTAA"
+PLASMID_SEQ = FLANK + CDS + FLANK
+
+
+def _fill_wizard(wizard, mutations: str = "K2N", note: str = "") -> None:
+    wizard.set_name("Planned")
+    wizard.base_sequence_step.set_sequence(PLASMID_SEQ)
+    wizard.plasmid_step.set_cds(name="gfp", start=30, end=30 + len(CDS))
+    wizard.mutations_step.set_mutations(mutations)
+    wizard.review_step.review._note_edit.setPlainText(note)
+
+
+def test_wizard_mutations_step_target_table(app_instance, qapp: QApplication) -> None:
+    from primut.planning.model import TargetVariant
+
+    wizard = _wizard(app_instance)
+    step = wizard.mutations_step
+    step.set_mutations("K2N\nM4G")
+    assert step.targets() == [TargetVariant("", ("K2N",)), TargetVariant("", ("M4G",))]
+    assert step.mutations() == ["K2N", "M4G"]
+    assert step.is_valid() is True
+    assert step.validation_errors() == []
+    step.set_mutations("K2")
+    assert step.is_valid() is False
+    assert step.validation_errors()
+
+
+def test_wizard_finish_creates_planned_draft_with_targets_and_steps(app_instance, qapp: QApplication) -> None:
+    from primut.io import note_io, plan_io
+
+    wizard = _wizard(app_instance)
+    _fill_wizard(wizard, "K2N,M4G", note="first note")
+    wizard.go_to_step(wizard.last_index)
+    assert wizard.review_step.review.graph() is not None
+    wizard.finish()
+    plans = plan_io.list_plans(app_instance.engine)
+    assert len(plans) == 1
+    plan = plans[0]
+    assert plan.status == "draft"
+    assert plan.id is not None
+    targets = plan_io.list_targets(app_instance.engine, plan.id)
+    assert len(targets) == 1
+    version = plan_io.get_version(app_instance.engine, plan.id, 1)
+    assert version is not None
+    steps = plan_io.list_steps(app_instance.engine, version.id)
+    assert steps
+    assert [n.body for n in note_io.list_notes(app_instance.engine, "plan", plan.id)] == ["first note"]
+
+
+def test_wizard_finish_invalid_mutation_shows_error_and_saves_nothing(app_instance, qapp: QApplication) -> None:
+    from primut.io import plan_io, plasmid_io
+
+    wizard = _wizard(app_instance)
+    _fill_wizard(wizard, "A2N")
+    wizard.go_to_step(wizard.last_index)
+    wizard.finish()
+    assert plan_io.list_plans(app_instance.engine) == []
+    assert plasmid_io.list_plasmids(app_instance.engine) == []
+    assert wizard.review_step.review._error_label.text()
+
+
+def test_wizard_review_reads_replan_controls(app_instance, qapp: QApplication) -> None:
+    wizard = _wizard(app_instance)
+    _fill_wizard(wizard, "K2N")
+    wizard.go_to_step(wizard.last_index)
+    review = wizard.review_step.review
+    review._pairs_spin.setValue(2)
+    review.replan()
+    assert review.max_primer_groups() == 2
