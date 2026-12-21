@@ -176,3 +176,39 @@ def test_design_step_primers_minus_strand_coordinates_within_plasmid(strand: int
     assert result.needs_manual_design is False
     pair = result.primers[0]
     assert 0 <= pair.binding_start < pair.binding_end <= len(seq)
+
+
+def test_minus_strand_coords_cover_the_mutant_codon() -> None:
+    from primut.core.sequence import reverse_complement
+    from primut.planning.model import PrimerSettings
+    from primut.planning.primer_design import PrimerWindow, _to_plasmid_coords, design_step_primers, extract_window
+
+    minus_cds = reverse_complement(CDS)
+    seq = FLANK + minus_cds + FLANK
+    plasmid = _plasmid(seq)
+    cds = _cds(30, 57, strand=-1)
+    window = extract_window(plasmid, cds)
+    result = design_step_primers(["K2N"], seq, cds, window, PrimerSettings())
+    assert result.needs_manual_design is False
+    pair = result.primers[0]
+    # The mirror math: a reverse window spanning the whole plasmid maps [s, e) to [n-e, n-s).
+    reverse_window = PrimerWindow(sequence="A" * len(seq), flank_bases=30, window_start=0, reverse=True)
+    assert _to_plasmid_coords(reverse_window, 25, 40, len(seq)) == (len(seq) - 40, len(seq) - 25)
+    # The reported overlap contains the K2 codon on the minus strand (plasmid bases 51..54).
+    assert pair.overlap_start <= 51 and 54 <= pair.overlap_end
+    plasmid_overlap = seq[pair.overlap_start : pair.overlap_end]
+    assert "AAC" in reverse_complement(plasmid_overlap) or "AAT" in reverse_complement(plasmid_overlap)
+
+
+def test_circular_primer_design_has_plasmid_coordinates() -> None:
+    from primut.planning.model import PrimerSettings
+    from primut.planning.primer_design import design_step_primers, extract_window
+
+    seq = CDS + FLANK  # 57 bp circle, CDS 0..27
+    plasmid = _plasmid(seq, topology="circular")
+    cds = _cds(0, 27)
+    window = extract_window(plasmid, cds)
+    result = design_step_primers(["K2N"], seq, cds, window, PrimerSettings())
+    assert result.needs_manual_design is False
+    pair = result.primers[0]
+    assert 0 <= pair.binding_start < pair.binding_end <= len(seq)

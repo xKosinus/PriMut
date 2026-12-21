@@ -229,3 +229,20 @@ def test_wizard_review_reads_replan_controls(app_instance, qapp: QApplication) -
     review._pairs_spin.setValue(2)
     review.replan()
     assert review.max_primer_groups() == 2
+
+
+def test_wizard_target_table_comments_and_errors(app_instance, qapp: QApplication) -> None:
+    wizard = _wizard(app_instance)
+    step = wizard.mutations_step
+    step.set_mutations("# comment\n\nK2N, M4G  # trailing\n")
+    assert step.is_valid() is True
+    assert [t.mutations for t in step.targets()] == [("K2N", "M4G")]
+    step.set_mutations("K2N,K2Q")
+    assert step.is_valid() is True  # format parses; codon conflict is caught on review
+    _fill_wizard(wizard, "K2N,K2Q")
+    wizard.go_to_step(wizard.last_index)
+    assert "conflict" in wizard.review_step.review._error_label.text()
+    wizard.finish()
+    from primut.io import plan_io
+
+    assert plan_io.list_plans(app_instance.engine) == []

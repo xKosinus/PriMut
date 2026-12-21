@@ -88,18 +88,40 @@ class GraphSvgWidget(QWidget):
             self.setMinimumSize(max(320, self._layout.width), max(220, self._layout.height))
         self.update()
 
+    def _svg_origin_and_scale(self) -> tuple[float, float, float]:
+        """Return ``(offset_x, offset_y, scale)`` mapping layout coords to widget coords."""
+        layout_data = self._layout
+        if layout_data is None or layout_data.width <= 0 or layout_data.height <= 0:
+            return 0.0, 0.0, 1.0
+        w = max(1, self.width())
+        h = max(1, self.height())
+        scale = min(w / layout_data.width, h / layout_data.height)
+        offset_x = (w - layout_data.width * scale) / 2
+        offset_y = (h - layout_data.height * scale) / 2
+        return offset_x, offset_y, scale
+
     def paintEvent(self, _event: Any) -> None:
-        """Paint the SVG scaled to fit the widget."""
+        """Paint the SVG scaled to fit the widget (aspect preserved, centred)."""
         painter = QPainter(self)
-        if self._renderer is not None and self._renderer.isValid():
-            self._renderer.render(painter, QRectF(self.rect()))
+        if self._renderer is not None and self._renderer.isValid() and self._layout is not None:
+            offset_x, offset_y, scale = self._svg_origin_and_scale()
+            rect = QRectF(
+                offset_x,
+                offset_y,
+                self._layout.width * scale,
+                self._layout.height * scale,
+            )
+            self._renderer.render(painter, rect)
         painter.end()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         """Emit ``nodeSelected`` when a node box is clicked."""
         if self._layout is not None:
+            offset_x, offset_y, scale = self._svg_origin_and_scale()
             pos = event.position()
-            node_id = hit_test(self._layout, pos.x(), pos.y())
+            x = (pos.x() - offset_x) / scale
+            y = (pos.y() - offset_y) / scale
+            node_id = hit_test(self._layout, x, y)
             if node_id is not None:
                 self.selected_node = node_id
                 self.nodeSelected.emit(node_id)
@@ -211,12 +233,13 @@ class ReviewWidget(QWidget):
         if index >= 0:
             self._mode_combo.setCurrentIndex(index)
         self._prefix_edit.setText(label_prefix)
-        # Reset checkboxes; excluded keys start checked.
+        # Reset checkboxes; the previous ticks and the given exclusions stay checked.
+        previously_excluded = self.excluded_reuse()
         for key, box in list(self._reuse_checks.items()):
             box.setParent(None)
             box.deleteLater()
             del self._reuse_checks[key]
-        for key in excluded_reuse:
+        for key in dict.fromkeys(previously_excluded + tuple(excluded_reuse)):
             box = QCheckBox(key, self)
             box.setChecked(True)
             box.toggled.connect(self._on_control_changed)

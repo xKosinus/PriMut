@@ -177,3 +177,67 @@ def test_apply_color_scheme_works_with_new_page(app_instance, qapp) -> None:
     app_instance.apply_color_scheme(ColorScheme.LIGHT)
     page = app_instance._page("PlanDetailPage")
     assert page.tab_names()[0] == "Overview"
+
+
+def test_replan_dialog_plans_legacy_draft_from_description(app_instance, qapp) -> None:
+    from primut.gui.dialogs import RePlanDialog
+
+    legacy = _legacy_draft(app_instance)
+    from primut.io.db import get_session
+    from primut.io.models import MutagenesisPlan
+
+    with get_session(app_instance.engine) as session:
+        row = session.get(MutagenesisPlan, legacy.id)
+        assert row is not None
+        row.description = "K2N\nK2N,M4G"
+        session.add(row)
+    dialog = RePlanDialog(app_instance, legacy.id)
+    graph = dialog.review.replan()
+    assert graph is not None and graph.estimated_reactions == 2
+    version = dialog.save()
+    assert version is not None and version.version == 1
+
+
+def test_graph_widget_hit_test_scales_with_widget(app_instance, qapp) -> None:
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+
+    from primut.planning.graph_svg import layout
+
+    plan = _planned_draft(app_instance)
+    app_instance.open_plan(plan.id)
+    page = app_instance._page("PlanDetailPage")
+    widget = page.graph_widget
+    graph = page._graph
+    assert graph is not None
+    box = next(b for b in layout(graph).nodes if b.label == "K2N,M4G")
+    # Force a widget twice the SVG's natural size; paint scales the SVG to fit.
+    widget.resize(graph_layout_width(graph) * 2, graph_layout_height(graph) * 2)
+    selected: list[str] = []
+    widget.nodeSelected.connect(selected.append)
+    # The node must be clicked at its scaled position.
+    sx = widget.width() / graph_layout_width(graph)
+    sy = widget.height() / graph_layout_height(graph)
+    pos = QPointF((box.x + box.width / 2) * sx, (box.y + box.height / 2) * sy)
+    event = QMouseEvent(
+        QMouseEvent.Type.MouseButtonPress,
+        pos,
+        QPointF(pos),
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    widget.mousePressEvent(event)
+    assert selected == [box.node_id]
+
+
+def graph_layout_width(graph) -> int:
+    from primut.planning.graph_svg import layout
+
+    return layout(graph).width
+
+
+def graph_layout_height(graph) -> int:
+    from primut.planning.graph_svg import layout
+
+    return layout(graph).height

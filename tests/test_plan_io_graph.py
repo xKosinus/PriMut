@@ -156,7 +156,9 @@ def test_save_plan_graph_on_active_plan_creates_new_version(engine: Engine) -> N
     v1 = plan_io.get_version(engine, plan.id, 1)
     assert v1 is not None
     v1_steps = plan_io.list_steps(engine, v1.id)
-    new_graph = _graph(targets=(("R5A",),))
+    from primut.protocol_model import ProtocolMode
+
+    new_graph = _graph(mode=ProtocolMode.COLONY_BASED)
     v2 = plan_io.save_plan_graph(engine, plan.id, new_graph)
     assert v2.version == 2
     assert v2.reason == "replan"
@@ -164,7 +166,9 @@ def test_save_plan_graph_on_active_plan_creates_new_version(engine: Engine) -> N
     refreshed = plan_io.get_plan(engine, plan.id)
     assert refreshed is not None and refreshed.current_version == 2
     assert len(plan_io.list_steps(engine, v1.id)) == len(v1_steps)
-    assert len(plan_io.list_steps(engine, v2.id)) == len(new_graph.steps)
+    v2_steps = plan_io.list_steps(engine, v2.id)
+    assert len(v2_steps) == len(new_graph.steps)
+    assert all(step.mode == "colony_based" for step in v2_steps)
 
 
 def test_save_plan_graph_rolls_back_on_failure(engine: Engine, monkeypatch) -> None:
@@ -229,3 +233,45 @@ def test_plan_targets_progress_counts_achieved_or_verified(engine: Engine) -> No
         cds_end=30 + len(CDS),
     )
     assert plan_io.plan_targets_progress(engine, legacy.id) == (0, 0)
+
+
+def test_save_plan_graph_active_plan_keeps_targets(engine: Engine) -> None:
+    plan = _create_planned(engine)
+    plan_io.update_plan_status(engine, plan.id, "active")
+    before_v1 = plan_io.load_plan_graph(engine, plan.id, version=1)
+    plan_io.save_plan_graph(engine, plan.id, _graph())
+    after_v1 = plan_io.load_plan_graph(engine, plan.id, version=1)
+    assert before_v1 is not None and after_v1 is not None
+    assert {t.key for t in after_v1.targets} == {t.key for t in before_v1.targets}
+
+
+def test_save_plan_graph_active_plan_rejects_target_change(engine: Engine) -> None:
+    plan = _create_planned(engine)
+    plan_io.update_plan_status(engine, plan.id, "active")
+    with pytest.raises(ValueError, match="branch"):
+        plan_io.save_plan_graph(engine, plan.id, _graph(targets=(("R5A",),)))
+
+
+def test_save_plan_graph_mid_write_failure_rolls_back(engine: Engine, monkeypatch) -> None:
+    plan = _create_planned(engine)
+    import primut.io.plan_io as plan_io_module
+
+    calls = {"n": 0}
+    original = plan_io_module._upsert_variant
+
+    def flaky(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            msg = "disk full"
+            raise RuntimeError(msg)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(plan_io_module, "_upsert_variant", flaky)
+    from sqlmodel import select
+
+    with get_session(engine) as session:
+        before_variants = len(session.exec(select(Variant)).all())
+    with pytest.raises(RuntimeError):
+        plan_io.save_plan_graph(engine, plan.id, _graph())
+    with get_session(engine) as session:
+        assert len(session.exec(select(Variant)).all()) == before_variants

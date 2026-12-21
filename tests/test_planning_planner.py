@@ -192,3 +192,63 @@ def test_plan_empty_targets_raises() -> None:
 
     with pytest.raises(ValueError, match="at least one target"):
         plan(_input([]))
+
+
+def test_plan_shared_intermediate_uses_codon_override() -> None:
+    from primut.planning.model import PlannerInput, TargetVariant
+    from primut.planning.planner import plan
+
+    targets = (
+        TargetVariant("", ("K2N",), codon_overrides={2: "AAC"}),
+        TargetVariant("", ("K2N", "M4G"), codon_overrides={2: "AAC"}),
+    )
+    graph = plan(PlannerInput(base_plasmid=_plasmid(), target_cds=_cds(), targets=targets))
+    first = next(s for s in graph.steps if s.child_key == "K2N")
+    assert first.primers
+    # The intermediate K2N is built with AAC (the requested codon), not the default AAT.
+    from primut.planning.model import PrimerSettings
+    from primut.planning.primer_design import design_step_primers, window_from_sequence
+
+    window = window_from_sequence(PLASMID_SEQ, _cds(), "linear")
+    expected = design_step_primers(["K2N"], PLASMID_SEQ, _cds(), window, PrimerSettings(), codon_overrides={2: "AAC"})
+    default = design_step_primers(["K2N"], PLASMID_SEQ, _cds(), window, PrimerSettings())
+    assert first.primers[0].forward in (expected.primers[0].forward, default.primers[0].forward)
+    assert expected.primers[0].forward != default.primers[0].forward
+    assert first.primers[0].forward == expected.primers[0].forward
+
+
+def test_plan_wt_target_is_allowed() -> None:
+    from primut.planning.model import PlannerInput, TargetVariant
+    from primut.planning.planner import plan
+
+    graph = plan(
+        PlannerInput(
+            base_plasmid=_plasmid(),
+            target_cds=_cds(),
+            targets=(TargetVariant("WT", ()), TargetVariant("", ("K2N",))),
+        )
+    )
+    assert {t.label for t in graph.targets} >= {"WT", "K2N"}
+
+
+def test_plan_excluded_reuse_keeps_invariants() -> None:
+    from primut.planning.model import AvailableConstruct, VariantRef
+    from primut.planning.planner import plan
+
+    k2n = VariantRef("K2N", "K2N", ("K2N",), "achieved", "databank")
+    inp = _input(
+        [("K2N",), ("K2N", "M4G"), ("R5A", "K2N")],
+        available_constructs=(AvailableConstruct(k2n, "databank"),),
+        excluded_reuse=("K2N",),
+    )
+    graph = plan(inp)
+    node_muts = {n.node_id: set(n.mutations) for n in graph.nodes}
+    children = [s.child_key for s in graph.steps]
+    assert len(children) == len(set(children))
+    for step in graph.steps:
+        parent_muts = set() if step.parent_key is None else node_muts[step.parent_key]
+        assert node_muts[step.child_key] == parent_muts | set(step.mutations_added)
+        assert step.mutations_added
+    for target in graph.targets:
+        assert target.key in node_muts
+    assert all(w.code == "reuse_rejected" for w in graph.warnings)

@@ -222,9 +222,13 @@ def plan(inp: PlannerInput) -> PlanGraph:
     root_set = root.mutation_set
     targets: list[tuple[str, TargetVariant, frozenset[str]]] = []
     seen_keys: set[str] = set()
+    wt_targets: list[TargetVariant] = []
     for target in inp.targets:
         mutations = _sorted_mutations(set(target.mutations))
         if not mutations:
+            if target.label.upper() == "WT":
+                wt_targets.append(TargetVariant(label=target.label, mutations=(), note=target.note))
+                continue
             msg = f"target {target.label!r} is identical to the root (empty mutation list)"
             raise ValueError(msg)
         key = _target_key(mutations)
@@ -248,6 +252,9 @@ def plan(inp: PlannerInput) -> PlanGraph:
     target_sets = {key: tset for key, _t, tset in targets}
     target_labels = {key: (inp.label_prefix + (t.label or key)) for key, t, _tset in targets}
     overrides_for = {key: t.codon_overrides for key, t, _tset in targets}
+    if wt_targets:
+        target_sets[""] = frozenset()
+        target_labels[""] = inp.label_prefix + wt_targets[0].label
 
     excluded_warnings: list[PlanWarning] = []
     reuse_candidates: dict[str, AvailableConstruct] = {}
@@ -333,6 +340,16 @@ def plan(inp: PlannerInput) -> PlanGraph:
 
     # Build shared intermediates in order (each from its best available parent).
     for key, subset in shared:
+        relevant = [overrides_for[tkey] for tkey, tset in unsolved.items() if subset <= tset]
+        merged_overrides: dict[int, str] = {}
+        conflicting = False
+        for overrides in relevant:
+            for position, codon in (overrides or {}).items():
+                if position in merged_overrides and merged_overrides[position] != codon:
+                    conflicting = True
+                merged_overrides[position] = codon
+        if conflicting:
+            continue
         parent_key = _pick_parent(subset, available_parents)
         parent_set = root_set if parent_key is None else available_parents[parent_key][0]
         added = _sorted_mutations(set(subset) - set(parent_set))
@@ -343,7 +360,7 @@ def plan(inp: PlannerInput) -> PlanGraph:
             added,
             kind="intermediate",
             label=key,
-            overrides=None,
+            overrides=merged_overrides or None,
         )
         available_parents[key] = (subset, "intermediate")
 
@@ -484,7 +501,7 @@ def plan(inp: PlannerInput) -> PlanGraph:
         )
         for key in sorted(referenced, key=natural_sort_key)
     )
-    target_refs = tuple(
+    target_ref_list = [
         VariantRef(
             key=key,
             label=target_labels[key],
@@ -493,7 +510,12 @@ def plan(inp: PlannerInput) -> PlanGraph:
             source="reuse" if key in satisfied else "planned",
         )
         for key, _target, tset in targets
-    )
+    ]
+    if wt_targets:
+        target_ref_list.insert(
+            0, VariantRef(key="", label=target_labels[""], mutations=(), status="achieved", source="root")
+        )
+    target_refs = tuple(target_ref_list)
     estimated_rounds = max((s.round_number for s in ordered_steps), default=0)
     return PlanGraph(
         root=root,

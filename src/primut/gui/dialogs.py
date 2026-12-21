@@ -319,6 +319,14 @@ class RePlanDialog(QDialog):
                 continue
             mutations = tuple(m.strip() for m in variant.mutations.split(",") if m.strip())
             targets.append(TargetVariant(label=variant.label, mutations=mutations))
+        if not targets and plan.description:
+            # Pre-Phase-4 drafts kept the mutation wish-list in the description.
+            from primut.planning.mutations import parse_target_list
+
+            try:
+                targets = parse_target_list(plan.description)
+            except ValueError:
+                targets = []
         stored = json.loads(plan.settings_json or "{}")
         settings = PrimerSettings.from_dict(stored.get("primer_settings", {}))
         mode_value = stored.get("mode", "standard")

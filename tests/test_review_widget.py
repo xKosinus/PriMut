@@ -123,3 +123,14 @@ def test_review_widget_replan_emits_graph_changed(qapp) -> None:
     w.graphChanged.connect(lambda: got.append(1))
     w.replan()
     assert got == [1]
+
+
+def test_review_widget_set_plan_inputs_preserves_excluded_reuse(qapp) -> None:
+    w, _ = _build(qapp)
+    w.replan()
+    w._reuse_checks["K2N"].setChecked(True)
+    assert "K2N" in w.excluded_reuse()
+    # A refresh of the same inputs (as the wizard does on Finish) must not drop the tick.
+    plasmid, cds, targets, available, settings, mode, _graph = _inputs()
+    w.set_plan_inputs(plasmid, cds, targets, available, settings, mode, "", ())
+    assert "K2N" in w.excluded_reuse()

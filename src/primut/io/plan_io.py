@@ -271,7 +271,14 @@ def _replace_targets(session: Session, plan_id: int, target_variant_ids: list[in
     session.flush()
 
 
-def _write_graph_rows(session: Session, version_id: int, plan: MutagenesisPlan, graph: Any) -> dict[str, int]:
+def _write_graph_rows(
+    session: Session,
+    version_id: int,
+    plan: MutagenesisPlan,
+    graph: Any,
+    *,
+    replace_targets: bool = True,
+) -> dict[str, int]:
     """Write a graph's variants, targets, and steps onto a version (in the open session)."""
     from primut.planning.primer_design import StepPrimerResult, step_primers_to_json
 
@@ -281,7 +288,9 @@ def _write_graph_rows(session: Session, version_id: int, plan: MutagenesisPlan, 
             continue
         variant_ids[node.node_id] = _upsert_variant(session, plan, node, graph.label_prefix)
     target_ids = [variant_ids[t.key] for t in graph.targets if t.key in variant_ids]
-    _replace_targets(session, plan.id or 0, target_ids)
+    if replace_targets:
+        _replace_targets(session, plan.id or 0, target_ids)
+
     existing_steps = session.exec(select(PlanStep).where(PlanStep.plan_version_id == version_id)).all()
     for row in existing_steps:
         session.delete(row)
@@ -383,8 +392,18 @@ def save_plan_graph(
             session.add(version)
             session.flush()
             plan.current_version = version.version
+        if plan.status != "draft":
+            existing_sets: set[str] = set()
+            for target_row in session.exec(select(PlanTarget).where(PlanTarget.plan_id == plan_id)).all():
+                variant = session.get(Variant, target_row.variant_id)
+                if variant is not None:
+                    existing_sets.add(canonical_mutations(variant.mutations))
+            new_sets = {canonical_mutations(list(t.mutations)) for t in graph.targets}
+            if existing_sets != new_sets:
+                msg = "changing a plan's target set requires a branch or a new plan"
+                raise ValueError(msg)
         version_id = version.id or 0
-        _write_graph_rows(session, version_id, plan, graph)
+        _write_graph_rows(session, version_id, plan, graph, replace_targets=plan.status == "draft")
         _store_settings(plan, settings_json, graph)
         if description is not None:
             plan.description = description

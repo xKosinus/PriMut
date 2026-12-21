@@ -42,6 +42,7 @@ class PrimerWindow:
     flank_bases: int
     window_start: int
     reverse: bool = False
+    circular: bool = False
 
 
 @dataclass(frozen=True)
@@ -94,8 +95,15 @@ def _cut_window(sequence: str, cds: CDSRef, topology: str, flank: int) -> Primer
             flank_bases=flank_bases,
             window_start=window_start,
             reverse=True,
+            circular=topology == "circular",
         )
-    return PrimerWindow(sequence=window_seq, flank_bases=flank_bases, window_start=window_start, reverse=False)
+    return PrimerWindow(
+        sequence=window_seq,
+        flank_bases=flank_bases,
+        window_start=window_start,
+        reverse=False,
+        circular=topology == "circular",
+    )
 
 
 def extract_window(plasmid: PlasmidRef, cds: CDSRef, flank: int = 30) -> PrimerWindow:
@@ -124,9 +132,23 @@ def window_from_sequence(sequence: str, cds: CDSRef, topology: str, flank: int =
 
 
 def _to_plasmid_coords(window: PrimerWindow, start: int, end: int, plasmid_length: int) -> tuple[int, int]:
-    """Map a half-open window interval to plasmid coordinates."""
+    """
+    Map a half-open window interval to plasmid coordinates.
+
+    Reverse-strand windows map by mirroring around the window's physical span
+    ``[window_start, window_start + len(window.sequence))``; circular windows
+    wrap modulo the plasmid length (an interval crossing the origin is clipped
+    at the plasmid end).
+    """
     if window.reverse:
-        return plasmid_length - (window.window_start + end), plasmid_length - (window.window_start + start)
+        length = len(window.sequence)
+        p_start = window.window_start + length - end
+        p_end = window.window_start + length - start
+        return max(p_start, 0), min(p_end, plasmid_length)
+    if window.circular:
+        left = (window.window_start + start) % plasmid_length
+        right = left + (end - start)
+        return left, min(right, plasmid_length)
     return window.window_start + start, window.window_start + end
 
 
@@ -244,13 +266,22 @@ def design_step_primers(
                 codon_overrides=codon_overrides,
             )
         generator = PrimerGenerator(flank_size_bases=window.flank_bases)
-        primer_sets = generator.generate_primers(window_seq, list(step_mutations))
+        # Pre-apply the step's mutations with the codon overrides so the
+        # generator's template already carries the requested codons (its
+        # internal best-codon choice then keeps the original codon when valid).
+        pre_mutated = apply_mutations(
+            window_seq,
+            parsed_step,
+            window.flank_bases // 3,
+            codon_overrides=codon_overrides,
+        )
+        primer_sets = generator.generate_primers(pre_mutated, list(step_mutations))
         if not primer_sets:
             msg = "no primer sets designed"
             raise ValueError(msg)
         # Locate overlaps against the window with the step's mutations applied
         # progressively (the generator designs each set on the previous result).
-        mutated = window_seq
+        mutated = pre_mutated
         primers: list[PrimerPair] = []
         applied: list[str] = []
         for primer_set in primer_sets:
