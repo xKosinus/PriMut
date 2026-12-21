@@ -45,6 +45,8 @@ class PlanDetailPage(ScrollableFrame):
         self._plan_id: int | None = None
         self._graph: PlanGraph | None = None
         self._replan_dialog: Any = None
+        self._outcome_dialog: Any = None
+        self._round_step_ids: list[int] = []
         self._build()
         self._show_empty()
 
@@ -104,11 +106,14 @@ class PlanDetailPage(ScrollableFrame):
 
         phase5 = QHBoxLayout()
         self._record_outcome_button = QPushButton("Record outcome…", self._overview_tab)
+        self._record_outcome_button.clicked.connect(self._on_record_outcome_clicked)
         self._branch_button = QPushButton("Branch…", self._overview_tab)
+        self._branch_button.setEnabled(False)
+        self._branch_button.setToolTip("Available in a later task")
         self._amend_button = QPushButton("Amend…", self._overview_tab)
+        self._amend_button.setEnabled(False)
+        self._amend_button.setToolTip("Available in a later task")
         for button in (self._record_outcome_button, self._branch_button, self._amend_button):
-            button.setEnabled(False)
-            button.setToolTip("Available in Phase 5")
             phase5.addWidget(button)
         phase5.addStretch(1)
         overview.addLayout(phase5)
@@ -130,9 +135,25 @@ class PlanDetailPage(ScrollableFrame):
         self._tabs.addTab(self._graph_tab, "Graph")
 
         # Rounds tab
-        self._rounds_table = QTableWidget(0, 6, self)
+        self._rounds_tab = QWidget(self)
+        rounds_layout = QVBoxLayout(self._rounds_tab)
+        rounds_header = QHBoxLayout()
+        self._rounds_status_label = QLabel(self._rounds_tab)
+        self._rounds_status_label.setProperty("role", "heading")
+        rounds_header.addWidget(self._rounds_status_label)
+        rounds_header.addStretch(1)
+        self._rounds_outcome_button = QPushButton("Record outcome…", self._rounds_tab)
+        self._rounds_outcome_button.setEnabled(False)
+        self._rounds_outcome_button.clicked.connect(self._on_rounds_outcome_clicked)
+        rounds_header.addWidget(self._rounds_outcome_button)
+        rounds_layout.addLayout(rounds_header)
+        self._rounds_table = QTableWidget(0, 6, self._rounds_tab)
         self._rounds_table.setHorizontalHeaderLabels(["Round", "Parent", "Child", "Mutations", "Primers", "Status"])
-        self._tabs.addTab(self._rounds_table, "Rounds")
+        self._rounds_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self._rounds_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self._rounds_table.itemSelectionChanged.connect(self._update_rounds_buttons)
+        rounds_layout.addWidget(self._rounds_table)
+        self._tabs.addTab(self._rounds_tab, "Rounds")
 
         # Variants tab
         self._variants_table = QTableWidget(0, 5, self)
@@ -199,8 +220,12 @@ class PlanDetailPage(ScrollableFrame):
             self._resume_button,
             self._abandon_button,
             self._archive_button,
+            self._record_outcome_button,
         ):
             button.setEnabled(False)
+        self._rounds_outcome_button.setEnabled(False)
+        self._rounds_status_label.setText("")
+        self._round_step_ids = []
         self._graph_placeholder.setVisible(True)
         self.graph_widget.setVisible(False)
         self._node_details.setText("")
@@ -273,16 +298,29 @@ class PlanDetailPage(ScrollableFrame):
             self.graph_widget.set_graph(graph)
             self._node_details.setText("Click a node in the graph to see its details.")
 
+        # Record outcome availability.
+        self._record_outcome_button.setEnabled(plan.status in ("active", "paused", "draft") and bool(steps))
+
         # Rounds tab
         if graph is not None:
             rows = summarise(graph).rows
+            current_steps = plan_io.current_version_steps(engine, plan_id)
+            self._round_step_ids = [s.id or 0 for s in current_steps]
             self._rounds_table.setRowCount(len(rows))
             for row_index, row in enumerate(rows):
                 values = [str(row.round_number), row.parent, row.child, row.mutations, row.primers, row.status]
                 for col, value in enumerate(values):
                     self._rounds_table.setItem(row_index, col, QTableWidgetItem(value))
+            from primut.planning.outcomes import round_status
+
+            status = round_status([s.status for s in current_steps])
+            self._rounds_status_label.setText(f"Round status: {status}")
+            self._update_rounds_buttons()
         else:
+            self._round_step_ids = []
+            self._rounds_status_label.setText("")
             self._rounds_table.setRowCount(0)
+            self._rounds_outcome_button.setEnabled(False)
 
         # Variants tab
         target_rows = plan_io.list_targets(engine, plan_id)
@@ -311,6 +349,39 @@ class PlanDetailPage(ScrollableFrame):
         self.planChanged.emit(plan_id)
 
     # --------------------------------------------------------------- actions
+
+    def _update_rounds_buttons(self) -> None:
+        """Enable the Rounds record-outcome button only when a row is selected."""
+        self._rounds_outcome_button.setEnabled(self._rounds_table.currentRow() >= 0 and bool(self._round_step_ids))
+
+    def _open_outcome_dialog(self, step_id: int) -> None:
+        """Open the outcome dialog for ``step_id`` and reload on accept."""
+        if self._plan_id is None:
+            return
+        from primut.gui.dialogs import OutcomeDialog
+
+        dialog = OutcomeDialog(self._app, self._plan_id, step_id, self)
+        self._outcome_dialog = dialog
+        dialog.accepted.connect(lambda: self.show_plan(self._plan_id) if self._plan_id is not None else None)
+        dialog.show()
+
+    def _on_record_outcome_clicked(self) -> None:
+        """Open the outcome dialog for the first step needing an outcome."""
+        if self._plan_id is None:
+            return
+        engine = self._app.engine
+        steps = plan_io.current_version_steps(engine, self._plan_id)
+        if not steps:
+            return
+        target = next((s for s in steps if s.status in ("planned", "running", "failed", "partial")), steps[0])
+        if target.id is not None:
+            self._open_outcome_dialog(target.id)
+
+    def _on_rounds_outcome_clicked(self) -> None:
+        """Open the outcome dialog for the Rounds tab's selected row."""
+        row = self._rounds_table.currentRow()
+        if 0 <= row < len(self._round_step_ids) and self._round_step_ids[row]:
+            self._open_outcome_dialog(self._round_step_ids[row])
 
     def _on_node_selected(self, node_id: str) -> None:
         """Show details for the clicked graph node."""

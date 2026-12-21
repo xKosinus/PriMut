@@ -154,9 +154,10 @@ def test_lifecycle_buttons_change_status(app_instance, qapp) -> None:
     page._activate_button.click()
     refreshed = plan_io.get_plan(app_instance.engine, plan.id)
     assert refreshed is not None and refreshed.status == "active"
-    # Phase 5 placeholder actions are disabled with a tooltip.
-    assert page._record_outcome_button.isEnabled() is False
-    assert "Phase 5" in page._record_outcome_button.toolTip()
+    # Record outcome is live for the active plan; Branch/Amend remain placeholders.
+    assert page._record_outcome_button.isEnabled() is True
+    assert page._branch_button.isEnabled() is False
+    assert page._amend_button.isEnabled() is False
 
 
 def test_dashboard_open_button_calls_open_plan(app_instance, qapp, monkeypatch) -> None:

@@ -13,11 +13,14 @@ from typing import Any
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
@@ -368,3 +371,131 @@ class RePlanDialog(QDialog):
         )
         self.accept()
         return version
+
+
+class OutcomeDialog(QDialog):
+    """Record the outcome of one plan step (per-mutation, verification, salvage)."""
+
+    def __init__(self, app: Any, plan_id: int, step_id: int, parent: Any = None) -> None:
+        """Load the step, build the form, and prefill from the latest outcome if any."""
+        super().__init__(parent)
+        self._app = app
+        self._plan_id = plan_id
+        self._step_id = step_id
+        self.setWindowTitle("Record outcome")
+        self.resize(520, 460)
+        from primut.io import plan_io
+
+        engine = app.engine
+        self._step = plan_io.get_step(engine, step_id)
+        self._error_label = QLabel(self)
+        self._error_label.setStyleSheet("color: crimson;")
+        self._outcome_combo = QComboBox(self)
+        for value in ("achieved", "partial", "failed", "skipped"):
+            self._outcome_combo.addItem(value, value)
+        self._outcome_combo.setCurrentIndex(0)
+        form = QFormLayout()
+        form.addRow("Outcome", self._outcome_combo)
+        self._mutations_box = QVBoxLayout()
+        self._mutation_checks: dict[str, QCheckBox] = {}
+        intended: list[str] = []
+        if self._step is not None and self._step.mutations_added:
+            intended = [m.strip() for m in self._step.mutations_added.split(",") if m.strip()]
+        for mutation in intended:
+            check = QCheckBox(f"{mutation} present", self)
+            check.toggled.connect(self._refresh_salvage_state)
+            self._mutation_checks[mutation] = check
+            self._mutations_box.addWidget(check)
+        self._unexpected_edit = QLineEdit(self)
+        self._unexpected_edit.setPlaceholderText("Unexpected mutations found (comma-separated)")
+        self._verified_check = QCheckBox("Sequence-verified", self)
+        self._clone_edit = QLineEdit(self)
+        self._note_edit = QLineEdit(self)
+        self._salvage_check = QCheckBox("Create salvage construct", self)
+        self._salvage_label_edit = QLineEdit(self)
+        self._salvage_label_edit.setPlaceholderText("Optional salvage label")
+        form.addRow("Observed mutations", self._mutations_box)
+        form.addRow("Unexpected", self._unexpected_edit)
+        form.addRow("Verification", self._verified_check)
+        form.addRow("Clone label", self._clone_edit)
+        form.addRow("Note", self._note_edit)
+        form.addRow("Salvage", self._salvage_check)
+        form.addRow("Salvage label", self._salvage_label_edit)
+
+        buttons = QDialogButtonBox(self)
+        save_button = buttons.addButton("Save", QDialogButtonBox.ButtonRole.AcceptRole)
+        buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
+        save_button.clicked.connect(self._on_save_clicked)
+        buttons.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addWidget(self._error_label)
+        layout.addWidget(buttons)
+
+        self._outcome_combo.currentIndexChanged.connect(self._refresh_salvage_state)
+        self._verified_check.toggled.connect(self._refresh_salvage_state)
+        self._unexpected_edit.textChanged.connect(self._refresh_salvage_state)
+        self._prefill()
+        self._refresh_salvage_state()
+
+    def _prefill(self) -> None:
+        """Prefill the form from the latest recorded outcome, if any."""
+        from primut.io import plan_io
+
+        if self._step is None:
+            return
+        existing = plan_io.get_outcome(self._app.engine, self._step_id)
+        if existing is None:
+            return
+        index = self._outcome_combo.findData(existing.outcome)
+        if index >= 0:
+            self._outcome_combo.setCurrentIndex(index)
+        observed = [m.strip() for m in (existing.observed_mutations or "").split(",") if m.strip()]
+        for mutation, check in self._mutation_checks.items():
+            check.setChecked(mutation in observed)
+        self._unexpected_edit.setText(existing.unexpected_mutations or "")
+        self._verified_check.setChecked(bool(existing.sequence_verified))
+        self._clone_edit.setText(existing.clone_label or "")
+
+    def outcome(self) -> str:
+        """Return the selected outcome value."""
+        return str(self._outcome_combo.currentData())
+
+    def present_mutations(self) -> list[str]:
+        """Return the intended mutations ticked as present."""
+        return [mutation for mutation, check in self._mutation_checks.items() if check.isChecked()]
+
+    def _refresh_salvage_state(self, *_args: Any) -> None:
+        """Enable the salvage checkbox only for a sequenced partial with observations."""
+        has_observed = bool(self.present_mutations() or self._unexpected_edit.text().strip())
+        enabled = self.outcome() == "partial" and self._verified_check.isChecked() and has_observed
+        self._salvage_check.setEnabled(enabled)
+        if not enabled:
+            self._salvage_check.setChecked(False)
+
+    def _on_save_clicked(self) -> None:
+        """Save the outcome via the Save button."""
+        self.save()
+
+    def save(self) -> tuple[Any, Any, Any] | None:
+        """Record the outcome; shows an error and returns ``None`` on validation failure."""
+        from primut.io import plan_io
+
+        try:
+            result = plan_io.record_outcome_and_apply(
+                self._app.engine,
+                self._step_id,
+                outcome=self.outcome(),
+                observed_mutations=",".join(self.present_mutations()),
+                unexpected_mutations=self._unexpected_edit.text(),
+                sequence_verified=self._verified_check.isChecked(),
+                clone_label=self._clone_edit.text().strip(),
+                note=self._note_edit.text().strip(),
+                create_salvage=self._salvage_check.isEnabled() and self._salvage_check.isChecked(),
+                salvage_label=self._salvage_label_edit.text().strip(),
+            )
+        except ValueError as error:
+            self._error_label.setText(str(error))
+            return None
+        self.accept()
+        return result
