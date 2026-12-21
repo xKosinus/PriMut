@@ -15,6 +15,7 @@ from primut.gui.pages.editor_page import EditorPage
 from primut.gui.pages.input_page import InputPage
 from primut.gui.pages.mutation_extractor_page import MutationExtractorPage
 from primut.gui.pages.mutation_failure_page import MutationFailurePage
+from primut.gui.pages.plan_detail_page import PlanDetailPage
 from primut.gui.pages.primer_page import PrimerPage
 from primut.gui.pages.protocol_page import ProtocolPage
 from primut.gui.pages.selection_page import SelectionPage
@@ -30,6 +31,7 @@ __all__ = [
     "InputPage",
     "MutationExtractorPage",
     "MutationFailurePage",
+    "PlanDetailPage",
     "PrimerPage",
     "ProtocolPage",
     "SelectionPage",

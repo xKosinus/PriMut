@@ -1,0 +1,346 @@
+"""
+Plan detail page: six tabs (Overview, Graph, Rounds, Variants, History, Export).
+
+The page shows an interactive graph and plan lifecycle / re-plan actions.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from primut.gui.pages.review_widget import GraphSvgWidget
+from primut.gui.widgets import ScrollableFrame
+from primut.io import note_io, plan_io, plasmid_io, variant_io
+from primut.planning.model import PlanGraph
+from primut.planning.review import summarise
+
+if TYPE_CHECKING:
+    from primut.gui.app import MutagenesisApp
+
+_TAB_NAMES = ("Overview", "Graph", "Rounds", "Variants", "History", "Export")
+
+
+class PlanDetailPage(ScrollableFrame):
+    """Detail view for one plan: status, graph, rounds, variants, history, export."""
+
+    planChanged = Signal(int)
+    """Emitted with the plan id after the page reloads or changes plan state."""
+
+    def __init__(self, parent: QWidget, app: MutagenesisApp) -> None:
+        """Create an empty plan detail page."""
+        super().__init__(parent)
+        self._app = app
+        self._plan_id: int | None = None
+        self._graph: PlanGraph | None = None
+        self._replan_dialog: Any = None
+        self._build()
+        self._show_empty()
+
+    # ---------------------------------------------------------------- layout
+
+    def _build(self) -> None:
+        """Build the tab widget and the six tabs."""
+        palette = self._app.active_palette
+        self._tabs = QTabWidget(self)
+        self.layout().addWidget(self._tabs)
+
+        # Overview tab
+        self._overview_tab = QWidget(self)
+        overview = QVBoxLayout(self._overview_tab)
+        self._overview_status = QLabel(self._overview_tab)
+        self._overview_status.setProperty("role", "heading")
+        self._overview_status.setStyleSheet(f"color: {palette.fg};")
+        self._overview_progress = QLabel(self._overview_tab)
+        self._overview_progress.setWordWrap(True)
+        self._overview_inputs = QLabel(self._overview_tab)
+        self._overview_inputs.setWordWrap(True)
+        self._overview_inputs.setStyleSheet(f"color: {palette.fg_secondary};")
+        self._overview_description = QLabel(self._overview_tab)
+        self._overview_description.setWordWrap(True)
+        self._notes_label = QLabel(self._overview_tab)
+        self._notes_label.setWordWrap(True)
+        overview.addWidget(self._overview_status)
+        overview.addWidget(self._overview_progress)
+        overview.addWidget(self._overview_inputs)
+        overview.addWidget(self._overview_description)
+        overview.addWidget(self._notes_label)
+
+        actions = QHBoxLayout()
+        self._replan_button = QPushButton("Re-plan", self._overview_tab)
+        self._replan_button.clicked.connect(self._open_replan)
+        self._activate_button = QPushButton("Activate", self._overview_tab)
+        self._activate_button.clicked.connect(lambda: self._set_status("active"))
+        self._pause_button = QPushButton("Pause", self._overview_tab)
+        self._pause_button.clicked.connect(lambda: self._set_status("paused"))
+        self._resume_button = QPushButton("Resume", self._overview_tab)
+        self._resume_button.clicked.connect(lambda: self._set_status("active"))
+        self._abandon_button = QPushButton("Abandon", self._overview_tab)
+        self._abandon_button.clicked.connect(lambda: self._set_status("abandoned"))
+        self._archive_button = QPushButton("Archive", self._overview_tab)
+        self._archive_button.clicked.connect(lambda: self._set_status("archived"))
+        for button in (
+            self._replan_button,
+            self._activate_button,
+            self._pause_button,
+            self._resume_button,
+            self._abandon_button,
+            self._archive_button,
+        ):
+            actions.addWidget(button)
+        actions.addStretch(1)
+        overview.addLayout(actions)
+
+        phase5 = QHBoxLayout()
+        self._record_outcome_button = QPushButton("Record outcome…", self._overview_tab)
+        self._branch_button = QPushButton("Branch…", self._overview_tab)
+        self._amend_button = QPushButton("Amend…", self._overview_tab)
+        for button in (self._record_outcome_button, self._branch_button, self._amend_button):
+            button.setEnabled(False)
+            button.setToolTip("Available in Phase 5")
+            phase5.addWidget(button)
+        phase5.addStretch(1)
+        overview.addLayout(phase5)
+        overview.addStretch(1)
+        self._tabs.addTab(self._overview_tab, "Overview")
+
+        # Graph tab
+        self._graph_tab = QWidget(self)
+        graph_layout = QVBoxLayout(self._graph_tab)
+        self.graph_widget = GraphSvgWidget(palette, self._graph_tab)
+        self.graph_widget.nodeSelected.connect(self._on_node_selected)
+        self._graph_placeholder = QLabel("Not planned yet — use Re-plan to design the build graph.", self._graph_tab)
+        self._graph_placeholder.setWordWrap(True)
+        self._node_details = QLabel(self._graph_tab)
+        self._node_details.setWordWrap(True)
+        graph_layout.addWidget(self._graph_placeholder)
+        graph_layout.addWidget(self.graph_widget, stretch=1)
+        graph_layout.addWidget(self._node_details)
+        self._tabs.addTab(self._graph_tab, "Graph")
+
+        # Rounds tab
+        self._rounds_table = QTableWidget(0, 6, self)
+        self._rounds_table.setHorizontalHeaderLabels(["Round", "Parent", "Child", "Mutations", "Primers", "Status"])
+        self._tabs.addTab(self._rounds_table, "Rounds")
+
+        # Variants tab
+        self._variants_table = QTableWidget(0, 5, self)
+        self._variants_table.setHorizontalHeaderLabels(["Label", "Mutations", "Status", "Verification", "Source"])
+        self._tabs.addTab(self._variants_table, "Variants")
+
+        # History tab
+        self._history_tab = QWidget(self)
+        history = QVBoxLayout(self._history_tab)
+        self._history_label = QLabel(self._history_tab)
+        self._history_label.setWordWrap(True)
+        history.addWidget(self._history_label)
+        history.addStretch(1)
+        self._tabs.addTab(self._history_tab, "History")
+
+        # Export tab
+        self._export_label = QLabel("Export arrives in Phase 6.", self)
+        self._tabs.addTab(self._export_label, "Export")
+
+    # -------------------------------------------------------------- readback
+
+    @property
+    def tabs(self) -> QTabWidget:
+        """Return the tab widget."""
+        return self._tabs
+
+    @property
+    def plan_id(self) -> int | None:
+        """Return the plan currently shown (or ``None``)."""
+        return self._plan_id
+
+    def tab_names(self) -> list[str]:
+        """Return the tab names in order."""
+        return [self._tabs.tabText(i) for i in range(self._tabs.count())]
+
+    def current_tab(self) -> int:
+        """Return the index of the active tab."""
+        return self._tabs.currentIndex()
+
+    def set_tab(self, name: str) -> None:
+        """Activate the tab with the given name."""
+        for index in range(self._tabs.count()):
+            if self._tabs.tabText(index) == name:
+                self._tabs.setCurrentIndex(index)
+                return
+
+    def selected_node(self) -> str | None:
+        """Return the id of the graph node the user last clicked."""
+        return self.graph_widget.selected_node
+
+    # ------------------------------------------------------------------ load
+
+    def _show_empty(self) -> None:
+        """Show the placeholder state when no plan is loaded."""
+        self._overview_status.setText("No plan selected")
+        self._overview_progress.setText("Open a plan from the Plans dashboard.")
+        self._overview_inputs.setText("")
+        self._overview_description.setText("")
+        self._notes_label.setText("")
+        for button in (
+            self._replan_button,
+            self._activate_button,
+            self._pause_button,
+            self._resume_button,
+            self._abandon_button,
+            self._archive_button,
+        ):
+            button.setEnabled(False)
+        self._graph_placeholder.setVisible(True)
+        self.graph_widget.setVisible(False)
+        self._node_details.setText("")
+        self._rounds_table.setRowCount(0)
+        self._variants_table.setRowCount(0)
+        self._history_label.setText("")
+
+    def show_plan(self, plan_id: int) -> None:
+        """
+        Load and display a plan.
+
+        :param plan_id: the plan id.
+        """
+        engine = self._app.engine
+        plan = plan_io.get_plan(engine, plan_id)
+        if plan is None:
+            self._show_empty()
+            return
+        self._plan_id = plan_id
+        graph = plan_io.load_plan_graph(engine, plan_id)
+        self._graph = graph
+        palette = self._app.active_palette
+
+        self._overview_status.setText(f"{plan.name} · {plan.status} · v{plan.current_version}")
+        self._overview_status.setStyleSheet(f"color: {palette.fg};")
+        done, total = plan_io.plan_targets_progress(engine, plan_id)
+        version = plan_io.get_version(engine, plan_id, plan.current_version)
+        steps = plan_io.list_steps(engine, version.id) if version is not None and version.id is not None else []
+        achieved_steps = sum(1 for step in steps if step.status == "achieved")
+        if total > 0:
+            progress_text = f"{done}/{total} targets · {achieved_steps}/{len(steps)} steps"
+        else:
+            progress_text = f"{achieved_steps}/{len(steps)} steps"
+        self._overview_progress.setText(progress_text)
+        plasmid = plasmid_io.get_plasmid(engine, plan.base_plasmid_id)
+        cds_rows = plasmid_io.list_cds(engine, plan.base_plasmid_id)
+        cds_row = next((row for row in cds_rows if row.id == plan.target_cds_id), None)
+        plasmid_name = plasmid.name if plasmid is not None else f"#{plan.base_plasmid_id}"
+        cds_name = cds_row.name if cds_row is not None else f"#{plan.target_cds_id}"
+        inputs_text = f"Base plasmid: {plasmid_name} · Target CDS: {cds_name} · Targets: {total}"
+        if graph is not None:
+            inputs_text += f" · Mode: {graph.steps[0].mode if graph.steps else 'standard'}"
+            if graph.label_prefix:
+                inputs_text += f" · Prefix: {graph.label_prefix}"
+        self._overview_inputs.setText(inputs_text)
+        self._overview_description.setText(plan.description or "")
+        notes = note_io.list_notes(engine, "plan", plan_id)
+        self._notes_label.setText(
+            "Notes:\n" + "\n".join(f"• {note.body}" for note in notes) if notes else "Notes: none"
+        )
+
+        # Lifecycle button visibility by status.
+        self._replan_button.setEnabled(True)
+        self._activate_button.setEnabled(plan.status == "draft")
+        self._pause_button.setEnabled(plan.status == "active")
+        self._resume_button.setEnabled(plan.status == "paused")
+        self._abandon_button.setEnabled(plan.status in ("draft", "active", "paused"))
+        self._archive_button.setEnabled(plan.status != "archived")
+
+        # Graph tab
+        if graph is None:
+            self._graph_placeholder.setText("Not planned yet — use Re-plan to design the build graph.")
+            self._graph_placeholder.setVisible(True)
+            self.graph_widget.setVisible(False)
+            self.graph_widget.set_graph(None)
+            self._node_details.setText("")
+        else:
+            self._graph_placeholder.setVisible(False)
+            self.graph_widget.setVisible(True)
+            self.graph_widget.set_graph(graph)
+            self._node_details.setText("Click a node in the graph to see its details.")
+
+        # Rounds tab
+        if graph is not None:
+            rows = summarise(graph).rows
+            self._rounds_table.setRowCount(len(rows))
+            for row_index, row in enumerate(rows):
+                values = [str(row.round_number), row.parent, row.child, row.mutations, row.primers, row.status]
+                for col, value in enumerate(values):
+                    self._rounds_table.setItem(row_index, col, QTableWidgetItem(value))
+        else:
+            self._rounds_table.setRowCount(0)
+
+        # Variants tab
+        target_rows = plan_io.list_targets(engine, plan_id)
+        self._variants_table.setRowCount(len(target_rows))
+        for row_index, target in enumerate(target_rows):
+            variant = variant_io.get_variant_by_id(engine, target.variant_id)
+            if variant is None:
+                values = [f"#{target.variant_id}", "", "", "", ""]
+            else:
+                values = [
+                    variant.label,
+                    variant.mutations,
+                    variant.status,
+                    variant.verification,
+                    variant.origin,
+                ]
+            for col, value in enumerate(values):
+                self._variants_table.setItem(row_index, col, QTableWidgetItem(value))
+
+        # History tab
+        versions = plan_io.list_versions(engine, plan_id)
+        version_lines = [f"v{v.version} ({v.reason}){' — ' + v.note if v.note else ''}" for v in versions]
+        history_text = "Versions:\n" + "\n".join(version_lines)
+        history_text += "\n\nAmendments, branches, and outcome events arrive in Phase 5."
+        self._history_label.setText(history_text)
+        self.planChanged.emit(plan_id)
+
+    # --------------------------------------------------------------- actions
+
+    def _on_node_selected(self, node_id: str) -> None:
+        """Show details for the clicked graph node."""
+        if self._graph is None:
+            return
+        node = next((n for n in self._graph.nodes if n.node_id == node_id), None)
+        if node is None:
+            return
+        mutations = ", ".join(node.mutations) if node.mutations else "—"
+        self._node_details.setText(
+            f"{node.label}\nMutations: {mutations}\nRound: {node.round_number}\nStatus: {node.status}"
+        )
+
+    def _set_status(self, status: str) -> None:
+        """Change the plan's lifecycle status and reload."""
+        if self._plan_id is None:
+            return
+        plan_io.update_plan_status(self._app.engine, self._plan_id, status)
+        self.show_plan(self._plan_id)
+
+    def _open_replan(self) -> None:
+        """Open the re-plan dialog for the current plan and reload on accept."""
+        if self._plan_id is None:
+            return
+        from primut.gui.dialogs import RePlanDialog
+
+        dialog = RePlanDialog(self._app, self._plan_id, self)
+        self._replan_dialog = dialog
+        dialog.accepted.connect(lambda: self.show_plan(self._plan_id) if self._plan_id is not None else None)
+        dialog.show()
+
+
+__all__: list[str] = ["PlanDetailPage"]

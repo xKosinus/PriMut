@@ -44,6 +44,7 @@ class MutagenesisApp(QMainWindow):
     #: (display name, page class name) for the sidebar navigation.
     NAVIGATION: tuple[tuple[str, str], ...] = (
         ("Dashboard", "DashboardPage"),
+        ("Plan", "PlanDetailPage"),
         ("Home", "SelectionPage"),
         ("User Input", "InputPage"),
         ("Variant Databank", "DatabankPage"),
@@ -244,7 +245,14 @@ class MutagenesisApp(QMainWindow):
         page = page_class(self, self)
         if page_class_name == "DashboardPage":
             page.newPlanRequested.connect(self.open_new_plan_wizard)
+            page.openPlanRequested.connect(lambda plan_id: self.open_plan(plan_id))
         return page
+
+    def open_plan(self, plan_id: int) -> None:
+        """Show the plan detail page for ``plan_id``."""
+        self.show_frame("PlanDetailPage")
+        page: Any = self._page("PlanDetailPage")
+        page.show_plan(plan_id)
 
     # ------------------------------------------------------------------
     # Databank access (shared SQLModel engine)
