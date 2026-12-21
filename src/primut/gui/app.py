@@ -155,16 +155,20 @@ class MutagenesisApp(QMainWindow):
         )
         self.setStatusBar(self._status_bar)
 
-    def startup(self) -> None:
+    def startup(self) -> str:
         """
         Show the dashboard and open the New Plan wizard when no plan exists.
 
         This replaces the retired static home page: a first-time user is taken
         straight into the wizard, while a returning user lands on the dashboard.
+
+        :return: ``"wizard"`` when the wizard was opened, else ``"dashboard"``.
         """
         self.show_frame("DashboardPage")
         if not plan_io.list_plans(self.engine, limit=1):
             self.open_new_plan_wizard()
+            return "wizard"
+        return "dashboard"
 
     def open_new_plan_wizard(self) -> None:
         """Show the New Plan wizard and refresh the dashboard after a save."""
@@ -225,7 +229,10 @@ class MutagenesisApp(QMainWindow):
         """Import and instantiate a page class."""
         module = importlib.import_module("primut.gui.pages")
         page_class = getattr(module, page_class_name)
-        return page_class(self, self)
+        page = page_class(self, self)
+        if page_class_name == "DashboardPage":
+            page.newPlanRequested.connect(self.open_new_plan_wizard)
+        return page
 
     # ------------------------------------------------------------------
     # Databank access (shared SQLModel engine)
