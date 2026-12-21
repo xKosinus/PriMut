@@ -36,6 +36,7 @@ from primut.io.variant_io import canonical_mutations
 if TYPE_CHECKING:
     from sqlmodel import Session
 
+    from primut.planning.amend import RestartCandidate
     from primut.planning.model import AvailableConstruct, PlanGraph
 
 #: Lifecycle statuses a mutagenesis plan may be in.
@@ -657,6 +658,451 @@ def list_available_constructs(engine: Engine, *, base_plasmid_id: int, cds_id: i
             )
             result.append(AvailableConstruct(variant=ref, origin="databank"))
         return result
+
+
+def _canonical_list(mutations: str | list[str] | tuple[str, ...] | None) -> list[str]:
+    """Split a mutation string/list into a clean mutation list."""
+    if not mutations:
+        return []
+    if isinstance(mutations, str):
+        parts = mutations.replace(",", " ").split()
+    else:
+        parts = [str(m).replace(",", " ") for m in mutations]
+        parts = [piece for part in parts for piece in part.split()]
+    return list(dict.fromkeys(p.strip() for p in parts if p and p.strip()))
+
+
+def _derive_salvage_dna(
+    session: Session,
+    plan: MutagenesisPlan,
+    parent_variant: Variant | None,
+    mutations: list[str],
+) -> str:
+    """Return the DNA sequence for a salvage construct (parent dna or base plasmid + mutations)."""
+    from primut.core.mutation import apply_mutations, parse_mutation
+
+    if parent_variant is not None and parent_variant.dna:
+        base = parent_variant.dna
+        parent_mutations = _canonical_list(parent_variant.mutations)
+    else:
+        plasmid = session.get(Plasmid, plan.base_plasmid_id)
+        if plasmid is None:
+            msg = f"plasmid {plan.base_plasmid_id} not found"
+            raise ValueError(msg)
+        base = plasmid.sequence
+        parent_mutations = _canonical_list(parent_variant.mutations) if parent_variant is not None else []
+    applied = sorted(set(parent_mutations) | set(mutations), key=lambda m: parse_mutation(m)[1])
+    return apply_mutations(base, [parse_mutation(m) for m in applied], 0)
+
+
+def _create_salvage_in_session(
+    session: Session,
+    plan: MutagenesisPlan,
+    parent_variant: Variant | None,
+    mutations: list[str],
+    *,
+    label: str = "",
+    dna: str | None = None,
+    sequence_verified: bool = True,
+    clone_label: str = "",
+    step_id: int | None = None,
+) -> Variant:
+    """Create a salvage Variant row (and origin note) in the open session."""
+    from primut.io.plasmid_io import sequence_hash
+    from primut.planning.model import VariantRef
+
+    cleaned = _canonical_list(mutations)
+    if not cleaned:
+        msg = "salvage mutations must not be empty"
+        raise ValueError(msg)
+    canonical = canonical_mutations(cleaned)
+    parent_label = parent_variant.label if parent_variant is not None else "WT"
+    base_label = label.strip() or f"{parent_label}-salvage"
+    unique_label = _unique_label(session, base_label)
+    derived_dna = dna if dna is not None else _derive_salvage_dna(session, plan, parent_variant, cleaned)
+    variant = Variant(
+        label=unique_label,
+        mutations=canonical,
+        dna=derived_dna,
+        sequence_hash=sequence_hash(derived_dna),
+        status="salvage",
+        verification="sequenced" if sequence_verified else "none",
+        origin="salvage",
+        plasmid_id=plan.base_plasmid_id,
+        cds_id=plan.target_cds_id,
+    )
+    session.add(variant)
+    session.flush()
+    body = f"Salvage from step {step_id}: observed {canonical}" if step_id is not None else f"Salvage: {canonical}"
+    if clone_label:
+        body += f"; clone {clone_label}"
+    session.add(Note(subject_type="variant", subject_id=str(variant.id), body=body))
+    session.flush()
+    _ = VariantRef  # imported for type parity with other helpers
+    return variant
+
+
+def create_salvage(
+    engine: Engine,
+    *,
+    plan_id: int,
+    parent_variant_id: int | None,
+    mutations: list[str] | str | tuple[str, ...],
+    label: str = "",
+    dna: str | None = None,
+    sequence_verified: bool = True,
+    clone_label: str = "",
+    step_id: int | None = None,
+) -> Variant:
+    """
+    Create a salvage construct variant for a plan.
+
+    :param engine: the database engine.
+    :param plan_id: the plan id.
+    :param parent_variant_id: the parent variant id (or ``None`` for the base plasmid).
+    :param mutations: the confirmed mutation set.
+    :param label: optional label (default ``<parent>-salvage`` uniquified).
+    :param dna: optional explicit DNA sequence (derived when omitted).
+    :param sequence_verified: whether the clone was sequenced.
+    :param clone_label: optional physical clone label.
+    :param step_id: optional origin step id for the note.
+    :return: the new salvage :class:`Variant`.
+    :raises ValueError: if the plan is missing or mutations are empty.
+    """
+    with get_session(engine) as session:
+        plan = session.get(MutagenesisPlan, plan_id)
+        if plan is None:
+            msg = f"plan {plan_id} not found"
+            raise ValueError(msg)
+        parent = session.get(Variant, parent_variant_id) if parent_variant_id is not None else None
+        return _create_salvage_in_session(
+            session,
+            plan,
+            parent,
+            _canonical_list(mutations),
+            label=label,
+            dna=dna,
+            sequence_verified=sequence_verified,
+            clone_label=clone_label,
+            step_id=step_id,
+        )
+
+
+def record_outcome_and_apply(
+    engine: Engine,
+    step_id: int,
+    *,
+    outcome: str,
+    observed_mutations: str = "",
+    unexpected_mutations: str = "",
+    sequence_verified: bool = False,
+    clone_label: str = "",
+    recorded_by: str = "",
+    note: str = "",
+    create_salvage: bool = False,
+    salvage_label: str = "",
+) -> tuple[StepOutcome, Any, Variant | None]:
+    """
+    Record a step outcome and apply its effects in one transaction.
+
+    Updates the step status, the child variant's status/verification, optionally
+    creates a salvage construct, records an optional step note, and re-evaluates
+    plan completion.
+
+    :param engine: the database engine.
+    :param step_id: the step id.
+    :param outcome: ``achieved``, ``partial``, ``failed`` or ``skipped``.
+    :param observed_mutations: observed (present) mutation string.
+    :param unexpected_mutations: unexpected mutation string.
+    :param sequence_verified: whether the clone was sequenced.
+    :param clone_label: optional physical clone label.
+    :param recorded_by: author of the note.
+    :param note: optional step note body.
+    :param create_salvage: create a salvage construct from the salvage mutations.
+    :param salvage_label: optional salvage label.
+    :return: ``(outcome_row, outcome_result, salvage_variant_or_None)``.
+    :raises ValueError: for an old-version step, an archived plan, a non-writable
+        step, or an invalid outcome/observation.
+    """
+    from primut.planning.outcomes import OutcomeInput, evaluate_outcome
+
+    with get_session(engine) as session:
+        step = session.get(PlanStep, step_id)
+        if step is None:
+            msg = f"step {step_id} not found"
+            raise ValueError(msg)
+        version = session.get(PlanVersion, step.plan_version_id)
+        if version is None:
+            msg = f"plan version {step.plan_version_id} not found"
+            raise ValueError(msg)
+        plan = session.get(MutagenesisPlan, version.plan_id)
+        if plan is None:
+            msg = f"plan {version.plan_id} not found"
+            raise ValueError(msg)
+        current = session.exec(
+            select(PlanVersion).where(PlanVersion.plan_id == plan.id, PlanVersion.version == plan.current_version)
+        ).first()
+        if current is None or current.id != version.id:
+            msg = "step belongs to an older plan version; record the outcome on the current version"
+            raise ValueError(msg)
+        if plan.status == "archived":
+            msg = "archived plans cannot record outcomes"
+            raise ValueError(msg)
+        if step.status in _READ_ONLY_STEP_STATUSES:
+            msg = f"step {step_id} is {step.status} and no longer writable"
+            raise ValueError(msg)
+        result = evaluate_outcome(
+            OutcomeInput(
+                outcome=outcome,
+                intended=tuple(_canonical_list(step.mutations_added)),
+                observed=tuple(_canonical_list(observed_mutations)),
+                unexpected=tuple(_canonical_list(unexpected_mutations)),
+                sequence_verified=sequence_verified,
+            )
+        )
+        row = StepOutcome(
+            step_id=step_id,
+            outcome=outcome,
+            observed_mutations=canonical_mutations(_canonical_list(observed_mutations)),
+            unexpected_mutations=canonical_mutations(list(result.unexpected)),
+            sequence_verified=sequence_verified,
+            clone_label=clone_label,
+            recorded_by=recorded_by,
+        )
+        session.add(row)
+        step.status = result.step_status
+        step.modified_at = datetime.now()
+        session.add(step)
+        child = session.get(Variant, step.child_variant_id)
+        salvage_variant: Variant | None = None
+        if create_salvage:
+            if not result.salvage_mutations:
+                msg = "salvage construct requires a sequenced partial outcome with observed mutations"
+                raise ValueError(msg)
+            parent = session.get(Variant, step.parent_variant_id) if step.parent_variant_id is not None else None
+            salvage_variant = _create_salvage_in_session(
+                session,
+                plan,
+                parent,
+                list(result.salvage_mutations),
+                label=salvage_label,
+                sequence_verified=sequence_verified,
+                clone_label=clone_label,
+                step_id=step_id,
+            )
+        if child is not None:
+            child.status = result.child_status
+            child.verification = result.child_verification
+            child.modified_at = datetime.now()
+            session.add(child)
+        if note:
+            session.add(Note(subject_type="step", subject_id=str(step_id), body=note, author=recorded_by))
+        session.flush()
+        # Re-evaluate plan completion.
+        target_rows = session.exec(select(PlanTarget).where(PlanTarget.plan_id == plan.id)).all()
+        if target_rows:
+            all_done = True
+            for target in target_rows:
+                variant = session.get(Variant, target.variant_id)
+                if variant is None or not (
+                    variant.status in ("achieved", "verified") or variant.verification != "none"
+                ):
+                    all_done = False
+                    break
+            if all_done and plan.status != "completed":
+                plan.status = "completed"
+                plan.modified_at = datetime.now()
+                session.add(plan)
+            elif not all_done and plan.status == "completed":
+                plan.status = "active"
+                plan.modified_at = datetime.now()
+                session.add(plan)
+        session.flush()
+        return row, result, salvage_variant
+
+
+def list_step_outcomes(engine: Engine, plan_version_id: int) -> dict[int, StepOutcome]:
+    """
+    Return the latest outcome per step for a plan version.
+
+    :param engine: the database engine.
+    :param plan_version_id: the plan version id.
+    :return: mapping of step id -> latest :class:`StepOutcome`.
+    """
+    with get_session(engine) as session:
+        step_ids = list(session.exec(select(PlanStep.id).where(PlanStep.plan_version_id == plan_version_id)).all())
+        latest: dict[int, StepOutcome] = {}
+        for step_id in step_ids:
+            if step_id is None:
+                continue
+            row = session.exec(
+                select(StepOutcome)
+                .where(StepOutcome.step_id == step_id)
+                .order_by(cast("Column[int | None]", StepOutcome.id).desc())
+            ).first()
+            if row is not None:
+                latest[int(step_id)] = row
+        return latest
+
+
+def restart_candidates(engine: Engine, plan_id: int, failed_step_id: int) -> list[RestartCandidate]:
+    """
+    List restart-point candidates for amending a failed step.
+
+    :param engine: the database engine.
+    :param plan_id: the plan id.
+    :param failed_step_id: the failed/partial step id.
+    :return: the candidate list (unranked; see ``planning.amend.rank_restart_candidates``).
+    """
+    from primut.core.mutation import natural_sort_key, variant_key
+    from primut.planning.amend import RestartCandidate
+    from primut.planning.model import VariantRef
+
+    with get_session(engine) as session:
+        plan = session.get(MutagenesisPlan, plan_id)
+        if plan is None:
+            msg = f"plan {plan_id} not found"
+            raise ValueError(msg)
+        step = session.get(PlanStep, failed_step_id)
+        version = session.exec(
+            select(PlanVersion).where(PlanVersion.plan_id == plan_id, PlanVersion.version == plan.current_version)
+        ).first()
+        if version is None:
+            return []
+        steps = list(session.exec(select(PlanStep).where(PlanStep.plan_version_id == version.id)).all())
+        referenced_ids: set[int] = set()
+        for s in steps:
+            referenced_ids.add(s.child_variant_id)
+            if s.parent_variant_id is not None:
+                referenced_ids.add(s.parent_variant_id)
+        failed_ancestors = _ancestor_ids(step.parent_variant_id, steps) if step is not None else set()
+        candidates: list[RestartCandidate] = []
+
+        def add_variant(variant: Variant, *, external: bool = False) -> None:
+            mutations = tuple(_canonical_list(variant.mutations))
+            if not mutations:
+                return
+            candidates.append(
+                RestartCandidate(
+                    key=variant_key(list(mutations)),
+                    label=variant.label,
+                    mutations=mutations,
+                    status=variant.status,
+                    verification=variant.verification,
+                    origin=variant.origin,
+                    is_ancestor=variant.id in failed_ancestors,
+                    is_parent=step is not None and variant.id == step.parent_variant_id,
+                    external=external,
+                )
+            )
+
+        # Base plasmid (WT) last-ish (ranking handles order).
+        candidates.append(
+            RestartCandidate(
+                key="", label="WT (base plasmid)", mutations=(), status="achieved", verification="none", origin="root"
+            )
+        )
+        # Plan-referenced variants + plan salvage.
+        plan_variants: list[Variant] = []
+        for vid in sorted(referenced_ids, key=lambda v: v or 0):
+            variant = session.get(Variant, vid)
+            if variant is not None and variant.mutations:
+                plan_variants.append(variant)
+        seen_ids: set[int] = set()
+        for variant in plan_variants:
+            if variant.id in seen_ids:
+                continue
+            if step is not None and variant.id == step.child_variant_id:
+                # The failed step's child is not a restart candidate unless achieved/verified.
+                if not (variant.status in ("achieved", "verified") or variant.verification != "none"):
+                    continue
+            seen_ids.add(int(variant.id or 0))
+            add_variant(variant)
+        salvage_rows = list(
+            session.exec(
+                select(Variant).where(
+                    Variant.status == "salvage",
+                    (Variant.plasmid_id == plan.base_plasmid_id) | (Variant.cds_id == plan.target_cds_id),
+                )
+            ).all()
+        )
+        for variant in salvage_rows:
+            if variant.id in seen_ids:
+                continue
+            seen_ids.add(int(variant.id or 0))
+            add_variant(variant)
+        # Databank/external achieved/verified constructs of the same plasmid/CDS.
+        external_rows = list(
+            session.exec(
+                select(Variant).where(
+                    (Variant.status == "achieved") | (Variant.verification != "none"),
+                    (Variant.plasmid_id == plan.base_plasmid_id) | (Variant.cds_id == plan.target_cds_id),
+                )
+            ).all()
+        )
+        for variant in external_rows:
+            if variant.id in seen_ids:
+                continue
+            seen_ids.add(int(variant.id or 0))
+            add_variant(variant, external=True)
+        # Synthetic observed partial-clone candidate.
+        if step is not None:
+            latest = session.exec(
+                select(StepOutcome)
+                .where(StepOutcome.step_id == failed_step_id)
+                .order_by(cast("Column[int | None]", StepOutcome.id).desc())
+            ).first()
+            if latest is not None and latest.outcome == "partial" and latest.sequence_verified:
+                observed = tuple(
+                    sorted(
+                        _canonical_list(latest.observed_mutations) + _canonical_list(latest.unexpected_mutations),
+                        key=natural_sort_key,
+                    )
+                )
+                if observed:
+                    key = variant_key(list(observed))
+                    if not any(c.key == key and c.from_observed for c in candidates):
+                        candidates.append(
+                            RestartCandidate(
+                                key=key,
+                                label=f"salvage-from-step-{failed_step_id}",
+                                mutations=observed,
+                                status="salvage",
+                                verification="sequenced",
+                                origin="observed",
+                                from_observed=True,
+                            )
+                        )
+        _ = VariantRef
+        return candidates
+
+
+def _ancestor_ids(parent_id: int | None, steps: list[PlanStep]) -> set[int]:
+    """Return the set of variant ids that are ancestors of ``parent_id`` (including it)."""
+    result: set[int] = set()
+    by_child = {s.child_variant_id: s for s in steps}
+    current = parent_id
+    while current is not None and current not in result:
+        result.add(int(current))
+        step = by_child.get(current)
+        current = step.parent_variant_id if step is not None else None
+    return result
+
+
+def _descendant_ids(child_id: int, steps: list[PlanStep]) -> set[int]:
+    """Return the set of variant ids produced below ``child_id`` (including it)."""
+    by_parent: dict[int | None, list[PlanStep]] = {}
+    for s in steps:
+        by_parent.setdefault(s.parent_variant_id, []).append(s)
+    result: set[int] = {int(child_id)}
+    stack = [child_id]
+    while stack:
+        current = stack.pop()
+        for step in by_parent.get(current, []):
+            if step.child_variant_id not in result:
+                result.add(int(step.child_variant_id))
+                stack.append(step.child_variant_id)
+    return result
 
 
 def activate_plan(engine: Engine, plan_id: int) -> MutagenesisPlan | None:
