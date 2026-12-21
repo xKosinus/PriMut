@@ -28,7 +28,19 @@ def test_dashboard_shows_a_created_plan(qapp, app_instance) -> None:
     assert len(rows) == 1
     assert rows[0]["name"] == "Demo"
     assert rows[0]["status"] == "draft"
+    assert rows[0]["updated"]
+    assert rows[0]["progress"] == (rows[0]["achieved"], rows[0]["total"])
     assert page.empty_visible() is False
+
+
+def test_dashboard_highlights_most_recent_plan(qapp, app_instance) -> None:
+    _create_plan(app_instance.engine, "Older")
+    _create_plan(app_instance.engine, "Newer")
+    page = app_instance._page("DashboardPage")
+    page.refresh()
+    rows = page.plan_rows()
+    assert [row["name"] for row in rows] == ["Newer", "Older"]
+    assert [row["highlighted"] for row in rows] == [True, False]
 
 
 def test_dashboard_is_the_startup_page(qapp, app_instance) -> None:

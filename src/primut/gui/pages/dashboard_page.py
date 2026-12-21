@@ -119,27 +119,38 @@ class DashboardPage(ScrollableFrame):
             widget = item.widget() if item is not None else None
             if widget is not None:
                 widget.deleteLater()
-        for plan in plans:
+        for index, plan in enumerate(plans):
             achieved, total = plan_progress(self._app.engine, plan)
+            updated = plan.modified_at or plan.created_at
+            highlighted = index == 0
             self._rows.append(
                 {
                     "id": plan.id,
                     "name": plan.name,
                     "status": plan.status,
+                    "updated": updated.isoformat() if updated is not None else "",
                     "achieved": achieved,
                     "total": total,
+                    "progress": (achieved, total),
+                    "highlighted": highlighted,
                 }
             )
             if plan.id is not None:
-                self._cards_layout.addWidget(self._build_card(plan.name, plan.status, achieved, total, plan.id))
+                self._cards_layout.addWidget(
+                    self._build_card(plan.name, plan.status, achieved, total, plan.id, highlighted=highlighted)
+                )
         self._empty.setVisible(not plans)
         self._cards.setVisible(bool(plans))
 
-    def _build_card(self, name: str, status: str, achieved: int, total: int, plan_id: int) -> QWidget:
-        """Return one plan card widget."""
+    def _build_card(
+        self, name: str, status: str, achieved: int, total: int, plan_id: int, *, highlighted: bool = False
+    ) -> QWidget:
+        """Return one plan card widget, accent-bordered when it is the most recent plan."""
         palette = self._app.active_palette
         card = QFrame()
-        card.setStyleSheet(f"QFrame {{ border: 1px solid {palette.border}; border-radius: 8px; padding: 10px; }}")
+        card.setProperty("highlighted", highlighted)
+        border = palette.accent if highlighted else palette.border
+        card.setStyleSheet(f"QFrame {{ border: 2px solid {border}; border-radius: 8px; padding: 10px; }}")
         row = QHBoxLayout(card)
 
         text = QVBoxLayout()
