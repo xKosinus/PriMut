@@ -10,5 +10,6 @@ SQLModel rows.
 from __future__ import annotations
 
 from primut.planning.model import PlanGraph, PlannerInput
+from primut.planning.planner import plan
 
-__all__ = ["PlanGraph", "PlannerInput"]
+__all__ = ["PlanGraph", "PlannerInput", "plan"]

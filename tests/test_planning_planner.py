@@ -1,0 +1,194 @@
+"""Tests for the pure deterministic planner."""
+
+from __future__ import annotations
+
+import pytest
+
+FLANK = "AGCTAGCTAGCTAGCTAGCTAGCTAGCTAG"
+#: 9 codons: M K L M R V E S *  (positions: K2, M4, R5, V6, E7, S8)
+CDS = "ATGAAACTTATGCGAGTTGAGAGCTAA"
+PLASMID_SEQ = FLANK + CDS + FLANK
+CDS_START = 30
+CDS_END = 30 + len(CDS)
+
+
+def _plasmid(seq: str = PLASMID_SEQ):
+    from primut.io.plasmid_io import sequence_hash
+    from primut.planning.model import PlasmidRef
+
+    return PlasmidRef("p", "pET", seq, "linear", 1, sequence_hash(seq))
+
+
+def _cds(seq_length: int = 27, start: int = CDS_START):
+    from primut.planning.model import CDSRef
+
+    return CDSRef("gfp", start, start + seq_length, 1, 2)
+
+
+def _input(targets: list[tuple[str, ...]], **kwargs):
+    from primut.planning.model import PlannerInput, TargetVariant
+
+    target_variants = tuple(TargetVariant(label="", mutations=t) for t in targets)
+    kwargs.setdefault("base_plasmid", _plasmid())
+    kwargs.setdefault("target_cds", _cds())
+    return PlannerInput(targets=target_variants, **kwargs)
+
+
+def test_plan_shared_intermediate_two_reactions() -> None:
+    from primut.planning.planner import plan
+
+    graph = plan(_input([("K2N",), ("K2N", "M4G")]))
+    assert graph.estimated_reactions == 2
+    steps_by_child = {s.child_key: s for s in graph.steps}
+    assert steps_by_child["K2N"].parent_key is None
+    assert steps_by_child["K2N,M4G"].parent_key == "K2N"
+    assert steps_by_child["K2N,M4G"].mutations_added == ("M4G",)
+
+
+def test_plan_reuse_disabled_no_reuse_nodes() -> None:
+    from primut.planning.model import AvailableConstruct, VariantRef
+    from primut.planning.planner import plan
+
+    k2n = VariantRef("K2N", "K2N", ("K2N",), "achieved", "databank")
+    inp = _input(
+        [("K2N",), ("K2N", "M4G")],
+        available_constructs=(AvailableConstruct(k2n, "databank"),),
+        reuse=False,
+    )
+    graph = plan(inp)
+    assert graph.estimated_reactions == 2
+    assert graph.reuse == ()
+    assert all(n.kind != "reuse" for n in graph.nodes)
+
+
+def test_plan_reuse_achieved_construct_as_parent() -> None:
+    from primut.planning.model import AvailableConstruct, VariantRef
+    from primut.planning.planner import plan
+
+    k2n = VariantRef("K2N", "K2N", ("K2N",), "achieved", "databank")
+    inp = _input(
+        [("K2N",), ("K2N", "M4G")],
+        available_constructs=(AvailableConstruct(k2n, "databank"),),
+    )
+    graph = plan(inp)
+    assert graph.estimated_reactions == 1
+    assert len(graph.reuse) == 1
+    record = graph.reuse[0]
+    assert record.construct_key == "K2N"
+    assert "K2N,M4G" in record.reused_by
+    node = next(n for n in graph.nodes if n.node_id == "K2N")
+    assert node.kind == "target"
+    # K2N target satisfied by reuse: no step produces it.
+    assert all(s.child_key != "K2N" for s in graph.steps)
+    assert graph.steps[0].parent_key == "K2N"
+    assert graph.steps[0].child_key == "K2N,M4G"
+
+
+def test_plan_excluded_reuse_restores_reactions_and_warns() -> None:
+    from primut.planning.model import AvailableConstruct, VariantRef
+    from primut.planning.planner import plan
+
+    k2n = VariantRef("K2N", "K2N", ("K2N",), "achieved", "databank")
+    inp = _input(
+        [("K2N",), ("K2N", "M4G")],
+        available_constructs=(AvailableConstruct(k2n, "databank"),),
+        excluded_reuse=("K2N",),
+    )
+    graph = plan(inp)
+    assert graph.estimated_reactions == 2
+    assert graph.reuse == ()
+    assert any(w.code == "reuse_rejected" for w in graph.warnings)
+
+
+def test_plan_target_satisfied_by_reuse_has_no_step() -> None:
+    from primut.planning.model import AvailableConstruct, VariantRef
+    from primut.planning.planner import plan
+
+    k2n = VariantRef("K2N", "K2N", ("K2N",), "achieved", "databank")
+    inp = _input(
+        [("K2N",)],
+        available_constructs=(AvailableConstruct(k2n, "databank"),),
+    )
+    graph = plan(inp)
+    assert graph.estimated_reactions == 0
+    assert graph.estimated_rounds == 0
+    assert graph.steps == ()
+    assert len(graph.reuse) == 1
+    assert "K2N" in graph.reuse[0].reused_by
+    node = next(n for n in graph.nodes if n.node_id == "K2N")
+    assert node.kind == "target"
+
+
+def test_plan_duplicate_targets_raise() -> None:
+    from primut.planning.planner import plan
+
+    with pytest.raises(ValueError, match="duplicate"):
+        plan(_input([("K2N",), ("K2N",)]))
+
+
+def test_plan_graph_invariants_three_targets() -> None:
+    from primut.planning.planner import plan
+
+    graph = plan(_input([("K2N",), ("K2N", "M4G"), ("R5A", "K2N")]))
+    node_ids = {n.node_id for n in graph.nodes}
+    children = [s.child_key for s in graph.steps]
+    assert len(children) == len(set(children))
+    for step in graph.steps:
+        assert step.mutations_added
+        assert step.child_key in node_ids
+        assert step.parent_key is None or step.parent_key in node_ids
+    # Monotonic mutations: child set = parent set + added.
+    node_muts = {n.node_id: set(n.mutations) for n in graph.nodes}
+    for step in graph.steps:
+        parent_muts = set() if step.parent_key is None else node_muts[step.parent_key]
+        child_muts = node_muts[step.child_key]
+        assert child_muts == parent_muts | set(step.mutations_added)
+    # Every target is in nodes.
+    for target in graph.targets:
+        assert target.key in node_ids
+    # Rounds increase along edges.
+    rounds_by_child = {s.child_key: s.round_number for s in graph.steps}
+    for step in graph.steps:
+        if step.parent_key is not None and step.parent_key in rounds_by_child:
+            assert step.round_number > rounds_by_child[step.parent_key]
+    assert graph.estimated_rounds == max(s.round_number for s in graph.steps)
+
+
+def test_plan_is_deterministic() -> None:
+    from primut.planning.planner import plan
+
+    inp = _input([("K2N",), ("K2N", "M4G"), ("R5A", "K2N")])
+    assert plan(inp) == plan(inp)
+
+
+def test_plan_splits_multi_group_step() -> None:
+    from primut.planning.planner import plan
+
+    long_cds = "ATG" + "AAA" * 9 + "CTT" * 9 + "TAA"  # K2..K10, L11..L19
+    seq = FLANK + long_cds + FLANK
+    inp = _input(
+        [("K2N", "L15A")],
+        base_plasmid=_plasmid(seq),
+        target_cds=_cds(len(long_cds)),
+        max_primer_groups_per_step=1,
+    )
+    graph = plan(inp)
+    assert len(graph.steps) == 2
+    assert graph.steps[0].parent_key is None
+    assert graph.steps[1].parent_key == graph.steps[0].child_key
+    assert graph.steps[1].child_key == "K2N,L15A"
+    assert any(n.kind == "intermediate" for n in graph.nodes)
+
+
+def test_plan_label_prefix() -> None:
+    from primut.planning.planner import plan
+
+    graph = plan(_input([("K2N",)], label_prefix="P-"))
+    assert graph.targets[0].label == "P-K2N"
+
+
+def test_plan_empty_targets_raises() -> None:
+    from primut.planning.planner import plan
+
+    with pytest.raises(ValueError, match="at least one target"):
+        plan(_input([]))
