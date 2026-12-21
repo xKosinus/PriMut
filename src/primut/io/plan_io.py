@@ -394,15 +394,7 @@ def save_plan_graph(
             session.flush()
             plan.current_version = version.version
         if plan.status != "draft":
-            existing_sets: set[str] = set()
-            for target_row in session.exec(select(PlanTarget).where(PlanTarget.plan_id == plan_id)).all():
-                variant = session.get(Variant, target_row.variant_id)
-                if variant is not None:
-                    existing_sets.add(canonical_mutations(variant.mutations))
-            new_sets = {canonical_mutations(list(t.mutations)) for t in graph.targets}
-            if existing_sets != new_sets:
-                msg = "changing a plan's target set requires a branch or a new plan"
-                raise ValueError(msg)
+            _validate_unchanged_targets(session, plan_id, graph)
         version_id = version.id or 0
         _write_graph_rows(session, version_id, plan, graph, replace_targets=plan.status == "draft")
         _store_settings(plan, settings_json, graph)
@@ -414,6 +406,298 @@ def save_plan_graph(
             session.add(Note(subject_type="plan", subject_id=str(plan_id), body=plan_note))
         session.flush()
         return version
+
+
+def _validate_unchanged_targets(session: Session, plan_id: int, graph: Any) -> None:
+    """Raise ``ValueError`` when ``graph`` changes the plan's target set."""
+    existing_sets: set[str] = set()
+    for target_row in session.exec(select(PlanTarget).where(PlanTarget.plan_id == plan_id)).all():
+        variant = session.get(Variant, target_row.variant_id)
+        if variant is not None:
+            existing_sets.add(canonical_mutations(variant.mutations))
+    new_sets = {canonical_mutations(list(t.mutations)) for t in graph.targets}
+    if existing_sets != new_sets:
+        msg = "changing a plan's target set requires a branch or a new plan"
+        raise ValueError(msg)
+
+
+def amend_version_note(
+    base_version: int,
+    failed_step_key: str,
+    superseded_keys: tuple[str, ...],
+    retained: tuple[str, ...],
+    abandoned: tuple[str, ...],
+) -> str:
+    """
+    Build the ``PlanVersion.note`` JSON envelope for an amend version.
+
+    :param base_version: the version number the amendment started from.
+    :param failed_step_key: the failed step's child variant key.
+    :param superseded_keys: the superseded variant keys.
+    :param retained: the retained mutations.
+    :param abandoned: the abandoned mutations.
+    :return: the JSON string.
+    """
+    payload = {
+        "amend": {
+            "base_version": int(base_version),
+            "failed_step_key": failed_step_key,
+            "superseded_keys": list(superseded_keys),
+            "retained": list(retained),
+            "abandoned": list(abandoned),
+        }
+    }
+    return json.dumps(payload)
+
+
+def parse_version_note(note: str) -> dict[str, Any] | None:
+    """
+    Parse a ``PlanVersion.note`` JSON envelope (``None`` for plain notes).
+
+    :param note: the stored version note.
+    :return: the parsed dict, or ``None``.
+    """
+    if not note or not note.strip().startswith("{"):
+        return None
+    try:
+        data = json.loads(note)
+    except ValueError:
+        return None
+    if isinstance(data, dict) and "amend" in data:
+        return data
+    return None
+
+
+def _apply_amendment_rows(
+    session: Session,
+    plan: MutagenesisPlan,
+    base_version: PlanVersion,
+    failed_step_id: int,
+    restart_variant_id: int | None,
+    result: Any,
+    reason: str,
+    plan_note: str,
+    settings_json: str | None,
+) -> tuple[PlanVersion, Amendment]:
+    """Create the amendment's version, graph rows, Amendment row, and notes (in the open session)."""
+    plan_id = plan.id or 0
+    max_version = cast(
+        "int | None",
+        session.exec(select(func.max(PlanVersion.version)).where(PlanVersion.plan_id == plan_id)).one(),
+    )
+    note = amend_version_note(
+        base_version.version,
+        result.superseded_keys[0] if result.superseded_keys else "",
+        tuple(result.superseded_keys),
+        tuple(result.retained),
+        tuple(result.abandoned),
+    )
+    new_version = PlanVersion(
+        plan_id=plan_id,
+        version=(max_version or 0) + 1,
+        parent_version_id=base_version.id,
+        reason="amend",
+        note=note,
+    )
+    session.add(new_version)
+    session.flush()
+    plan.current_version = new_version.version
+    plan.modified_at = datetime.now()
+    plan.status = "active"
+    session.add(plan)
+    _write_graph_rows(session, new_version.id or 0, plan, result.graph, replace_targets=False)
+    _store_settings(plan, settings_json, result.graph)
+    amendment = Amendment(
+        plan_id=plan_id,
+        base_version_id=base_version.id or 0,
+        new_version_id=new_version.id or 0,
+        failed_step_id=failed_step_id,
+        restart_variant_id=restart_variant_id,
+        retained_mutations=canonical_mutations(list(result.retained)),
+        abandoned_mutations=canonical_mutations(list(result.abandoned)),
+        reason=reason,
+    )
+    session.add(amendment)
+    restart_label = "WT"
+    if restart_variant_id is not None:
+        restart_variant = session.get(Variant, restart_variant_id)
+        if restart_variant is not None:
+            restart_label = restart_variant.label
+    auto_body = (
+        f"Amended from v{base_version.version}: restart {restart_label}, "
+        f"retained {', '.join(result.retained) or '—'}, abandoned {', '.join(result.abandoned) or '—'}"
+    )
+    if reason:
+        auto_body += f": {reason}"
+    session.add(Note(subject_type="plan", subject_id=str(plan_id), body=auto_body))
+    if plan_note:
+        session.add(Note(subject_type="plan", subject_id=str(plan_id), body=plan_note))
+    session.flush()
+    return new_version, amendment
+
+
+def apply_amendment(
+    engine: Engine,
+    *,
+    plan_id: int,
+    base_version_id: int,
+    failed_step_id: int,
+    restart_variant_id: int | None,
+    result: Any,
+    reason: str = "",
+    plan_note: str = "",
+    settings_json: str | None = None,
+) -> tuple[PlanVersion, Amendment]:
+    """
+    Apply an amendment in one transaction.
+
+    :param engine: the database engine.
+    :param plan_id: the plan id.
+    :param base_version_id: the current version id the amendment starts from.
+    :param failed_step_id: the failed/partial step id.
+    :param restart_variant_id: the chosen restart variant id (or ``None`` for WT).
+    :param result: the :class:`~primut.planning.amend.AmendResult`.
+    :param reason: free-form amendment reason.
+    :param plan_note: optional extra plan note.
+    :param settings_json: optional settings JSON to store.
+    :return: ``(new_version, amendment)``.
+    :raises ValueError: for a draft plan, a non-current base version, a failed
+        step from another version, or a changed target set.
+    """
+    with get_session(engine) as session:
+        plan = session.get(MutagenesisPlan, plan_id)
+        if plan is None:
+            msg = f"plan {plan_id} not found"
+            raise ValueError(msg)
+        if plan.status == "draft":
+            msg = "draft plans cannot be amended; use Re-plan or activate first"
+            raise ValueError(msg)
+        current = session.exec(
+            select(PlanVersion).where(PlanVersion.plan_id == plan_id, PlanVersion.version == plan.current_version)
+        ).first()
+        base_version = session.get(PlanVersion, base_version_id)
+        if base_version is None or current is None or base_version.id != current.id:
+            msg = "amendment must start from the current version"
+            raise ValueError(msg)
+        step = session.get(PlanStep, failed_step_id)
+        if step is None or step.plan_version_id != base_version.id:
+            msg = f"failed step {failed_step_id} does not belong to the base version"
+            raise ValueError(msg)
+        _validate_unchanged_targets(session, plan_id, result.graph)
+        return _apply_amendment_rows(
+            session,
+            plan,
+            base_version,
+            failed_step_id,
+            restart_variant_id,
+            result,
+            reason,
+            plan_note,
+            settings_json,
+        )
+
+
+def create_branch_plan(
+    engine: Engine,
+    *,
+    parent_plan_id: int,
+    fork_variant_id: int | None,
+    name: str,
+    graph: Any,
+    settings_json: str = "{}",
+    description: str = "",
+    plan_note: str = "",
+) -> MutagenesisPlan:
+    """
+    Create a new draft branch plan from a parent plan in one transaction.
+
+    :param engine: the database engine.
+    :param parent_plan_id: the parent plan id.
+    :param fork_variant_id: the fork variant id (``None`` for the base plasmid).
+    :param name: the new plan name.
+    :param graph: the planned branch graph.
+    :param settings_json: settings JSON to store.
+    :param description: plan description.
+    :param plan_note: optional plan note.
+    :return: the new :class:`MutagenesisPlan`.
+    :raises ValueError: if the parent plan is missing or the name is empty.
+    """
+    if not name.strip():
+        msg = "plan name must not be empty"
+        raise ValueError(msg)
+    with get_session(engine) as session:
+        parent = session.get(MutagenesisPlan, parent_plan_id)
+        if parent is None:
+            msg = f"parent plan {parent_plan_id} not found"
+            raise ValueError(msg)
+        plan = MutagenesisPlan(
+            name=name.strip(),
+            base_plasmid_id=parent.base_plasmid_id,
+            target_cds_id=parent.target_cds_id,
+            base_sequence_hash=parent.base_sequence_hash,
+            parent_plan_id=parent_plan_id,
+            fork_variant_id=fork_variant_id,
+            status="draft",
+            description=description,
+            current_version=1,
+        )
+        session.add(plan)
+        session.flush()
+        version = PlanVersion(
+            plan_id=plan.id or 0,
+            version=1,
+            parent_version_id=None,
+            reason="initial",
+            note="",
+        )
+        session.add(version)
+        session.flush()
+        _write_graph_rows(session, version.id or 0, plan, graph, replace_targets=True)
+        _store_settings(plan, settings_json, graph)
+        session.add(plan)
+        if plan_note:
+            session.add(Note(subject_type="plan", subject_id=str(plan.id), body=plan_note))
+        session.flush()
+        return plan
+
+
+def list_branch_plans(engine: Engine, plan_id: int) -> list[MutagenesisPlan]:
+    """
+    List the plans branched from ``plan_id``.
+
+    :param engine: the database engine.
+    :param plan_id: the parent plan id.
+    :return: the branch plans ordered by creation.
+    """
+    with get_session(engine) as session:
+        return list(
+            session.exec(
+                select(MutagenesisPlan)
+                .where(MutagenesisPlan.parent_plan_id == plan_id)
+                .order_by(cast("Column[int | None]", MutagenesisPlan.id).asc())
+            ).all()
+        )
+
+
+def current_version_steps(engine: Engine, plan_id: int) -> list[PlanStep]:
+    """
+    List the steps of a plan's current version.
+
+    :param engine: the database engine.
+    :param plan_id: the plan id.
+    :return: the current version's :class:`PlanStep` rows (empty if none).
+    """
+    with get_session(engine) as session:
+        plan = session.get(MutagenesisPlan, plan_id)
+        if plan is None:
+            msg = f"plan {plan_id} not found"
+            raise ValueError(msg)
+        version = session.exec(
+            select(PlanVersion).where(PlanVersion.plan_id == plan_id, PlanVersion.version == plan.current_version)
+        ).first()
+        if version is None:
+            return []
+        return list(session.exec(select(PlanStep).where(PlanStep.plan_version_id == version.id)).all())
 
 
 def create_planned_draft(
