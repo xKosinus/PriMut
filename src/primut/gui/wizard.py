@@ -30,7 +30,7 @@ from primut.gui.pages.wizard_pages import (
     ReviewStep,
     WizardStep,
 )
-from primut.io import plan_io, plasmid_io
+from primut.io import plan_io
 
 if TYPE_CHECKING:
     from primut.gui.app import MutagenesisApp
@@ -115,6 +115,11 @@ class NewPlanWizard(QDialog):
         """Return the plan name (falling back to the plasmid name)."""
         return self._name.text().strip() or self.base_sequence_step.plasmid_name()
 
+    @property
+    def draft_name(self) -> str:
+        """Return the plan name that will be saved as the draft."""
+        return self.name()
+
     # ----------------------------------------------------------- navigation
 
     def can_go_next(self) -> bool:
@@ -166,34 +171,27 @@ class NewPlanWizard(QDialog):
     # --------------------------------------------------------------- finish
 
     def finish(self) -> None:
-        """Create the plasmid, CDS, and draft plan, then emit ``planSaved``."""
-        if not self.base_sequence_step.is_valid() or not self.plasmid_step.is_valid():
+        """
+        Create the plasmid, CDS, and draft plan in one transaction.
+
+        Every step must be valid. The save is atomic: a failure leaves no
+        partial plasmid, CDS, or plan behind, and ``planSaved`` is emitted
+        only after the transaction commits.
+        """
+        if not all(step.is_valid() for step in self._steps):
             return
-        engine = self._app.engine
-        plasmid = plasmid_io.create_plasmid(
-            engine,
-            name=self.base_sequence_step.plasmid_name(),
+        plan = plan_io.create_draft_plan(
+            self._app.engine,
+            name=self.name(),
+            plasmid_name=self.base_sequence_step.plasmid_name(),
             sequence=self.base_sequence_step.sequence(),
             topology=self.plasmid_step.topology(),
-        )
-        if plasmid.id is None:
-            return
-        cds = plasmid_io.add_cds(
-            engine,
-            plasmid.id,
-            name=self.plasmid_step.cds_name(),
-            start=self.plasmid_step.start(),
-            end=self.plasmid_step.end(),
-            is_target=True,
-        )
-        if cds.id is None:
-            return
-        plan = plan_io.create_plan(
-            engine,
-            name=self.name(),
-            base_plasmid_id=plasmid.id,
-            target_cds_id=cds.id,
+            cds_name=self.plasmid_step.cds_name(),
+            cds_start=self.plasmid_step.start(),
+            cds_end=self.plasmid_step.end(),
             description="\n".join(self.mutations_step.mutations()),
         )
+        if plan.id is None:
+            return
         self.planSaved.emit(plan.id)
         self.accept()

@@ -132,6 +132,92 @@ def create_plan(
         return plan
 
 
+def create_draft_plan(
+    engine: Engine,
+    *,
+    name: str,
+    plasmid_name: str,
+    sequence: str,
+    topology: str,
+    cds_name: str,
+    cds_start: int,
+    cds_end: int,
+    description: str = "",
+) -> MutagenesisPlan:
+    """
+    Create a plasmid, its target CDS, and a draft plan in one transaction.
+
+    This is the New Plan wizard's save path: either everything is written
+    (plasmid, target CDS, plan with status ``"draft"``, and version 1) or
+    nothing is, so a failed save can never leave a partial plan behind.
+
+    :param engine: the database engine.
+    :param name: the plan name (must be non-empty).
+    :param plasmid_name: the new plasmid name (must be non-empty).
+    :param sequence: the base DNA sequence.
+    :param topology: ``"circular"`` or ``"linear"``.
+    :param cds_name: the target CDS name.
+    :param cds_start: CDS start coordinate (inclusive).
+    :param cds_end: CDS end coordinate (exclusive).
+    :param description: free-form plan description (the mutation wish list).
+    :return: the new :class:`MutagenesisPlan` with ``current_version == 1``.
+    :raises ValueError: if the name, plasmid name, topology, or coordinates are invalid.
+    """
+    from primut.io.plasmid_io import sequence_hash
+
+    if not name:
+        msg = "plan name must not be empty"
+        raise ValueError(msg)
+    if not plasmid_name:
+        msg = "plasmid name must not be empty"
+        raise ValueError(msg)
+    if topology not in ("circular", "linear"):
+        msg = f"invalid topology {topology!r}; expected 'circular' or 'linear'"
+        raise ValueError(msg)
+    if cds_start < 0 or cds_end <= cds_start or cds_end > len(sequence):
+        msg = f"invalid CDS coordinates {cds_start}..{cds_end} for a plasmid of length {len(sequence)}"
+        raise ValueError(msg)
+    with get_session(engine) as session:
+        plasmid = Plasmid(
+            name=plasmid_name,
+            sequence=sequence,
+            topology=topology,
+            sequence_hash=sequence_hash(sequence),
+        )
+        session.add(plasmid)
+        session.flush()
+        cds = CodingSequence(
+            plasmid_id=plasmid.id or 0,
+            name=cds_name,
+            start=cds_start,
+            end=cds_end,
+            is_target=True,
+        )
+        session.add(cds)
+        session.flush()
+        plan = MutagenesisPlan(
+            name=name,
+            base_plasmid_id=plasmid.id or 0,
+            target_cds_id=cds.id or 0,
+            base_sequence_hash=plasmid.sequence_hash,
+            status="draft",
+            description=description,
+            current_version=1,
+        )
+        session.add(plan)
+        session.flush()
+        session.add(
+            PlanVersion(
+                plan_id=plan.id or 0,
+                version=1,
+                parent_version_id=None,
+                reason="initial",
+                note="",
+            )
+        )
+        return plan
+
+
 def get_plan(engine: Engine, plan_id: int) -> MutagenesisPlan | None:
     """
     Fetch a plan by id.

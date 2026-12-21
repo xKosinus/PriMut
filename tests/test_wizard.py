@@ -79,6 +79,46 @@ def test_wizard_cds_bounds_validation(qapp: QApplication, app_instance) -> None:
     assert wizard.plasmid_step.is_valid() is True
 
 
+def test_wizard_draft_name_falls_back_to_plasmid_name(qapp: QApplication, app_instance) -> None:
+    wizard = _wizard(app_instance)
+    wizard.base_sequence_step.set_plasmid_name("pET-GFP")
+    assert wizard.draft_name == "pET-GFP"
+    wizard.set_name("My Plan")
+    assert wizard.draft_name == "My Plan"
+
+
+def test_wizard_finish_failure_rolls_everything_back(qapp: QApplication, app_instance, monkeypatch) -> None:
+    from primut.gui import wizard as wizard_module
+    from primut.io import plasmid_io
+
+    def boom(*_args, **_kwargs):
+        msg = "disk full"
+        raise RuntimeError(msg)
+
+    wizard = _wizard(app_instance)
+    saved: list[int] = []
+    wizard.planSaved.connect(saved.append)
+    wizard.base_sequence_step.set_sequence("ATGAAGTAA")
+    wizard.plasmid_step.set_cds(name="gfp", start=0, end=9)
+    monkeypatch.setattr(wizard_module.plan_io, "create_draft_plan", boom)
+    with pytest.raises(RuntimeError):
+        wizard.finish()
+    assert saved == []
+    assert plasmid_io.list_plasmids(app_instance.engine) == []
+
+
+def test_wizard_finish_without_valid_sequence_creates_nothing(qapp: QApplication, app_instance) -> None:
+    from primut.io import plan_io, plasmid_io
+
+    wizard = _wizard(app_instance)
+    saved: list[int] = []
+    wizard.planSaved.connect(saved.append)
+    wizard.finish()
+    assert saved == []
+    assert plan_io.list_plans(app_instance.engine) == []
+    assert plasmid_io.list_plasmids(app_instance.engine) == []
+
+
 @pytest.mark.parametrize("topology", ["circular", "linear"])
 def test_wizard_creates_plasmid_with_topology(app_instance, qapp: QApplication, topology: str) -> None:
     from primut.io import plasmid_io

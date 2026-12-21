@@ -25,6 +25,60 @@ def test_create_plan_creates_version_one(engine: Engine) -> None:
     assert version.reason == "initial"
 
 
+def test_create_draft_plan_creates_plasmid_cds_plan_and_version(engine: Engine) -> None:
+    plan = plan_io.create_draft_plan(
+        engine,
+        name="Draft",
+        plasmid_name="pET-GFP",
+        sequence="ATGAAGTAA",
+        topology="linear",
+        cds_name="gfp",
+        cds_start=0,
+        cds_end=9,
+        description="N1G",
+    )
+    assert plan.id is not None
+    assert plan.status == "draft"
+    assert plan.current_version == 1
+    assert plan.description == "N1G"
+    plasmids = plasmid_io.list_plasmids(engine)
+    assert [p.name for p in plasmids] == ["pET-GFP"]
+    assert plasmids[0].topology == "linear"
+    assert plasmids[0].id == plan.base_plasmid_id
+    cds = plasmid_io.list_cds(engine, plasmids[0].id or 0)
+    assert len(cds) == 1
+    assert cds[0].id == plan.target_cds_id
+    assert cds[0].is_target is True
+    assert (cds[0].start, cds[0].end) == (0, 9)
+    assert plan_io.get_version(engine, plan.id, 1) is not None
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"name": ""}, "plan name"),
+        ({"plasmid_name": ""}, "plasmid name"),
+        ({"topology": "lasso"}, "topology"),
+        ({"cds_start": 5, "cds_end": 99}, "coordinates"),
+        ({"cds_start": 0, "cds_end": 0}, "coordinates"),
+    ],
+)
+def test_create_draft_plan_rejects_invalid_input_atomically(engine: Engine, kwargs: dict, match: str) -> None:
+    base = {
+        "name": "Draft",
+        "plasmid_name": "pET-GFP",
+        "sequence": "ATGAAGTAA",
+        "topology": "circular",
+        "cds_name": "gfp",
+        "cds_start": 0,
+        "cds_end": 9,
+    }
+    with pytest.raises(ValueError, match=match):
+        plan_io.create_draft_plan(engine, **{**base, **kwargs})
+    assert plan_io.list_plans(engine) == []
+    assert plasmid_io.list_plasmids(engine) == []
+
+
 def test_create_version_increments_and_sets_current(engine: Engine) -> None:
     plasmid, cds = _setup(engine)
     plan = plan_io.create_plan(engine, name="p", base_plasmid_id=plasmid.id or 0, target_cds_id=cds.id or 0)
