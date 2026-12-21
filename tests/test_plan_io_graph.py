@@ -88,10 +88,27 @@ def test_load_plan_graph_equals_saved_graph(engine: Engine) -> None:
     plan = _create_planned(engine, graph)
     loaded = plan_io.load_plan_graph(engine, plan.id)
     assert loaded is not None
-    # The saved graph carries the plasmid/CDS names.
-    expected = graph.to_dict()
-    actual = loaded.to_dict()
-    assert actual == expected
+    # The graph is rebuilt from rows: compare the row-derivable fields.
+    assert [
+        (s.round_number, s.order_in_round, s.parent_key, s.child_key, s.mutations_added, s.mode, s.status, s.primers)
+        for s in loaded.steps
+    ] == [
+        (s.round_number, s.order_in_round, s.parent_key, s.child_key, s.mutations_added, s.mode, s.status, s.primers)
+        for s in graph.steps
+    ]
+    assert [(t.key, t.label, t.mutations) for t in loaded.targets] == [
+        (t.key, t.label, t.mutations) for t in graph.targets
+    ]
+    assert [(r.round_number, r.step_keys) for r in loaded.rounds] == [
+        (r.round_number, r.step_keys) for r in graph.rounds
+    ]
+    assert [(n.node_id, n.kind, n.label, n.mutations, n.round_number) for n in loaded.nodes] == [
+        (n.node_id, n.kind, n.label, n.mutations, n.round_number) for n in graph.nodes
+    ]
+    assert loaded.estimated_reactions == graph.estimated_reactions
+    assert loaded.estimated_rounds == graph.estimated_rounds
+    assert loaded.base_plasmid_name == graph.base_plasmid_name == "pET"
+    assert loaded.target_cds_name == graph.target_cds_name == "gfp"
 
 
 def test_load_plan_graph_none_for_legacy_plan(engine: Engine) -> None:
@@ -143,11 +160,14 @@ def test_save_plan_graph_on_draft_replaces_rows(engine: Engine) -> None:
     assert len(targets) == 1
     reloaded = plan_io.load_plan_graph(engine, plan.id)
     assert reloaded is not None
-    assert reloaded.to_dict() == new_graph.to_dict()
+    assert [(s.parent_key, s.child_key, s.mutations_added) for s in reloaded.steps] == [
+        (s.parent_key, s.child_key, s.mutations_added) for s in new_graph.steps
+    ]
+    assert [t.key for t in reloaded.targets] == [t.key for t in new_graph.targets]
     refreshed_plan = plan_io.get_plan(engine, plan.id)
     assert refreshed_plan is not None
     stored = json.loads(refreshed_plan.settings_json or "{}")
-    assert stored.get("k") == 1 and "graph" in stored
+    assert stored.get("k") == 1 and "graph" not in stored
 
 
 def test_save_plan_graph_on_active_plan_creates_new_version(engine: Engine) -> None:

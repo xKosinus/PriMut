@@ -327,14 +327,14 @@ def _write_graph_rows(
     return variant_ids
 
 
-def _store_settings(plan: MutagenesisPlan, settings_json: str | None, graph: Any) -> None:
-    """Merge ``settings_json`` (optional) and the serialised graph into plan.settings_json."""
+def _store_settings(plan: MutagenesisPlan, settings_json: str | None) -> None:
+    """Merge plan-level ``settings_json`` (optional) into plan.settings_json (never a graph copy)."""
     stored: dict[str, Any] = {}
     if settings_json is not None:
         stored = json.loads(settings_json) if settings_json.strip() else {}
     elif plan.settings_json:
         stored = json.loads(plan.settings_json)
-    stored["graph"] = graph.to_dict()
+    stored.pop("graph", None)
     plan.settings_json = json.dumps(stored)
 
 
@@ -397,7 +397,7 @@ def save_plan_graph(
             _validate_unchanged_targets(session, plan_id, graph)
         version_id = version.id or 0
         _write_graph_rows(session, version_id, plan, graph, replace_targets=plan.status == "draft")
-        _store_settings(plan, settings_json, graph)
+        _store_settings(plan, settings_json)
         if description is not None:
             plan.description = description
         plan.modified_at = datetime.now()
@@ -506,7 +506,7 @@ def _apply_amendment_rows(
     plan.status = "active"
     session.add(plan)
     _write_graph_rows(session, new_version.id or 0, plan, result.graph, replace_targets=False)
-    _store_settings(plan, settings_json, result.graph)
+    _store_settings(plan, settings_json)
     amendment = Amendment(
         plan_id=plan_id,
         base_version_id=base_version.id or 0,
@@ -653,7 +653,7 @@ def create_branch_plan(
         session.add(version)
         session.flush()
         _write_graph_rows(session, version.id or 0, plan, graph, replace_targets=True)
-        _store_settings(plan, settings_json, graph)
+        _store_settings(plan, settings_json)
         session.add(plan)
         if plan_note:
             session.add(Note(subject_type="plan", subject_id=str(plan.id), body=plan_note))
@@ -786,7 +786,7 @@ def create_planned_draft(
         session.add(version)
         session.flush()
         _write_graph_rows(session, version.id or 0, plan, graph)
-        _store_settings(plan, settings_json, graph)
+        _store_settings(plan, settings_json)
         session.add(plan)
         if plan_note:
             session.add(Note(subject_type="plan", subject_id=str(plan.id), body=plan_note))
@@ -795,11 +795,11 @@ def create_planned_draft(
 
 def load_plan_graph(engine: Engine, plan_id: int, version: int | None = None) -> PlanGraph | None:
     """
-    Load a plan's saved graph.
+    Load a plan's graph rebuilt from its relational rows (single source of truth).
 
     Returns ``None`` when the version has no steps (legacy/unplanned plans).
-    Uses the stored graph JSON for the current version, otherwise reconstructs
-    a minimal graph from the ``PlanTarget``/``PlanStep`` rows.
+    Derives rounds, nodes, targets, reuse records, and warnings from the
+    ``PlanStep`` / ``PlanTarget`` / ``Variant`` / ``PlanVersion`` rows.
 
     :param engine: the database engine.
     :param plan_id: the plan id.
@@ -807,7 +807,17 @@ def load_plan_graph(engine: Engine, plan_id: int, version: int | None = None) ->
     :return: the :class:`PlanGraph`, or ``None``.
     :raises ValueError: if the plan does not exist.
     """
-    from primut.planning.model import GraphNode, GraphRound, GraphStep, PlanGraph, VariantRef
+    from primut.core.mutation import merge_close_mutations, natural_sort_key, parse_mutation, variant_key
+    from primut.planning.model import (
+        GraphNode,
+        GraphRound,
+        GraphStep,
+        PlanGraph,
+        PlanWarning,
+        PrimerSettings,
+        ReuseRecord,
+        VariantRef,
+    )
     from primut.planning.primer_design import step_primers_from_json
 
     with get_session(engine) as session:
@@ -821,52 +831,83 @@ def load_plan_graph(engine: Engine, plan_id: int, version: int | None = None) ->
         ).first()
         if plan_version is None:
             return None
-        steps = list(session.exec(select(PlanStep).where(PlanStep.plan_version_id == plan_version.id)).all())
+        steps = sorted(
+            session.exec(select(PlanStep).where(PlanStep.plan_version_id == plan_version.id)).all(),
+            key=lambda s: (s.round_number, s.order_in_round),
+        )
         if not steps:
             return None
-        if version_number == plan.current_version:
-            stored = json.loads(plan.settings_json or "{}").get("graph")
-            if stored:
-                return PlanGraph.from_dict(stored)
+        stored = json.loads(plan.settings_json or "{}")
+        settings = PrimerSettings.from_dict(stored.get("primer_settings", {}))
+        label_prefix = str(stored.get("label_prefix", ""))
+        excluded_reuse = tuple(str(x) for x in stored.get("excluded_reuse", []))
+
+        def ref(variant: Variant) -> VariantRef:
+            canonical = canonical_mutations(variant.mutations)
+            mutations = tuple(canonical.split(",")) if canonical else ()
+            return VariantRef(variant_key(list(mutations)), variant.label, mutations, variant.status, variant.origin)
+
         root = VariantRef("", "WT", (), "achieved", "root")
-        nodes_map: dict[str, GraphNode] = {"": GraphNode("", "root", "WT", (), 0, "achieved")}
-        variant_ids: set[int] = set()
+        root_variant_id: int | None = plan.fork_variant_id
+        root_source = "branch" if root_variant_id is not None else "root"
+        amendment_row = session.exec(select(Amendment).where(Amendment.new_version_id == plan_version.id)).first()
+        if amendment_row is not None:
+            root_variant_id = amendment_row.restart_variant_id
+            root_source = "restart"
+        if root_variant_id is not None:
+            root_variant = session.get(Variant, root_variant_id)
+            if root_variant is not None:
+                base_ref = ref(root_variant)
+                root = VariantRef(base_ref.key, base_ref.label, base_ref.mutations, base_ref.status, root_source)
+
         variant_cache: dict[int, Variant] = {}
+        parent_ids: set[int] = set()
         for step in steps:
-            if step.parent_variant_id is not None:
-                variant_ids.add(step.parent_variant_id)
-            variant_ids.add(step.child_variant_id)
-        for vid in variant_ids:
-            variant = session.get(Variant, vid)
-            if variant is not None:
-                variant_cache[vid] = variant
-        target_rows = list(session.exec(select(PlanTarget).where(PlanTarget.plan_id == plan_id)).all())
+            parent_ids.add(step.parent_variant_id) if step.parent_variant_id is not None else None
+            for vid in (step.parent_variant_id, step.child_variant_id):
+                if vid is not None and vid not in variant_cache:
+                    variant = session.get(Variant, vid)
+                    if variant is not None:
+                        variant_cache[vid] = variant
+        target_rows = sorted(
+            session.exec(select(PlanTarget).where(PlanTarget.plan_id == plan_id)).all(),
+            key=lambda r: r.target_index,
+        )
         target_ids = {row.variant_id for row in target_rows}
         for vid in target_ids:
             if vid not in variant_cache:
                 variant = session.get(Variant, vid)
                 if variant is not None:
                     variant_cache[vid] = variant
+        produced_ids = {s.child_variant_id for s in steps}
 
-        def ref(variant: Variant) -> VariantRef:
-            mutations = tuple(canonical_mutations(variant.mutations).split(",")) if variant.mutations else ()
-            from primut.core.mutation import variant_key
+        def is_available_construct(variant: Variant) -> bool:
+            return variant.status in ("achieved", "verified") or variant.verification != "none"
 
-            return VariantRef(variant_key(list(mutations)), variant.label, mutations, variant.status, variant.origin)
-
-        node_rounds: dict[int, int] = {}
+        node_round: dict[int, int] = {}
         for step in steps:
-            node_rounds[step.child_variant_id] = step.round_number
+            node_round[step.child_variant_id] = step.round_number
+        nodes_map: dict[str, GraphNode] = {
+            root.key: GraphNode(root.key, "root", root.label, root.mutations, 0, root.status)
+        }
         for vid, variant in variant_cache.items():
-            key = ref(variant).key
+            node_ref = ref(variant)
+            if root_variant_id is not None and vid == root_variant_id:
+                kind = "target" if vid in target_ids else "root"
+                nodes_map[node_ref.key] = GraphNode(
+                    node_ref.key, kind, node_ref.label, node_ref.mutations, 0, variant.status
+                )
+                continue
             if vid in target_ids:
                 kind = "target"
-            elif variant.status in ("achieved", "verified"):
+            elif vid in parent_ids and vid not in produced_ids:
+                kind = "reuse" if is_available_construct(variant) else "intermediate"
+            elif vid not in produced_ids and is_available_construct(variant):
                 kind = "reuse"
             else:
                 kind = "intermediate"
-            nodes_map[key] = GraphNode(
-                key, kind, variant.label, ref(variant).mutations, node_rounds.get(vid, 0), variant.status
+            nodes_map[node_ref.key] = GraphNode(
+                node_ref.key, kind, node_ref.label, node_ref.mutations, node_round.get(vid, 0), variant.status
             )
         graph_steps: list[GraphStep] = []
         for step in steps:
@@ -874,7 +915,7 @@ def load_plan_graph(engine: Engine, plan_id: int, version: int | None = None) ->
             parent = variant_cache.get(step.parent_variant_id) if step.parent_variant_id is not None else None
             child_key = ref(child).key if child is not None else str(step.child_variant_id)
             parent_key = ref(parent).key if parent is not None else None
-            primers, needs_manual, warnings = step_primers_from_json(step.primer_set_json)
+            primers, needs_manual, step_warnings = step_primers_from_json(step.primer_set_json)
             graph_steps.append(
                 GraphStep(
                     round_number=step.round_number,
@@ -887,26 +928,81 @@ def load_plan_graph(engine: Engine, plan_id: int, version: int | None = None) ->
                     status=step.status,
                     needs_manual_design=needs_manual,
                     notes=step.notes,
-                    warnings=warnings,
+                    warnings=step_warnings,
                 )
             )
         rounds = tuple(
             GraphRound(rn, tuple(s.child_key for s in graph_steps if s.round_number == rn))
             for rn in sorted({s.round_number for s in graph_steps})
         )
-        targets = tuple(
-            ref(variant_cache[row.variant_id])
-            for row in sorted(target_rows, key=lambda r: r.target_index)
-            if row.variant_id in variant_cache
+        targets = tuple(ref(variant_cache[row.variant_id]) for row in target_rows if row.variant_id in variant_cache)
+        reuse_used: dict[str, set[str]] = {}
+        for gstep, row in zip(graph_steps, steps, strict=True):
+            parent_variant = variant_cache.get(row.parent_variant_id) if row.parent_variant_id is not None else None
+            if parent_variant is not None and is_available_construct(parent_variant):
+                parent_key = ref(parent_variant).key
+                if parent_key != root.key:
+                    reuse_used.setdefault(parent_key, set()).add(gstep.child_key)
+        for vid in target_ids:
+            variant = variant_cache.get(vid)
+            if variant is not None and vid not in produced_ids and is_available_construct(variant):
+                key = ref(variant).key
+                if key in {t.key for t in targets}:
+                    reuse_used.setdefault(key, set()).add(key)
+        reuse = tuple(
+            ReuseRecord(
+                construct_key=key,
+                source="databank",
+                reused_by=tuple(sorted(used, key=natural_sort_key)),
+                reactions_saved=len(used),
+            )
+            for key, used in sorted(reuse_used.items(), key=lambda item: natural_sort_key(item[0]))
         )
+        parsed_note = parse_version_note(plan_version.note or "")
+        target_keys = {t.key for t in targets}
+        if parsed_note is not None:
+            for key in parsed_note.get("amend", {}).get("superseded_keys", []):
+                key = str(key)
+                if key in nodes_map:
+                    continue
+                mutations = tuple(key.split(",")) if key else ()
+                nodes_map[key] = GraphNode(
+                    node_id=key,
+                    kind="target" if key in target_keys else "intermediate",
+                    label=key,
+                    mutations=mutations,
+                    round_number=0,
+                    status="superseded",
+                )
+        warnings: list[PlanWarning] = []
+        for gstep in graph_steps:
+            if len(gstep.mutations_added) > 1:
+                parsed = [parse_mutation(m) for m in gstep.mutations_added]
+                if any(len(group) > 1 for group in merge_close_mutations(parsed, settings.merge_distance_nt)):
+                    warnings.append(
+                        PlanWarning(
+                            code="close_mutations_merged",
+                            message=f"close mutations in {gstep.child_key} were merged into primer group(s)",
+                            subject=gstep.child_key,
+                        )
+                    )
+        plasmid = session.get(Plasmid, plan.base_plasmid_id)
+        cds = session.get(CodingSequence, plan.target_cds_id)
         return PlanGraph(
             root=root,
             nodes=tuple(nodes_map.values()),
             steps=tuple(graph_steps),
             rounds=rounds,
             targets=targets,
+            reuse=reuse,
+            warnings=tuple(warnings),
             estimated_reactions=len(graph_steps),
             estimated_rounds=max((s.round_number for s in graph_steps), default=0),
+            label_prefix=label_prefix,
+            settings=settings,
+            excluded_reuse=excluded_reuse,
+            base_plasmid_name=plasmid.name if plasmid is not None else "",
+            target_cds_name=cds.name if cds is not None else "",
         )
 
 
