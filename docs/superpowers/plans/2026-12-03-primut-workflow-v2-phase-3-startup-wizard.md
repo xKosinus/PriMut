@@ -39,7 +39,7 @@
 - `refresh()` re-reads the database; the page never caches stale rows.
 - A "New Plan" action is always available in the header.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_dashboard_lists_recent_plans(qapp, app_instance) -> None:
@@ -68,23 +68,23 @@ def test_dashboard_shows_a_created_plan(qapp, app_instance) -> None:
     assert page.empty_visible() is False
 ```
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 Run: `uv run pytest tests/test_dashboard_page.py -q`
 Expected: FAIL with missing `dashboard_page`.
 
-- [ ] **Step 3: Implement the page and register it**
+- [x] **Step 3: Implement the page and register it**
 
 - Add `("Dashboard", "DashboardPage")` as the first navigation entry and show it at startup.
 - Keep `SelectionPage` registered (it is still referenced by existing tests and help content) but not the startup page.
 - Emit `newPlanRequested` from the header and empty-state buttons.
 
-- [ ] **Step 4: Run the tests**
+- [x] **Step 4: Run the tests**
 
 Run: `uv run pytest tests/test_dashboard_page.py tests/test_gui_app.py -q`
 Expected: PASS (update any navigation-count expectations that assume the old list).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/primut/gui/pages/dashboard_page.py src/primut/gui/pages/__init__.py src/primut/gui/app.py tests/test_dashboard_page.py
@@ -112,7 +112,7 @@ git commit -m "feat(gui): add plans dashboard"
 - Cancel leaves no partial plan.
 - The wizard is modal but must be constructible and testable without `exec()`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_wizard_requires_base_sequence(qapp, app_instance) -> None:
@@ -137,23 +137,23 @@ def test_wizard_finish_saves_draft_plan(qapp, app_instance) -> None:
     assert plans[0].status == "draft"
 ```
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 Run: `uv run pytest tests/test_wizard.py -q`
 Expected: FAIL with missing `primut.gui.wizard`.
 
-- [ ] **Step 3: Implement the shell and steps**
+- [x] **Step 3: Implement the shell and steps**
 
 - `QStackedWidget` for steps plus a Back/Next/Finish button row.
 - `ReviewStep` shows the collected summary.
 - Persist only on Finish.
 
-- [ ] **Step 4: Run the tests**
+- [x] **Step 4: Run the tests**
 
 Run: `uv run pytest tests/test_wizard.py -q`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/primut/gui/wizard.py src/primut/gui/pages/wizard_pages.py tests/test_wizard.py
@@ -177,7 +177,7 @@ git commit -m "feat(gui): add new plan wizard shell"
 - If plans exist, show the dashboard with the most recent highlighted.
 - Never open the wizard twice (guard against re-entry).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_startup_opens_wizard_without_plans(qapp, app_instance, monkeypatch) -> None:
@@ -197,22 +197,22 @@ def test_startup_shows_dashboard_with_plans(qapp, app_instance, monkeypatch) -> 
     assert app_instance._current_page_name() == "DashboardPage"
 ```
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 Run: `uv run pytest tests/test_startup.py -q`
 Expected: FAIL with missing `startup`.
 
-- [ ] **Step 3: Implement startup dispatch and wire the dashboard**
+- [x] **Step 3: Implement startup dispatch and wire the dashboard**
 
 - `open_new_plan_wizard()` constructs the wizard, connects `planSaved` to dashboard refresh + navigation, and shows it.
 - Call `startup()` at the end of `__init__` instead of `show_frame("SelectionPage")`.
 
-- [ ] **Step 4: Run the tests**
+- [x] **Step 4: Run the tests**
 
 Run: `uv run pytest tests/test_startup.py tests/test_gui_app.py -q`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/primut/gui/app.py tests/test_startup.py
@@ -232,9 +232,9 @@ git commit -m "feat(gui): open the new plan wizard on an empty database"
 - Document the dashboard, the wizard steps, and the empty-database behaviour.
 - Record that `SelectionPage` is no longer the startup page.
 
-- [ ] **Step 1: Update docs**
+- [x] **Step 1: Update docs**
 
-- [ ] **Step 2: Run the full gate**
+- [x] **Step 2: Run the full gate**
 
 ```bash
 uv run pytest -q
@@ -243,7 +243,7 @@ uv run ruff format --check src/primut tests packages/primut-plasmid-editor
 uv run zuban check src/primut packages/primut-plasmid-editor/src packages/primut-plasmid-editor/tests
 ```
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add docs/usage.md
