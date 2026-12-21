@@ -80,8 +80,10 @@ primut            # or: python -m primut
 
 The GUI opens on a **Plans dashboard** listing the ten most recently updated
 mutagenesis plans with their name, status, and step progress (achieved / total
-steps); the most recent plan is highlighted. Each row has an **Open** button and
-**New Plan** is always available in the header.
+steps); the most recent plan is highlighted. Each row has an **Open** button
+(reserved for the plan detail view, which arrives with Phase 4; it emits
+`openPlanRequested` but no detail page listens yet) and **New Plan** is always
+available in the header.
 
 With an empty database the **New Plan wizard** opens automatically at the
 base-sequence step. If you cancel it you land on the dashboard's empty-state

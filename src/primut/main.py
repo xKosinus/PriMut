@@ -62,10 +62,8 @@ def launch_gui() -> int:
         base_font = QFont()
         base_font.setPixelSize(base_font_size())
         qapp.setFont(base_font)  # type: ignore[attr-defined]
-        window = MutagenesisApp()
+        window = MutagenesisApp()  # startup() already shows the dashboard / wizard dispatch
         window.show()
-        # First launch (no plans) goes straight into the New Plan wizard.
-        window.startup()
     except Exception as error:
         print(f"Could not open the PriMut GUI: {error}", file=sys.stderr)
         print("If you are running headless, use `primut --cli` for the command line.", file=sys.stderr)

@@ -68,8 +68,13 @@ def app_instance(qapp, tmp_path: Path):
     from primut.gui.app import MutagenesisApp
 
     window = MutagenesisApp()
+    # The constructor dispatched startup() against the default engine; drop
+    # the startup wizard and re-dispatch against the isolated database.
+    window.close_new_plan_wizards()
     window.config_manager = ConfigManager(tmp_path / "config")
     window.engine = get_engine(tmp_path / "primut.db")
+    window.show_frame("DashboardPage")
     yield window
+    window.close_new_plan_wizards()
     window.close()
     window.deleteLater()

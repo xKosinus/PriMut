@@ -98,6 +98,11 @@ class NewPlanWizard(QDialog):
     # ------------------------------------------------------------- readback
 
     @property
+    def steps(self) -> list[WizardStep]:
+        """Return a copy of the wizard's step widgets in order."""
+        return list(self._steps)
+
+    @property
     def current_step(self) -> int:
         """Return the index of the step currently shown."""
         return self._stack.currentIndex()

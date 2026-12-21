@@ -46,7 +46,8 @@ class TestNavigationWiring:
         import inspect
 
         source = inspect.getsource(MutagenesisApp.__init__)
-        assert 'show_frame("DashboardPage")' in source
+        assert "self.startup()" in source
+        assert 'show_frame("SelectionPage")' not in source
 
 
 class TestImports:

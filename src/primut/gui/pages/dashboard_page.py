@@ -61,14 +61,12 @@ class DashboardPage(ScrollableFrame):
 
     def _build(self) -> None:
         """Build the static header and the container for plan cards."""
-        palette = self._app.active_palette
         layout = self.layout()
 
         header = QHBoxLayout()
-        title = QLabel("Plans")
-        title.setProperty("role", "heading")
-        title.setStyleSheet(f"color: {palette.fg};")
-        header.addWidget(title)
+        self._title = QLabel("Plans")
+        self._title.setProperty("role", "heading")
+        header.addWidget(self._title)
         header.addStretch(1)
         self._new_button = QPushButton("New Plan")
         self._new_button.clicked.connect(self.newPlanRequested)
@@ -78,25 +76,36 @@ class DashboardPage(ScrollableFrame):
         self._empty = QWidget()
         empty_layout = QVBoxLayout(self._empty)
         empty_layout.setContentsMargins(0, 24, 0, 0)
-        welcome = QLabel("No plans yet")
-        welcome.setStyleSheet(f"color: {palette.fg};")
-        empty_layout.addWidget(welcome)
-        hint = WrappingLabel(
+        self._welcome = QLabel("No plans yet")
+        empty_layout.addWidget(self._welcome)
+        self._hint = WrappingLabel(
             "Start a new mutagenesis plan: choose a base plasmid, pick the target CDS, "
             "and add the mutations you want to build."
         )
-        hint.setStyleSheet(f"color: {palette.fg_secondary};")
-        empty_layout.addWidget(hint)
+        empty_layout.addWidget(self._hint)
         start = QPushButton("Start a new plan")
         start.clicked.connect(self.newPlanRequested)
         empty_layout.addWidget(start, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self._empty)
+        self._style_static()
 
         self._cards = QWidget()
         self._cards_layout = QVBoxLayout(self._cards)
         self._cards_layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._cards)
         layout.addStretch(1)
+
+    def _style_static(self) -> None:
+        """Apply the current palette colours to the static header and empty panel."""
+        palette = self._app.active_palette
+        self._title.setStyleSheet(f"color: {palette.fg};")
+        self._welcome.setStyleSheet(f"color: {palette.fg};")
+        self._hint.setStyleSheet(f"color: {palette.fg_secondary};")
+
+    def apply_palette(self) -> None:
+        """Restyle the page for the app's current colour scheme and reload plans."""
+        self._style_static()
+        self.refresh()
 
     # --------------------------------------------------------------- readback
 
@@ -113,6 +122,7 @@ class DashboardPage(ScrollableFrame):
     def refresh(self) -> None:
         """Reload the recent plans from the database and rebuild the cards."""
         plans = plan_io.recent_plans(self._app.engine, limit=RECENT_LIMIT)
+        self._style_static()
         self._rows = []
         while self._cards_layout.count():
             item = self._cards_layout.takeAt(0)

@@ -84,7 +84,7 @@ class MutagenesisApp(QMainWindow):
         apply_palette(self, self.color_scheme)
 
         self._build_layout()
-        self.show_frame("DashboardPage")
+        self.startup()
 
     def _build_layout(self) -> None:
         """Build the sidebar, page container, and status bar."""
@@ -179,12 +179,24 @@ class MutagenesisApp(QMainWindow):
         self._wizard_open = True
         try:
             wizard = NewPlanWizard(self, self)
+            wizard.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+            wizard.setModal(True)
             wizard.planSaved.connect(self._on_plan_saved)
             wizard.finished.connect(lambda _result: self._clear_wizard_flag())
             wizard.show()
         except Exception:
             self._clear_wizard_flag()
             raise
+
+    def close_new_plan_wizards(self) -> None:
+        """Close and discard any open New Plan wizard and reset the re-entry guard."""
+        from primut.gui.wizard import NewPlanWizard
+
+        for wizard in self.findChildren(NewPlanWizard):
+            wizard.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+            wizard.close()
+            wizard.deleteLater()
+        self._wizard_open = False
 
     def _clear_wizard_flag(self) -> None:
         """Allow a new wizard once the previous one has closed."""
@@ -304,6 +316,11 @@ class MutagenesisApp(QMainWindow):
         )
         for name, button in self._nav_buttons.items():
             button.setStyleSheet(self._nav_button_style(name == self._current_page_name()))
+        for _label, page_name in self.NAVIGATION:
+            page = self._page(page_name)
+            restyle = getattr(page, "apply_palette", None)
+            if callable(restyle):
+                restyle()
         # Persist to the config.
         config = self.config_manager.get_config()
         config.color_scheme = scheme.value

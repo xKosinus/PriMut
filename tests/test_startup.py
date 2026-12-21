@@ -48,6 +48,52 @@ def test_open_new_plan_wizard_does_not_open_twice(qapp, app_instance, monkeypatc
     assert shown == [1]
 
 
+def test_open_wizard_is_modal_and_deleted_on_close(qapp, app_instance, monkeypatch) -> None:
+    from PySide6.QtCore import Qt
+
+    from primut.gui import wizard as wizard_module
+
+    shown: list = []
+    monkeypatch.setattr(wizard_module.NewPlanWizard, "show", lambda self: shown.append(self))
+    app_instance.open_new_plan_wizard()
+    assert len(shown) == 1
+    wizard = shown[0]
+    assert wizard.isModal() is True
+    assert wizard.testAttribute(Qt.WidgetAttribute.WA_DeleteOnClose) is True
+
+
+def test_open_wizard_real_finish_refreshes_dashboard(qapp, app_instance, monkeypatch) -> None:
+    from PySide6.QtCore import QCoreApplication
+
+    from primut.gui import wizard as wizard_module
+
+    shown: list = []
+    monkeypatch.setattr(wizard_module.NewPlanWizard, "show", lambda self: shown.append(self))
+    app_instance.open_new_plan_wizard()
+    wizard = shown[0]
+    wizard.set_name("Real Path")
+    wizard.base_sequence_step.set_sequence("ATGAAGTAA")
+    wizard.plasmid_step.set_cds(name="gfp", start=0, end=9)
+    wizard.finish()
+    QCoreApplication.processEvents()
+    page = app_instance._page("DashboardPage")
+    assert app_instance._current_page_name() == "DashboardPage"
+    assert [row["name"] for row in page.plan_rows()] == ["Real Path"]
+    # The wizard is closed and the re-entry flag is cleared once deleted/closed.
+    assert wizard.isVisible() is False
+
+
+def test_dashboard_restyles_on_color_scheme_change(qapp, app_instance) -> None:
+    from PySide6.QtWidgets import QWidget
+
+    from primut.gui.theme import ColorScheme
+
+    page = app_instance._page("DashboardPage")
+    app_instance.apply_color_scheme(ColorScheme.LIGHT)
+    title = next(child for child in page.findChildren(QWidget) if getattr(child, "text", lambda: "")() == "Plans")
+    assert app_instance.active_palette.fg in title.styleSheet()
+
+
 def test_dashboard_new_plan_button_opens_wizard(qapp, app_instance, monkeypatch) -> None:
     opened: list[int] = []
     monkeypatch.setattr(app_instance, "open_new_plan_wizard", lambda: opened.append(1))

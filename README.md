@@ -123,8 +123,9 @@ primut --cli check-display
 primut                 # or: python -m primut
 ```
 
-The GUI opens on a **selection (home) page** with clickable strategy diagrams
-(primer design, build order, SLiCE assembly) that jump to the matching module.
+The GUI opens on a **Plans dashboard** listing recent mutagenesis plans with
+their status and step progress. With an empty database it opens the **New Plan
+wizard** (base sequence → target CDS → mutations → review) and saves a draft plan.
 
 See [docs/usage.md](docs/usage.md) for details.
 

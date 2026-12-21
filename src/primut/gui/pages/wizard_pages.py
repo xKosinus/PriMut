@@ -151,7 +151,7 @@ class PlasmidStep(WizardStep):
 
     def is_valid(self) -> bool:
         """Return ``True`` when the half-open CDS lies inside the sequence."""
-        return 0 <= self.start() < self.end() <= (self._sequence_length or self.end())
+        return self._sequence_length > 0 and 0 <= self.start() < self.end() <= self._sequence_length
 
     def summary(self) -> str:
         """Return a one-line summary for the review page."""

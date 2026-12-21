@@ -1,9 +1,10 @@
 """
-Selection page: the home screen shown when PriMut starts.
+Selection page: the legacy task-selection home page.
 
 Explains the application's tasks with text cards and embedded SVG diagrams of
 the design and assembly strategies, and lets the user jump straight to the page
-for a given task. It is the first page shown on startup.
+for a given task. Since workflow v2 Phase 3 the Plans dashboard is the startup
+page; this page remains reachable from the sidebar until later phases replace it.
 """
 
 from __future__ import annotations

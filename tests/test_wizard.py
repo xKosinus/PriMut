@@ -20,6 +20,28 @@ def test_wizard_requires_base_sequence(qapp: QApplication, app_instance) -> None
     assert wizard.can_go_next() is True
 
 
+def test_wizard_exposes_steps_list(qapp: QApplication, app_instance) -> None:
+    from primut.gui.pages.wizard_pages import BaseSequenceStep, ReviewStep
+
+    wizard = _wizard(app_instance)
+    steps = wizard.steps
+    assert isinstance(steps, list)
+    assert len(steps) == 4
+    assert isinstance(steps[0], BaseSequenceStep)
+    assert isinstance(steps[-1], ReviewStep)
+    assert wizard.steps is not wizard.steps  # a copy, not internal state
+    steps.clear()
+    assert len(wizard.steps) == 4
+
+
+def test_wizard_plasmid_step_invalid_without_sequence(qapp: QApplication, app_instance) -> None:
+    wizard = _wizard(app_instance)
+    wizard.plasmid_step.set_cds(name="x", start=0, end=5)
+    assert wizard.plasmid_step.is_valid() is False
+    wizard.base_sequence_step.set_sequence("ATGAAGTAA")
+    assert wizard.plasmid_step.is_valid() is True
+
+
 def test_wizard_rejects_invalid_bases(qapp: QApplication, app_instance) -> None:
     wizard = _wizard(app_instance)
     wizard.base_sequence_step.set_sequence("ATG123XYZ")
