@@ -1,0 +1,151 @@
+"""Tests for the pure graph layout and SVG renderer."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class _Palette:
+    bg: str = "#111"
+    bg_secondary: str = "#222"
+    fg: str = "#fff"
+    fg_secondary: str = "#ccc"
+    accent: str = "#39f"
+    border: str = "#555"
+    success: str = "#2a2"
+    warning: str = "#cc2"
+    error: str = "#c33"
+    modified: str = "#f80"
+
+
+def _graph(**kwargs):
+    from primut.planning.model import (
+        GraphNode,
+        GraphRound,
+        GraphStep,
+        PlanGraph,
+        VariantRef,
+    )
+
+    root = VariantRef("", "WT", (), "achieved", "root")
+    target = VariantRef("K2N", "K2N", ("K2N",), "planned", "planned")
+    second = VariantRef("K2N,M4G", "K2N,M4G", ("K2N", "M4G"), "planned", "planned")
+    steps = kwargs.pop(
+        "steps",
+        (
+            GraphStep(1, 0, None, "K2N", ("K2N",)),
+            GraphStep(2, 0, "K2N", "K2N,M4G", ("M4G",)),
+        ),
+    )
+    nodes = kwargs.pop(
+        "nodes",
+        (
+            GraphNode("", "root", "WT", (), 0, "achieved"),
+            GraphNode("K2N", "intermediate", "K2N", ("K2N",), 1, "planned"),
+            GraphNode("K2N,M4G", "target", "K2N,M4G", ("K2N", "M4G"), 2, "planned"),
+        ),
+    )
+    return PlanGraph(
+        root=root,
+        nodes=nodes,
+        steps=steps,
+        rounds=(
+            GraphRound(1, tuple(s.child_key for s in steps if s.round_number == 1)),
+            GraphRound(2, tuple(s.child_key for s in steps if s.round_number == 2)),
+        ),
+        targets=(target, second),
+        estimated_reactions=len(steps),
+        estimated_rounds=max((s.round_number for s in steps), default=0),
+        **kwargs,
+    )
+
+
+def test_layout_columns_by_round() -> None:
+    from primut.planning.graph_svg import layout
+
+    result = layout(_graph())
+    boxes = {b.node_id: b for b in result.nodes}
+    assert set(boxes) == {"", "K2N", "K2N,M4G"}
+    assert len(result.nodes) == 3
+    assert boxes[""].x < boxes["K2N"].x < boxes["K2N,M4G"].x
+    assert result.width > boxes["K2N,M4G"].x
+    for parent, child, label in result.edges:
+        assert parent in boxes
+        assert child in boxes
+        assert label
+
+
+def test_render_svg_contains_labels_legend_and_cues() -> None:
+    from primut.planning.graph_svg import graph_svg, layout
+
+    graph = _graph()
+    svg = graph_svg(graph, _Palette())
+    assert svg.startswith("<svg")
+    assert svg.endswith("</svg>")
+    for node in graph.nodes:
+        assert node.label in svg
+    assert "legend" in svg.lower() or ("root" in svg.lower() and "target" in svg.lower())
+    # root rounded rect cue
+    assert "rx=" in svg
+    # needs-manual edge dashed
+    from primut.planning.model import GraphNode, GraphStep, PlanGraph, VariantRef
+
+    manual_step = GraphStep(1, 0, None, "K2N", ("K2N",), needs_manual_design=True)
+    manual_graph = PlanGraph(
+        root=VariantRef("", "WT", (), "achieved", "root"),
+        nodes=(
+            GraphNode("", "root", "WT", (), 0, "achieved"),
+            GraphNode("K2N", "target", "K2N", ("K2N",), 1, "planned"),
+        ),
+        steps=(manual_step,),
+        rounds=(),
+        targets=(VariantRef("K2N", "K2N", ("K2N",), "planned", "planned"),),
+    )
+    manual_svg = graph_svg(manual_graph, _Palette())
+    assert "manual" in manual_svg
+    assert "stroke-dasharray" in manual_svg
+    # long mutation list elided
+    long_label = ",".join(f"A{i}G" for i in range(1, 12))
+    long_graph = PlanGraph(
+        root=VariantRef("", "WT", (), "achieved", "root"),
+        nodes=(
+            GraphNode("", "root", "WT", (), 0, "achieved"),
+            GraphNode(long_label, "target", long_label, tuple(long_label.split(",")), 1, "planned"),
+        ),
+        steps=(GraphStep(1, 0, None, long_label, tuple(long_label.split(","))),),
+        rounds=(),
+        targets=(VariantRef(long_label, long_label, tuple(long_label.split(",")), "planned", "planned"),),
+    )
+    long_svg = graph_svg(long_graph, _Palette())
+    assert "…" in long_svg
+    assert layout(long_graph) is not None
+
+
+def test_reuse_node_has_dashed_cue() -> None:
+    from primut.planning.graph_svg import graph_svg
+    from primut.planning.model import GraphNode, GraphStep, PlanGraph, VariantRef
+
+    graph = PlanGraph(
+        root=VariantRef("", "WT", (), "achieved", "root"),
+        nodes=(
+            GraphNode("", "root", "WT", (), 0, "achieved"),
+            GraphNode("K2N", "reuse", "K2N", ("K2N",), 0, "achieved"),
+            GraphNode("K2N,M4G", "target", "K2N,M4G", ("K2N", "M4G"), 1, "planned"),
+        ),
+        steps=(GraphStep(1, 0, "K2N", "K2N,M4G", ("M4G",)),),
+        rounds=(),
+        targets=(VariantRef("K2N,M4G", "K2N,M4G", ("K2N", "M4G"), "planned", "planned"),),
+    )
+    svg = graph_svg(graph, _Palette())
+    assert "reuse" in svg.lower()
+    assert "stroke-dasharray" in svg
+
+
+def test_hit_test() -> None:
+    from primut.planning.graph_svg import hit_test, layout
+
+    result = layout(_graph())
+    box = result.nodes[0]
+    assert hit_test(result, box.x + box.width / 2, box.y + box.height / 2) == box.node_id
+    assert hit_test(result, -50.0, -50.0) is None

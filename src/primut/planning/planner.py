@@ -508,4 +508,6 @@ def plan(inp: PlannerInput) -> PlanGraph:
         label_prefix=inp.label_prefix,
         settings=inp.primer_settings,
         excluded_reuse=inp.excluded_reuse,
+        base_plasmid_name=inp.base_plasmid.name,
+        target_cds_name=inp.target_cds.name,
     )

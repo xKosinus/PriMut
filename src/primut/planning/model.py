@@ -379,6 +379,8 @@ class PlanGraph:
     label_prefix: str = ""
     settings: PrimerSettings = field(default_factory=PrimerSettings)
     excluded_reuse: tuple[str, ...] = ()
+    base_plasmid_name: str = ""
+    target_cds_name: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-compatible dictionary (the persistence payload)."""
@@ -395,6 +397,8 @@ class PlanGraph:
             "label_prefix": self.label_prefix,
             "settings": self.settings.to_dict(),
             "excluded_reuse": list(self.excluded_reuse),
+            "base_plasmid_name": self.base_plasmid_name,
+            "target_cds_name": self.target_cds_name,
         }
 
     @classmethod
@@ -413,6 +417,8 @@ class PlanGraph:
             label_prefix=str(data.get("label_prefix", "")),
             settings=PrimerSettings.from_dict(data.get("settings", {})),
             excluded_reuse=tuple(str(x) for x in data.get("excluded_reuse", [])),
+            base_plasmid_name=str(data.get("base_plasmid_name", "")),
+            target_cds_name=str(data.get("target_cds_name", "")),
         )
 
 
