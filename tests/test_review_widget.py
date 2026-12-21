@@ -134,3 +134,29 @@ def test_review_widget_set_plan_inputs_preserves_excluded_reuse(qapp) -> None:
     plasmid, cds, targets, available, settings, mode, _graph = _inputs()
     w.set_plan_inputs(plasmid, cds, targets, available, settings, mode, "", ())
     assert "K2N" in w.excluded_reuse()
+
+
+def test_review_widget_root_plans_from_fork(qapp) -> None:
+    from primut.planning.model import CDSRef, PlasmidRef, PrimerSettings, TargetVariant, VariantRef
+    from primut.protocol_model import ProtocolMode
+
+    w = _widget()
+    # Targets contain the fork K2N; root K2N makes the planner add only M4G.
+    plasmid = PlasmidRef("p", "pET", PLASMID_SEQ, "linear", 1, "hash")
+    cds = CDSRef("gfp", 30, 30 + len(CDS), 1, 2)
+    fork = VariantRef("K2N", "K2N", ("K2N",), "achieved", "databank")
+    w.set_plan_inputs(
+        plasmid,
+        cds,
+        [TargetVariant("", ("K2N", "M4G"))],
+        (),
+        PrimerSettings(),
+        ProtocolMode.STANDARD,
+        "",
+        (),
+        root=fork,
+    )
+    graph = w.replan()
+    assert graph is not None
+    assert graph.root.key == "K2N"
+    assert graph.estimated_reactions == 1

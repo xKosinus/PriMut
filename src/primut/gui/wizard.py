@@ -94,7 +94,7 @@ class NewPlanWizard(QDialog):
         self.plasmid_step._cds_name.textChanged.connect(self._refresh)
         self.plasmid_step._start.valueChanged.connect(self._refresh)
         self.plasmid_step._end.valueChanged.connect(self._refresh)
-        self.mutations_step._mutations.textChanged.connect(self._refresh)
+        self.mutations_step.target_table.targetsChanged.connect(self._refresh)
         self._name.textChanged.connect(self._refresh)
 
         self._go_to(0)

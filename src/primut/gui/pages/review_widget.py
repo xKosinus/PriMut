@@ -40,6 +40,7 @@ from primut.planning.model import (
     PlasmidRef,
     PrimerSettings,
     TargetVariant,
+    VariantRef,
 )
 from primut.planning.mutations import validate_targets
 from primut.planning.planner import plan
@@ -221,6 +222,7 @@ class ReviewWidget(QWidget):
         mode: ProtocolMode | str,
         label_prefix: str,
         excluded_reuse: tuple[str, ...] = (),
+        root: VariantRef | None = None,
     ) -> None:
         """Set the planning inputs carried over from the wizard."""
         self._plasmid = plasmid
@@ -228,6 +230,7 @@ class ReviewWidget(QWidget):
         self._targets = list(targets)
         self._available = tuple(available)
         self._settings = settings
+        self._root = root
         mode_value = mode.value if isinstance(mode, ProtocolMode) else str(mode)
         index = self._mode_combo.findData(mode_value)
         if index >= 0:
@@ -245,6 +248,10 @@ class ReviewWidget(QWidget):
             box.toggled.connect(self._on_control_changed)
             self._reuse_checks[key] = box
             self._reuse_box.addWidget(box)
+
+    def set_root(self, root: VariantRef | None) -> None:
+        """Set (or clear) the fork root construct the planner plans from."""
+        self._root = root
 
     def _current_settings(self) -> PrimerSettings:
         """Return the settings with the widget's primer-pairs-per-reaction value."""
@@ -334,6 +341,7 @@ class ReviewWidget(QWidget):
                 reuse=True,
                 label_prefix=self.label_prefix(),
                 excluded_reuse=self.excluded_reuse(),
+                root=getattr(self, "_root", None),
             )
             graph = plan(inp)
         except ValueError as error:

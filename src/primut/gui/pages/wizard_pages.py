@@ -169,56 +169,43 @@ class MutationsStep(WizardStep):
     """Collects the desired target variants (optional at draft time)."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        """Create the mutations step."""
+        """Create the mutations step with the shared target table widget."""
         super().__init__(parent)
-        self._mutations = QPlainTextEdit(self)
-        self._mutations.setPlaceholderText(
-            "One target variant per line, e.g. N123G,L58A or V2: N123G L58A\n# comments and blank lines are ignored"
-        )
-        self._mutations.setMinimumHeight(120)
-        self._targets: list[TargetVariant] = []
-        self._errors: list[str] = []
+        from primut.gui.pages.target_table import TargetTableWidget
+
+        self.target_table = TargetTableWidget(self)
+        self.target_table.targetsChanged.connect(self._on_targets_changed)
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Target mutations (optional for a draft)"))
-        layout.addWidget(self._mutations)
-        self._mutations.textChanged.connect(self._parse)
+        layout.addWidget(self.target_table)
 
-    def _parse(self) -> None:
-        """Re-parse the pasted list, recording targets or errors."""
-        from primut.planning.mutations import parse_target_list
-
-        text = self._mutations.toPlainText()
-        try:
-            self._targets = parse_target_list(text)
-            self._errors = []
-        except ValueError as error:
-            self._targets = []
-            self._errors = [str(error)]
+    def _on_targets_changed(self) -> None:
+        """Keep the legacy ``_mutations`` attribute behaviour (re-parse) on change."""
+        self._targets = self.target_table.targets()
 
     def set_mutations(self, text: str) -> None:
         """Set the mutation text."""
-        self._mutations.setPlainText(text)
-        self._parse()
+        self.target_table.set_text(text)
+        self._targets = self.target_table.targets()
 
     def targets(self) -> list[TargetVariant]:
         """Return the parsed target variants (empty when the text is invalid)."""
-        return list(self._targets)
+        return self.target_table.targets()
 
     def validation_errors(self) -> list[str]:
         """Return parse/validation error messages (empty when valid)."""
-        return list(self._errors)
+        return self.target_table.validation_errors()
 
     def mutations(self) -> list[str]:
         """Return the flattened mutation strings of all targets."""
-        return [mutation for target in self._targets for mutation in target.mutations]
+        return [mutation for target in self.targets() for mutation in target.mutations]
 
     def is_valid(self) -> bool:
         """Return ``True`` when every non-blank line parses into targets."""
-        return not self._errors
+        return self.target_table.is_valid()
 
     def summary(self) -> str:
         """Return a one-line summary for the review page."""
-        return f"{len(self._targets)} target(s)"
+        return f"{len(self.targets())} target(s)"
 
 
 class ReviewStep(WizardStep):
