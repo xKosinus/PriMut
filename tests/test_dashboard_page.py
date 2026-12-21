@@ -74,3 +74,63 @@ def test_dashboard_new_plan_signal(qapp, app_instance) -> None:
     page.newPlanRequested.connect(lambda: got.append(1))
     page._new_button.click()
     assert got == [1]
+
+
+# ---------------------------------------------------------------- phase 4
+
+
+_FLANK = "AGCTAGCTAGCTAGCTAGCTAGCTAGCTAG"
+_CDS = "ATGAAACTTATGCGAGTTGAGAGCTAA"
+_PLASMID_SEQ = _FLANK + _CDS + _FLANK
+
+
+def _planned_draft(engine, name: str = "Planned"):
+    from primut.planning.model import CDSRef, PlannerInput, PlasmidRef, PrimerSettings, TargetVariant
+    from primut.planning.planner import plan
+
+    graph = plan(
+        PlannerInput(
+            base_plasmid=PlasmidRef("p", "pET", _PLASMID_SEQ, "linear", 1, "hash"),
+            target_cds=CDSRef("gfp", 30, 30 + len(_CDS), 1, 2),
+            targets=(TargetVariant("", ("K2N",)),),
+            primer_settings=PrimerSettings(),
+        )
+    )
+    return plan_io.create_planned_draft(
+        engine,
+        name=name,
+        plasmid_name="pET",
+        sequence=_PLASMID_SEQ,
+        topology="linear",
+        cds_name="gfp",
+        cds_start=30,
+        cds_end=30 + len(_CDS),
+        graph=graph,
+    )
+
+
+def test_dashboard_plan_progress_uses_targets_when_planned(qapp, app_instance) -> None:
+    from primut.gui.pages.dashboard_page import plan_progress
+    from primut.io import variant_io
+
+    plan = _planned_draft(app_instance.engine)
+    assert plan_progress(app_instance.engine, plan) == (0, 1)
+    variant_io.update_variant(app_instance.engine, "K2N", status="achieved")
+    assert plan_progress(app_instance.engine, plan) == (1, 1)
+    page = app_instance._page("DashboardPage")
+    page.refresh()
+    row = page.plan_rows()[0]
+    assert row["targets_progress"] == (1, 1)
+    assert row["progress"] == row["targets_progress"]
+
+
+def test_dashboard_plan_progress_falls_back_to_steps_for_unplanned(qapp, app_instance) -> None:
+    from primut.gui.pages.dashboard_page import plan_progress
+
+    plan = _create_plan(app_instance.engine, "Legacy")
+    assert plan_progress(app_instance.engine, plan) == (0, 0)
+    page = app_instance._page("DashboardPage")
+    page.refresh()
+    row = page.plan_rows()[0]
+    assert row["targets_progress"] == (0, 0)
+    assert row["progress"] == row["targets_progress"]

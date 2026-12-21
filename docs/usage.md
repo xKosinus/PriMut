@@ -79,39 +79,61 @@ primut            # or: python -m primut
 ```
 
 The GUI opens on a **Plans dashboard** listing the ten most recently updated
-mutagenesis plans with their name, status, and step progress (achieved / total
-steps); the most recent plan is highlighted. Each row has an **Open** button
-(reserved for the plan detail view, which arrives with Phase 4; it emits
-`openPlanRequested` but no detail page listens yet) and **New Plan** is always
-available in the header.
+mutagenesis plans with their name, status, and progress; the most recent plan
+is highlighted. A planned plan's progress is `x/y targets · a/b steps` (targets
+count when achieved or verification-sequenced); unplanned legacy drafts keep the
+step count. Each row has an **Open** button that opens the **Plan detail page**,
+and **New Plan** is always available in the header.
 
 With an empty database the **New Plan wizard** opens automatically at the
 base-sequence step. If you cancel it you land on the dashboard's empty-state
 welcome panel, whose **Start a new plan** (and the header **New Plan**) button
 reopens the wizard. The wizard has four steps — **base sequence** (plasmid name
-and DNA), **target CDS** (name, start/end, topology), **mutations** (optional
-one-per-line wish list), and **review** — with Back/Next gated by validation;
-Back never loses entered data. **Finish** creates one draft plan with its
-plasmid, target CDS, and version 1 in a single transaction, then returns to the
-dashboard with the new plan listed; nothing is written unless Finish succeeds.
-The old static **Home / task-selection page (`SelectionPage`) is no longer the
-startup page**; it stays reachable from the sidebar until the Phase 4/5 flows
-replace it. Key behaviours:
+and DNA), **target CDS** (name, start/end, topology), **mutations** (target
+table: one variant per line, e.g. `N123G,L58A` or `V2: N123G L58A`; `#` comments
+and blank lines ignored), and **review** — with Back/Next gated by validation;
+Back never loses entered data. The **review** step shows the inputs summary,
+the planned build graph (SVG), the rounds table, the reuse summary (reused
+constructs and reactions saved), warnings, and the cost estimate (reactions,
+rounds, primers, manual steps), plus re-plan controls: primer pairs per
+reaction (1–2), protocol mode, label prefix, plan note, and per-construct reuse
+exclusion checkboxes. **Finish** validates the targets, designs primers against
+the actual parent sequence, and creates one draft plan with its plasmid, target
+CDS, version 1, target variants, and plan steps in a single transaction, then
+returns to the dashboard; nothing is written unless Finish succeeds (an invalid
+mutation shows an error in the review).
+
+The **Plan detail page** has six tabs: **Overview** (status, progress, inputs,
+description and plan notes, quick actions), **Graph** (interactive build graph;
+click a node for its details), **Rounds** (steps, parents, mutations, primers,
+status), **Variants** (target table), **History** (versions, amendments/branches
+placeholder), and **Export** (placeholder until Phase 6). Lifecycle actions
+(Activate, Pause, Resume, Abandon, Archive) change the plan status; **Re-plan**
+opens the review dialog pre-filled from the saved plan: a `draft` plan's
+version 1 is replaced in place, while re-planning an `active` or `paused` plan
+creates a new plan version (reason `replan`) and leaves the old version intact.
+Record outcome, Branch, and Amend are placeholders until Phase 5. The old static
+**Home / task-selection page (`SelectionPage`) is no longer the startup page**;
+it stays reachable from the sidebar until the Phase 4/5 flows replace it.
+
+Key behaviours:
 
 - **Reactive layout** — the window rescales with screen resolution (fonts, padding,
   and the sidebar width all scale with the display DPI), and labels wrap so text is
   never clipped on small screens.
 - **Colourblind-safe theming** — seven colour schemes, including CVD-safe palettes;
-  no information is conveyed by colour alone.
+  no information is conveyed by colour alone (the build graph uses shape, line
+  style, and text labels too).
 - **Primer page** — paste a sequence and mutations, set flanking length, and design;
   results render in an SVG diagram plus a table.
 - **SLiCE page** — design assembly primers; the melting-temperature range is
   controlled with **horizontal sliders** (min / max Tm) with live value labels.
 - **Build order** — the planner reuses existing constructs from the variant
-  databank to minimise reactions.
+  databank to minimise reactions; shared intermediates save reactions, and
+  mutations within 21 nt merge into one primer pair (split above 6 nt changes).
 - **New Plan wizard** — base sequence → target CDS → mutations → review; Finish
-  creates one draft plan (and its plasmid/CDS) in a single transaction. Cancel
-  leaves nothing behind.
+  creates one draft plan (and its plasmid/CDS/targets/steps) in a single
+  transaction. Cancel leaves nothing behind.
 - **Plasmid Editor** — a standalone editor with circular/linear/sequence views,
   overlays, translation tracks, cutsites, ORFs, an inspector, find, and autosave.
   The autosave (recovery) folder is configurable under **Settings → Plasmid editor

@@ -27,12 +27,25 @@ RECENT_LIMIT = 10
 
 def plan_progress(engine: Engine, plan: Any) -> tuple[int, int]:
     """
-    Return ``(achieved, total)`` steps for the plan's current version.
+    Return the progress pair for a plan: achieved-or-verified targets when planned, else steps.
 
     :param engine: the database engine.
     :param plan: the :class:`MutagenesisPlan` row.
-    :return: achieved and total step counts (both 0 when the version has none).
+    :return: ``(done_targets, total_targets)`` for planned plans, else
+        ``(achieved_steps, total_steps)`` (both 0 when the version has none).
     """
+    done_targets, total_targets = plan_io.plan_targets_progress(engine, plan.id)
+    if total_targets > 0:
+        return (done_targets, total_targets)
+    version = plan_io.get_version(engine, plan.id, plan.current_version or 1)
+    if version is None or version.id is None:
+        return (0, 0)
+    steps = plan_io.list_steps(engine, version.id)
+    return (sum(1 for step in steps if step.status == "achieved"), len(steps))
+
+
+def _step_counts(engine: Engine, plan: Any) -> tuple[int, int]:
+    """Return ``(achieved_steps, total_steps)`` for the plan's current version."""
     version = plan_io.get_version(engine, plan.id, plan.current_version or 1)
     if version is None or version.id is None:
         return (0, 0)
@@ -130,7 +143,11 @@ class DashboardPage(ScrollableFrame):
             if widget is not None:
                 widget.deleteLater()
         for index, plan in enumerate(plans):
-            achieved, total = plan_progress(self._app.engine, plan)
+            plan_id = plan.id or 0
+            targets_done, targets_total = plan_io.plan_targets_progress(self._app.engine, plan_id)
+            step_achieved, step_total = _step_counts(self._app.engine, plan)
+            progress = (targets_done, targets_total) if targets_total > 0 else (step_achieved, step_total)
+            achieved, total = progress
             updated = plan.modified_at or plan.created_at
             highlighted = index == 0
             self._rows.append(
@@ -139,21 +156,36 @@ class DashboardPage(ScrollableFrame):
                     "name": plan.name,
                     "status": plan.status,
                     "updated": updated.isoformat() if updated is not None else "",
-                    "achieved": achieved,
-                    "total": total,
-                    "progress": (achieved, total),
+                    "achieved": step_achieved,
+                    "total": step_total,
+                    "targets_progress": (targets_done, targets_total),
+                    "progress": progress,
                     "highlighted": highlighted,
                 }
             )
             if plan.id is not None:
+                if targets_total > 0:
+                    subtitle = (
+                        f"{plan.status}  ·  {targets_done}/{targets_total} targets  ·  "
+                        f"{step_achieved}/{step_total} steps"
+                    )
+                else:
+                    subtitle = f"{plan.status}  ·  {achieved}/{total} steps"
                 self._cards_layout.addWidget(
-                    self._build_card(plan.name, plan.status, achieved, total, plan.id, highlighted=highlighted)
+                    self._build_card(
+                        plan.name,
+                        subtitle,
+                        achieved,
+                        total,
+                        plan.id,
+                        highlighted=highlighted,
+                    )
                 )
         self._empty.setVisible(not plans)
         self._cards.setVisible(bool(plans))
 
     def _build_card(
-        self, name: str, status: str, achieved: int, total: int, plan_id: int, *, highlighted: bool = False
+        self, name: str, subtitle_text: str, achieved: int, total: int, plan_id: int, *, highlighted: bool = False
     ) -> QWidget:
         """Return one plan card widget, accent-bordered when it is the most recent plan."""
         palette = self._app.active_palette
@@ -167,7 +199,7 @@ class DashboardPage(ScrollableFrame):
         title = QLabel(name)
         title.setStyleSheet(f"color: {palette.fg};")
         text.addWidget(title)
-        subtitle = QLabel(f"{status}  ·  {achieved}/{total} steps")
+        subtitle = QLabel(subtitle_text)
         subtitle.setStyleSheet(f"color: {palette.fg_secondary};")
         text.addWidget(subtitle)
         row.addLayout(text, stretch=1)
