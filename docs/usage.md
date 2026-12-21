@@ -78,10 +78,23 @@ primut --cli check-display
 primut            # or: python -m primut
 ```
 
-The GUI opens on a **Plans dashboard** listing recent mutagenesis plans with
-their status and step progress. With an empty database it opens the **New Plan
-wizard** instead, walking through the base sequence, the target CDS, the
-mutations, and a review before saving a draft plan. Key behaviours:
+The GUI opens on a **Plans dashboard** listing the ten most recently updated
+mutagenesis plans with their name, status, and step progress (achieved / total
+steps); the most recent plan is highlighted. Each row has an **Open** button and
+**New Plan** is always available in the header.
+
+With an empty database the **New Plan wizard** opens automatically at the
+base-sequence step. If you cancel it you land on the dashboard's empty-state
+welcome panel, whose **Start a new plan** (and the header **New Plan**) button
+reopens the wizard. The wizard has four steps — **base sequence** (plasmid name
+and DNA), **target CDS** (name, start/end, topology), **mutations** (optional
+one-per-line wish list), and **review** — with Back/Next gated by validation;
+Back never loses entered data. **Finish** creates one draft plan with its
+plasmid, target CDS, and version 1 in a single transaction, then returns to the
+dashboard with the new plan listed; nothing is written unless Finish succeeds.
+The old static **Home / task-selection page (`SelectionPage`) is no longer the
+startup page**; it stays reachable from the sidebar until the Phase 4/5 flows
+replace it. Key behaviours:
 
 - **Reactive layout** — the window rescales with screen resolution (fonts, padding,
   and the sidebar width all scale with the display DPI), and labels wrap so text is
