@@ -1373,6 +1373,7 @@ def restart_candidates(engine: Engine, plan_id: int, failed_step_id: int) -> lis
                     is_ancestor=variant.id in failed_ancestors,
                     is_parent=step is not None and variant.id == step.parent_variant_id,
                     external=external,
+                    variant_id=variant.id,
                 )
             )
 
@@ -1435,7 +1436,8 @@ def restart_candidates(engine: Engine, plan_id: int, failed_step_id: int) -> lis
             if latest is not None and latest.outcome == "partial" and latest.sequence_verified:
                 observed = tuple(
                     sorted(
-                        _canonical_list(latest.observed_mutations) + _canonical_list(latest.unexpected_mutations),
+                        set(_canonical_list(latest.observed_mutations))
+                        | set(_canonical_list(latest.unexpected_mutations)),
                         key=natural_sort_key,
                     )
                 )

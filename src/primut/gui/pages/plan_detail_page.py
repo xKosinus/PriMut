@@ -32,6 +32,20 @@ if TYPE_CHECKING:
 _TAB_NAMES = ("Overview", "Graph", "Rounds", "Variants", "History", "Export")
 
 
+def _descendants(graph: PlanGraph, child_key: str) -> set[str]:
+    """Return the descendant keys produced below ``child_key`` (excluding it)."""
+    result: set[str] = set()
+    frontier = {child_key}
+    while frontier:
+        next_frontier: set[str] = set()
+        for step in graph.steps:
+            if step.parent_key in frontier and step.child_key not in result and step.child_key != child_key:
+                result.add(step.child_key)
+                next_frontier.add(step.child_key)
+        frontier = next_frontier
+    return result
+
+
 class PlanDetailPage(ScrollableFrame):
     """Detail view for one plan: status, graph, rounds, variants, history, export."""
 
@@ -46,7 +60,10 @@ class PlanDetailPage(ScrollableFrame):
         self._graph: PlanGraph | None = None
         self._replan_dialog: Any = None
         self._outcome_dialog: Any = None
+        self._amend_dialog: Any = None
         self._round_step_ids: list[int] = []
+        self._failed_nodes: dict[str, int] = {}
+        self._selected_node_id: str | None = None
         self._build()
         self._show_empty()
 
@@ -112,7 +129,7 @@ class PlanDetailPage(ScrollableFrame):
         self._branch_button.setToolTip("Available in a later task")
         self._amend_button = QPushButton("Amend…", self._overview_tab)
         self._amend_button.setEnabled(False)
-        self._amend_button.setToolTip("Available in a later task")
+        self._amend_button.clicked.connect(self._on_amend_clicked)
         for button in (self._record_outcome_button, self._branch_button, self._amend_button):
             phase5.addWidget(button)
         phase5.addStretch(1)
@@ -129,9 +146,13 @@ class PlanDetailPage(ScrollableFrame):
         self._graph_placeholder.setWordWrap(True)
         self._node_details = QLabel(self._graph_tab)
         self._node_details.setWordWrap(True)
+        self._amend_node_button = QPushButton("Amend from here", self._graph_tab)
+        self._amend_node_button.setEnabled(False)
+        self._amend_node_button.clicked.connect(self._on_amend_node_clicked)
         graph_layout.addWidget(self._graph_placeholder)
         graph_layout.addWidget(self.graph_widget, stretch=1)
         graph_layout.addWidget(self._node_details)
+        graph_layout.addWidget(self._amend_node_button)
         self._tabs.addTab(self._graph_tab, "Graph")
 
         # Rounds tab
@@ -221,8 +242,12 @@ class PlanDetailPage(ScrollableFrame):
             self._abandon_button,
             self._archive_button,
             self._record_outcome_button,
+            self._amend_button,
+            self._branch_button,
+            self._amend_node_button,
         ):
             button.setEnabled(False)
+        self._failed_nodes = {}
         self._rounds_outcome_button.setEnabled(False)
         self._rounds_status_label.setText("")
         self._round_step_ids = []
@@ -300,6 +325,20 @@ class PlanDetailPage(ScrollableFrame):
 
         # Record outcome availability.
         self._record_outcome_button.setEnabled(plan.status in ("active", "paused", "draft") and bool(steps))
+        # Amend availability: a failed/partial current-version step on an active/paused plan.
+        current_steps_all = plan_io.current_version_steps(engine, plan_id)
+        self._failed_nodes = {}
+        self._selected_node_id = None
+        for failed_step in current_steps_all:
+            if failed_step.status in ("failed", "partial") and failed_step.id is not None:
+                child = variant_io.get_variant_by_id(engine, failed_step.child_variant_id)
+                if child is not None:
+                    from primut.core.mutation import variant_key
+
+                    child_mutations = tuple(m.strip() for m in child.mutations.split(",") if m.strip())
+                    self._failed_nodes[variant_key(list(child_mutations))] = failed_step.id
+        self._amend_button.setEnabled(plan.status in ("active", "paused") and bool(self._failed_nodes))
+        self._amend_node_button.setEnabled(False)
 
         # Rounds tab
         if graph is not None:
@@ -344,7 +383,34 @@ class PlanDetailPage(ScrollableFrame):
         versions = plan_io.list_versions(engine, plan_id)
         version_lines = [f"v{v.version} ({v.reason}){' — ' + v.note if v.note else ''}" for v in versions]
         history_text = "Versions:\n" + "\n".join(version_lines)
-        history_text += "\n\nAmendments, branches, and outcome events arrive in Phase 5."
+        versions_by_id = {v.id: v for v in versions}
+        amendments = plan_io.list_amendments(engine, plan_id)
+        if amendments:
+            amendment_lines: list[str] = []
+            for amendment in amendments:
+                base = versions_by_id.get(amendment.base_version_id)
+                new = versions_by_id.get(amendment.new_version_id)
+                restart_label = "WT"
+                if amendment.restart_variant_id is not None:
+                    restart_variant = variant_io.get_variant_by_id(engine, amendment.restart_variant_id)
+                    if restart_variant is not None:
+                        restart_label = restart_variant.label
+                line = (
+                    f"v{base.version if base else '?'} → v{new.version if new else '?'}: "
+                    f"restart {restart_label}, retained {amendment.retained_mutations or '—'}, "
+                    f"abandoned {amendment.abandoned_mutations or '—'}"
+                )
+                if amendment.reason:
+                    line += f" — {amendment.reason}"
+                amendment_lines.append(line)
+            history_text += "\n\nAmendments:\n" + "\n".join(amendment_lines)
+        else:
+            history_text += "\n\nAmendments: none"
+        branches = plan_io.list_branch_plans(engine, plan_id)
+        if branches:
+            history_text += "\n\nBranches:\n" + "\n".join(f"Branch: {b.name} ({b.status})" for b in branches)
+        else:
+            history_text += "\n\nBranches: none"
         self._history_label.setText(history_text)
         self.planChanged.emit(plan_id)
 
@@ -364,6 +430,33 @@ class PlanDetailPage(ScrollableFrame):
         self._outcome_dialog = dialog
         dialog.accepted.connect(lambda: self.show_plan(self._plan_id) if self._plan_id is not None else None)
         dialog.show()
+
+    def _open_amend_dialog(self, step_id: int) -> None:
+        """Open the amend dialog for ``step_id`` and reload on accept."""
+        if self._plan_id is None:
+            return
+        from primut.gui.dialogs import AmendDialog
+
+        dialog = AmendDialog(self._app, self._plan_id, step_id, self)
+        self._amend_dialog = dialog
+        dialog.accepted.connect(lambda: self.show_plan(self._plan_id) if self._plan_id is not None else None)
+        dialog.show()
+
+    def _on_amend_clicked(self) -> None:
+        """Open the amend dialog for the first failed/partial current-version step."""
+        if self._plan_id is None:
+            return
+        engine = self._app.engine
+        steps = plan_io.current_version_steps(engine, self._plan_id)
+        target = next((s for s in steps if s.status in ("failed", "partial") and s.id is not None), None)
+        if target is not None and target.id is not None:
+            self._open_amend_dialog(target.id)
+
+    def _on_amend_node_clicked(self) -> None:
+        """Open the amend dialog for the failed/partial step of the selected node."""
+        node_id = self._selected_node_id or self.selected_node()
+        if node_id is not None and node_id in self._failed_nodes:
+            self._open_amend_dialog(self._failed_nodes[node_id])
 
     def _on_record_outcome_clicked(self) -> None:
         """Open the outcome dialog for the first step needing an outcome."""
@@ -385,6 +478,7 @@ class PlanDetailPage(ScrollableFrame):
 
     def _on_node_selected(self, node_id: str) -> None:
         """Show details for the clicked graph node."""
+        self._selected_node_id = node_id
         if self._graph is None:
             return
         node = next((n for n in self._graph.nodes if n.node_id == node_id), None)
@@ -394,6 +488,7 @@ class PlanDetailPage(ScrollableFrame):
         self._node_details.setText(
             f"{node.label}\nMutations: {mutations}\nRound: {node.round_number}\nStatus: {node.status}"
         )
+        self._amend_node_button.setEnabled(node.node_id in self._failed_nodes)
 
     def _set_status(self, status: str) -> None:
         """Change the plan's lifecycle status and reload."""

@@ -499,3 +499,266 @@ class OutcomeDialog(QDialog):
             return None
         self.accept()
         return result
+
+
+class AmendDialog(QDialog):
+    """Amend a plan from a ranked restart construct, with a diff preview."""
+
+    def __init__(self, app: Any, plan_id: int, failed_step_id: int, parent: Any = None) -> None:
+        """Load the plan, rank restart candidates, and build the preview."""
+        super().__init__(parent)
+        self._app = app
+        self._plan_id = plan_id
+        self._failed_step_id = failed_step_id
+        self._amend_result: Any = None
+        self._targets: list[Any] = []
+        self._settings: Any = None
+        self._mode: Any = None
+        self._label_prefix = ""
+        self._excluded_reuse: tuple[str, ...] = ()
+        self._max_primer_groups = 1
+        self._available: tuple[Any, ...] = ()
+        self._plasmid: Any = None
+        self._cds: Any = None
+        self._base_version: Any = None
+        self._step: Any = None
+        self._failed_child_key = ""
+        self._failed_parent_key: str | None = None
+        self._descendant_keys: tuple[str, ...] = ()
+        self._candidates: list[Any] = []
+        self.setWindowTitle("Amend plan")
+        self.resize(640, 480)
+
+        self._restart_combo = QComboBox(self)
+        self._reason_edit = QLineEdit(self)
+        self._reason_edit.setPlaceholderText("Reason for the amendment")
+        self._preview_label = QLabel(self)
+        self._preview_label.setWordWrap(True)
+        self._error_label = QLabel(self)
+        self._error_label.setStyleSheet("color: crimson;")
+        self._error_label.setWordWrap(True)
+        form = QFormLayout()
+        form.addRow("Restart point", self._restart_combo)
+        form.addRow("Reason", self._reason_edit)
+        buttons = QDialogButtonBox(self)
+        save_button = buttons.addButton("Amend", QDialogButtonBox.ButtonRole.AcceptRole)
+        buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
+        save_button.clicked.connect(self._on_save_clicked)
+        buttons.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addWidget(self._preview_label)
+        layout.addWidget(self._error_label)
+        layout.addWidget(buttons)
+        self._restart_combo.currentIndexChanged.connect(self._refresh_preview)
+        self._load()
+        self._refresh_preview()
+
+    def _load(self) -> None:
+        """Load the plan inputs, targets, and ranked restart candidates."""
+        import json
+
+        from primut.core.mutation import variant_key
+        from primut.gui.pages.plan_detail_page import _descendants
+        from primut.io import plan_io, plasmid_io, variant_io
+        from primut.planning.amend import rank_restart_candidates
+        from primut.planning.model import CDSRef, PlasmidRef, PrimerSettings, TargetVariant
+        from primut.protocol_model import ProtocolMode
+
+        engine = self._app.engine
+        plan = plan_io.get_plan(engine, self._plan_id)
+        if plan is None:
+            return
+        graph = plan_io.load_plan_graph(engine, self._plan_id)
+        version = plan_io.get_version(engine, self._plan_id, plan.current_version)
+        step = plan_io.get_step(engine, self._failed_step_id)
+        if version is None or step is None:
+            return
+        self._base_version = version
+        self._step = step
+        plasmid = plasmid_io.get_plasmid(engine, plan.base_plasmid_id)
+        cds_rows = plasmid_io.list_cds(engine, plan.base_plasmid_id)
+        cds_row = next((row for row in cds_rows if row.id == plan.target_cds_id), None)
+        if plasmid is None or cds_row is None:
+            return
+        self._plasmid = PlasmidRef(
+            key="",
+            name=plasmid.name,
+            sequence=plasmid.sequence,
+            topology=plasmid.topology,
+            plasmid_id=plasmid.id,
+            sequence_hash=plasmid.sequence_hash,
+        )
+        self._cds = CDSRef(
+            name=cds_row.name, start=cds_row.start, end=cds_row.end, strand=cds_row.strand, cds_id=cds_row.id
+        )
+        targets: list[TargetVariant] = []
+        for row in plan_io.list_targets(engine, self._plan_id):
+            variant = variant_io.get_variant_by_id(engine, row.variant_id)
+            if variant is None:
+                continue
+            mutations = tuple(m.strip() for m in variant.mutations.split(",") if m.strip())
+            targets.append(TargetVariant(label=variant.label, mutations=mutations))
+        self._targets = targets
+        stored = json.loads(plan.settings_json or "{}")
+        self._settings = PrimerSettings.from_dict(stored.get("primer_settings", {}))
+        mode_value = stored.get("mode", "standard")
+        try:
+            self._mode = ProtocolMode(mode_value)
+        except ValueError:
+            self._mode = ProtocolMode.STANDARD
+        self._label_prefix = str(stored.get("label_prefix", ""))
+        self._excluded_reuse = tuple(str(x) for x in stored.get("excluded_reuse", []))
+        self._max_primer_groups = int(stored.get("max_primer_groups_per_step", 1))
+        self._available = tuple(
+            plan_io.list_available_constructs(engine, base_plasmid_id=plan.base_plasmid_id, cds_id=plan.target_cds_id)
+        )
+        child_variant = variant_io.get_variant_by_id(engine, step.child_variant_id)
+        if child_variant is not None:
+            mutations = tuple(m.strip() for m in child_variant.mutations.split(",") if m.strip())
+            self._failed_child_key = variant_key(list(mutations))
+        parent_variant = (
+            variant_io.get_variant_by_id(engine, step.parent_variant_id) if step.parent_variant_id is not None else None
+        )
+        if parent_variant is not None:
+            p_muts = tuple(m.strip() for m in parent_variant.mutations.split(",") if m.strip())
+            self._failed_parent_key = variant_key(list(p_muts))
+        if graph is not None:
+            self._descendant_keys = tuple(sorted(_descendants(graph, self._failed_child_key)))
+        candidates = plan_io.restart_candidates(engine, self._plan_id, self._failed_step_id)
+        ranked = rank_restart_candidates(candidates, targets)
+        self._candidates = ranked
+        self._restart_combo.blockSignals(True)
+        self._restart_combo.clear()
+        model = self._restart_combo.model()
+        for candidate in ranked:
+            muts = ", ".join(candidate.mutations) if candidate.mutations else "WT"
+            text = f"{candidate.label} ({muts})"
+            if candidate.external:
+                text += " — external: use Branch instead"
+            self._restart_combo.addItem(text, candidate)
+            index = self._restart_combo.count() - 1
+            if candidate.external and hasattr(model, "item"):
+                item = model.item(index)
+                if item is not None:
+                    item.setEnabled(False)
+        self._restart_combo.blockSignals(False)
+
+    def restart_keys(self) -> list[str]:
+        """Return the candidate restart keys in combo order."""
+        return [candidate.key for candidate in self._candidates]
+
+    def selected_restart(self) -> Any:
+        """Return the selected :class:`RestartCandidate`, or ``None``."""
+        data = self._restart_combo.currentData()
+        return data if hasattr(data, "key") else None
+
+    def preview_text(self) -> str:
+        """Return the shown preview text."""
+        return self._preview_label.text()
+
+    def _restart_ref(self, candidate: Any, *, label: str | None = None, source: str | None = None) -> Any:
+        """Build the planning :class:`VariantRef` for a restart candidate."""
+        from primut.planning.model import VariantRef
+
+        return VariantRef(
+            key=candidate.key,
+            label=label or candidate.label,
+            mutations=candidate.mutations,
+            status=candidate.status,
+            source=source or candidate.origin,
+        )
+
+    def _run_amend(self, candidate: Any, restart_ref: Any) -> Any:
+        """Run the pure amend algorithm for ``candidate``; raises ``ValueError``."""
+        from primut.planning.amend import AmendInput, amend
+
+        inp = AmendInput(
+            plan_ref=str(self._plan_id),
+            plasmid=self._plasmid,
+            cds=self._cds,
+            targets=tuple(self._targets),
+            base_version_id=self._base_version.id or 0,
+            failed_step_key=self._failed_child_key,
+            failed_step_parent_key=self._failed_parent_key,
+            failed_step_mutations=tuple(m.strip() for m in self._step.mutations_added.split(",") if m.strip()),
+            restart=restart_ref,
+            available=self._available,
+            known_descendant_keys=self._descendant_keys,
+            settings=self._settings,
+            max_primer_groups_per_step=self._max_primer_groups,
+            mode=self._mode,
+            label_prefix=self._label_prefix,
+            excluded_reuse=self._excluded_reuse,
+            external=candidate.external,
+        )
+        return amend(inp)
+
+    def _refresh_preview(self, *_args: Any) -> None:
+        """Re-run the amend preview for the selected candidate."""
+        candidate = self.selected_restart()
+        self._amend_result = None
+        if candidate is None:
+            self._preview_label.setText("")
+            self._error_label.setText("No restart candidate is available.")
+            return
+        try:
+            result = self._run_amend(candidate, self._restart_ref(candidate))
+        except ValueError as error:
+            self._error_label.setText(str(error))
+            self._preview_label.setText("")
+            return
+        self._error_label.setText("")
+        self._amend_result = result
+        muts = ", ".join(candidate.mutations) if candidate.mutations else "WT"
+        lines = [
+            f"Restart: {candidate.label} ({muts})",
+            f"Retained: {', '.join(result.retained) or '—'}",
+            f"Abandoned: {', '.join(result.abandoned) or '—'}",
+            f"Satisfied targets: {', '.join(result.satisfied_targets) or '—'}",
+            f"Estimated: {result.graph.estimated_reactions} reaction(s), {result.graph.estimated_rounds} round(s)",
+        ]
+        for warning in result.warnings:
+            lines.append(f"Warning: {warning.message}")
+        self._preview_label.setText("\n".join(lines))
+
+    def _on_save_clicked(self) -> None:
+        """Save the amendment via the Amend button."""
+        self.save()
+
+    def save(self) -> Any:
+        """Create the amendment and close, or show an error and return ``None``."""
+        from primut.io import plan_io
+
+        self._refresh_preview()
+        candidate = self.selected_restart()
+        if candidate is None or self._amend_result is None:
+            return None
+        result = self._amend_result
+        restart_variant_id = candidate.variant_id
+        try:
+            if candidate.from_observed:
+                salvage = plan_io.create_salvage(
+                    self._app.engine,
+                    plan_id=self._plan_id,
+                    parent_variant_id=self._step.parent_variant_id,
+                    mutations=list(candidate.mutations),
+                    sequence_verified=True,
+                    step_id=self._failed_step_id,
+                )
+                restart_variant_id = salvage.id
+                result = self._run_amend(candidate, self._restart_ref(candidate, label=salvage.label, source="salvage"))
+            version, amendment = plan_io.apply_amendment(
+                self._app.engine,
+                plan_id=self._plan_id,
+                base_version_id=self._base_version.id or 0,
+                failed_step_id=self._failed_step_id,
+                restart_variant_id=restart_variant_id,
+                result=result,
+                reason=self._reason_edit.text().strip(),
+            )
+        except ValueError as error:
+            self._error_label.setText(str(error))
+            return None
+        self.accept()
+        return version, amendment

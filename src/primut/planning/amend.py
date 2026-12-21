@@ -55,6 +55,7 @@ class RestartCandidate:
     is_parent: bool = False
     external: bool = False
     from_observed: bool = False
+    variant_id: int | None = None
 
 
 def _is_verified(candidate: RestartCandidate) -> bool:
