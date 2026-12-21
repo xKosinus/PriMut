@@ -235,9 +235,6 @@ def plan(inp: PlannerInput) -> PlanGraph:
         if key in seen_keys:
             msg = f"duplicate target mutation set {key}"
             raise ValueError(msg)
-        if frozenset(mutations) == root_set:
-            msg = f"target {key} is identical to the root"
-            raise ValueError(msg)
         seen_keys.add(key)
         targets.append(
             (
@@ -261,8 +258,9 @@ def plan(inp: PlannerInput) -> PlanGraph:
     if inp.reuse:
         reuse_candidates = _collect_reuse(inp, target_sets, excluded_warnings)
 
-    # A target equal to a reuse candidate is satisfied (no step).
-    satisfied: set[str] = set()
+    # A target equal to the root or a reuse candidate is satisfied (no step).
+    root_satisfied: set[str] = {key for key, tset in target_sets.items() if key != "" and tset == root_set}
+    satisfied: set[str] = set(root_satisfied)
     for key, tset in target_sets.items():
         for variant in (c.variant for c in reuse_candidates.values()):
             if variant.mutation_set == tset:
@@ -416,7 +414,7 @@ def plan(inp: PlannerInput) -> PlanGraph:
     # Targets that were satisfied by reuse still need nodes.
     reuse_records: dict[str, tuple[str, set[str]]] = {}
     for key, _target, tset in targets:
-        if key not in satisfied:
+        if key not in satisfied or key in root_satisfied:
             continue
         match = next(c.variant for c in reuse_candidates.values() if c.variant.mutation_set == tset)
         node_kind[match.key] = "target"
@@ -489,7 +487,10 @@ def plan(inp: PlannerInput) -> PlanGraph:
             if construct.variant.mutation_set == _tset:
                 referenced.add(construct.variant.key)
     for key in list(node_kind):
-        node_kind[key] = "root" if key == root.key else ("target" if key in target_sets else node_kind[key])
+        if key == root.key:
+            node_kind[key] = "target" if (root.key and key in target_sets) else "root"
+        elif key in target_sets:
+            node_kind[key] = "target"
     nodes = tuple(
         GraphNode(
             node_id=key,
@@ -507,7 +508,7 @@ def plan(inp: PlannerInput) -> PlanGraph:
             label=target_labels[key],
             mutations=_sorted_mutations(tset),
             status="achieved" if key in satisfied else "planned",
-            source="reuse" if key in satisfied else "planned",
+            source=("root" if key in root_satisfied else "reuse") if key in satisfied else "planned",
         )
         for key, _target, tset in targets
     ]
