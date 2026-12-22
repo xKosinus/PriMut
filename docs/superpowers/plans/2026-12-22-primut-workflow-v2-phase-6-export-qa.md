@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Close the campaign loop: build one serialisable `Protocol` from relational rows, export HTML/PDF/JSON/CSV/SVG/labels from it (Export tab + `export_all`), add the headless CLI commands (`plan create/amend/export`, `editor check`, `version`; legacy aliases deprecated), a Settings author field + DB backup button, accessibility/help/error-banner polish, and packaging smoke checks.
+**Goal:** Close the campaign loop: build one serialisable `Protocol` from relational rows, export HTML/PDF/JSON/CSV/SVG/labels from it (Export tab + `export_all`), add the headless CLI commands (`plan create/amend/export`, `editor check`, `version`), remove the legacy protocol layer (`build_order.py`, legacy CLI aliases, legacy pages), a Settings author field + DB backup button, accessibility/help/error-banner polish, and packaging smoke checks.
 
 **Architecture:** Extend the existing `protocol_model.Protocol` with optional fields (rows-derived via a new `primut.plan_export.build_protocol`), add `primut.export` for `export_all` + CSV/SVG helpers (reusing `protocol_html`, `protocol_pdf`, `planning.graph_svg`, `labels`), wire an Export tab on `PlanDetailPage` and CLI subcommands in `main.py` (with a new `primut.cli` module for the plan commands), extend `SettingsPage`, and add accessibility names/shortcuts/help text.
 
@@ -21,7 +21,7 @@
 
 ## Review Focus
 
-1. **Legacy protocol compatibility.** Extending `Protocol`/`ProtocolStep` must keep `Protocol.from_dict` (old JSON without the new keys), `render_html`, `render_pdf`, and the legacy `protocol`/`export` CLI working with defaults; a legacy JSON file must export identically (Task 1, Task 2).
+1. **Plan-protocol model is the only protocol shape (legacy removed).** `Protocol.from_dict` on a dict missing the plan keys raises (no legacy defaults); the legacy `primer`/`protocol`/`export` CLI aliases, `core/build_order.py`, `protocol.export_protocol`, `InputPage`/`ProtocolPage`/`SelectionPage` (and their nav entries/exports/tests) are removed; `ProtocolMode` lives in `planning.model` and all planning/gui imports use it; `render_html`/`render_pdf` render only the plan-protocol sections (Task 1, Task 2, Task 4, Task 10).
 2. **Export reflects the rows exactly.** `build_protocol` must read the row-derived `load_plan_graph`, targets, outcomes (`list_step_outcomes`), amendments, branches, and notes for the current version — no graph JSON; every exported format (HTML/PDF/JSON/CSV/SVG) must agree on steps, primers, outcomes, notes, and amendments; an amended/branched plan exports its version/provenance (Task 2, Task 3, Task 4).
 3. **CLI error handling and exit codes.** Invalid input (malformed CSV, unknown plan id, missing file, amend with no failed/partial step) must print a clear message to stderr and return non-zero without writing partial output files; `plan export` writes all requested formats and prints paths; `editor check` returns 0/1 (Task 5, Task 6).
 4. **Export tab robustness.** Export runs without blocking the UI; a failure shows an error and leaves no "success" claim; output dir defaults to the plan/config setting; results and `settings_json["exports"]` update after export; Export tab works under the active colour scheme (Task 7).
@@ -29,23 +29,25 @@
 
 ---
 
-### Task 1: Extend the `Protocol` model (`protocol_model.py`)
+### Task 1: Plan-protocol model (`protocol_model.py`, `planning.model.ProtocolMode`)
 
 **Files:**
-- Modify: `src/primut/protocol_model.py`
-- Test: `tests/test_protocol_model.py` (extend; create if missing)
+- Modify: `src/primut/protocol_model.py` (replace the legacy model with the plan protocol model)
+- Modify: `src/primut/planning/model.py` (define `ProtocolMode`), `src/primut/planning/amend.py`, `src/primut/planning/branch.py`, `src/primut/planning/planner.py`, `src/primut/gui/wizard.py`, `src/primut/gui/pages/review_widget.py`, `src/primut/gui/dialogs.py`, `tests/test_plan_io_graph.py`, `tests/test_review_widget.py`, `tests/test_cli.py` (import `ProtocolMode` from `primut.planning.model`)
+- Delete: `src/primut/core/build_order.py`, `tests/test_build_order.py`
+- Test: `tests/test_protocol_model.py`
 
 **Interfaces:**
-- Produces in `protocol_model.py`: new pydantic dataclasses `AmendmentInfo(version: int, base_version: int, restart_label: str, retained: str, abandoned: str, reason: str = "")`, `NoteInfo(subject: str, subject_id: str, body: str, author: str = "", tags: str = "")`, `OutcomeInfo(step_label: str, outcome: str, observed: str = "", unexpected: str = "", clone_label: str = "", verified: bool = False)`, `ReuseInfo(construct: str, source: str, reused_by: list[str] = [], reactions_saved: int = 0)`, `PrimerInfo(round_number: int, parent: str, child: str, mutations: list[str] = [], forward: str = "", reverse: str = "", forward_tm: float = 0.0, reverse_tm: float = 0.0, forward_gc: float = 0.0, reverse_gc: float = 0.0, warnings: list[str] = [])`.
-- `Protocol` gains optional fields with defaults: `plan_id: int | None = None`, `plan_version: int | None = None`, `status: str = ""`, `base_plasmid_name: str = ""`, `target_cds_name: str = ""`, `parent_plan_name: str = ""`, `amendments: list[AmendmentInfo] = []`, `notes: list[NoteInfo] = []`, `outcomes: list[OutcomeInfo] = []`, `reuse: list[ReuseInfo] = []`, `warnings: list[str] = []`, `label_prefix: str = ""`. `ProtocolStep` gains `status: str = ""`, `outcome: str = ""`, `clone_label: str = ""`, `notes: list[str] = []`, `warnings: list[str] = []`, `primers: list[PrimerInfo] = []`.
-- `Protocol.to_dict()` includes the new keys (and step keys) while keeping existing keys; `from_dict` reads them with defaults (`data.get(...)`) so old JSON loads; round-trip `Protocol.from_dict(p.to_dict()) == p` for a populated protocol.
-- Consumes: nothing new.
+- Produces in `planning/model.py`: `class ProtocolMode(StrEnum): STANDARD = "standard"; COLONY_BASED = "colony_based"` (and re-export from `protocol_model` for the one transition step? Ruling: no re-export — `protocol_model` imports it from `planning.model`; all imports updated).
+- Produces in `protocol_model.py` (no legacy `Variant`/`ExistingVariant`/legacy step): pydantic dataclasses `AmendmentInfo(version: int, base_version: int, restart_label: str, retained: str, abandoned: str, reason: str = "")`, `NoteInfo(subject: str, subject_id: str, body: str, author: str = "", tags: str = "")`, `OutcomeInfo(step_label: str, outcome: str, observed: str = "", unexpected: str = "", clone_label: str = "", verified: bool = False)`, `ReuseInfo(construct: str, source: str, reused_by: list[str] = field(default_factory=list), reactions_saved: int = 0)`, `PrimerInfo(round_number: int, parent: str, child: str, mutations: list[str] = field(default_factory=list), forward: str = "", reverse: str = "", forward_tm: float = 0.0, reverse_tm: float = 0.0, forward_gc: float = 0.0, reverse_gc: float = 0.0, warnings: list[str] = field(default_factory=list))`, `ProtocolVariant(label: str, mutations: list[str] = field(default_factory=list), status: str = "", verification: str = "", source: str = "")`, `ProtocolStep(round_number: int, parent_variant: str, new_variant: str, mutations_added: list[str] = field(default_factory=list), status: str = "", outcome: str = "", clone_label: str = "", notes: list[str] = field(default_factory=list), warnings: list[str] = field(default_factory=list), primers: list[PrimerInfo] = field(default_factory=list))`, `ProtocolRound(round_number: int, steps: list[ProtocolStep] = field(default_factory=list))`, `Protocol(plan_id: int, plan_version: int, title: str, status: str = "", base_plasmid_name: str = "", target_cds_name: str = "", parent_plan_name: str = "", variant_prefix: str = "", final_variants: list[ProtocolVariant] = field(default_factory=list), all_variants: list[ProtocolVariant] = field(default_factory=list), rounds: list[ProtocolRound] = field(default_factory=list), amendments: list[AmendmentInfo] = field(default_factory=list), notes: list[NoteInfo] = field(default_factory=list), outcomes: list[OutcomeInfo] = field(default_factory=list), reuse: list[ReuseInfo] = field(default_factory=list), warnings: list[str] = field(default_factory=list), label_prefix: str = "", generated_at: str | None = None, mode: str = ProtocolMode.STANDARD.value)`. `Protocol.is_empty`, `reaction_count`, `round_summary`, `to_dict`, `to_json`, `from_dict` (strict: requires `plan_id`, `plan_version`, `title`; `KeyError`/`ValueError` otherwise), `format_timestamp` stays.
+- Deletes `core/build_order.py` + `tests/test_build_order.py`; `protocol_html.py`/`protocol_pdf.py` are updated in Task 3 (this task keeps them importable: they will temporarily reference removed classes — Task 3 must update them in the same commit OR this task leaves `protocol_html`/`protocol_pdf` untouched and they break imports until Task 3; ruling: **this task updates `protocol_html.py`/`protocol_pdf.py` to the new model minimally** (drop `ExistingVariant` usage, render rounds/steps from the new fields; Task 3 adds the new sections), so the tree is importable after Task 1).
+- Consumes: `core.mutation.normalize_mutations`.
 
-- [ ] **Step 1: Write failing tests** `tests/test_protocol_model.py`: `Protocol(title="t").to_dict()` has keys `plan_id`, `amendments`, `notes`, `outcomes`, `reuse`, `warnings`, `parent_plan_name`; `from_dict` on a legacy dict without those keys returns a `Protocol` with defaults and renders via `render_html` without error; round-trip a populated `Protocol` with an `AmendmentInfo`, a `NoteInfo`, an `OutcomeInfo`, a `ReuseInfo`, and a `ProtocolStep` with `status="achieved"`, `outcome="achieved"`, `primers=[PrimerInfo(...)]` → `from_dict(p.to_dict()) == p`; `ProtocolStep` legacy dict (only `new_variant`/`parent_variant`/`mutations_added`) loads with defaults.
-- [ ] **Step 2: Run to fail** — `uv run pytest tests/test_protocol_model.py -q --no-cov` → FAIL (missing keys).
-- [ ] **Step 3: Implement** the dataclasses and the `to_dict`/`from_dict` extensions in `protocol_model.py`.
-- [ ] **Step 4: Run to pass** — `uv run pytest tests/test_protocol_model.py tests/test_protocol_html.py tests/test_protocol_pdf.py tests/test_protocol.py -q --no-cov` → PASS.
-- [ ] **Step 5: Commit** — `git add src/primut/protocol_model.py tests/test_protocol_model.py && git commit -m "feat(protocol): extend the protocol model with plan, outcome, note, and amendment data"`
+- [ ] **Step 1: Write failing tests** `tests/test_protocol_model.py`: `Protocol(plan_id=1, plan_version=2, title="P")` → `to_dict()` has `plan_id`, `plan_version`, `amendments`, `notes`, `outcomes`, `reuse`, `warnings`, `parent_plan_name`; round-trip a populated `Protocol` (with `AmendmentInfo`, `NoteInfo`, `OutcomeInfo`, `ReuseInfo`, `ProtocolVariant`, `ProtocolStep` with `primers=[PrimerInfo(...)]`) → `from_dict(p.to_dict()) == p`; `from_dict({"title": "x"})` raises (`KeyError` or `ValueError`); `ProtocolMode` is importable from `primut.planning.model` and `primut.protocol_model.ProtocolMode is primut.planning.model.ProtocolMode`; `import primut.core.build_order` raises `ModuleNotFoundError`; `render_html(Protocol(plan_id=1, plan_version=1, title="P", rounds=[ProtocolRound(1, [ProtocolStep(1, "WT", "V1", ["K2N"])])]))` returns HTML with the title and `K2N`; `render_pdf(...)` starts with `%PDF`.
+- [ ] **Step 2: Run to fail** — `uv run pytest tests/test_protocol_model.py -q --no-cov` → FAIL.
+- [ ] **Step 3: Implement** the new `protocol_model.py`, move `ProtocolMode` to `planning/model.py` and update all imports (`grep -rn "protocol_model import ProtocolMode" src tests`), delete `core/build_order.py` + its test, minimally adapt `protocol_html.py`/`protocol_pdf.py` to the new model fields (remove `ExistingVariant`/`Variant` legacy usage).
+- [ ] **Step 4: Run to pass** — `uv run pytest tests/test_protocol_model.py tests/test_protocol_html.py tests/test_protocol_pdf.py -q --no-cov` → PASS (update/delete legacy `tests/test_protocol.py`/`tests/test_colony_protocol.py` that import removed classes: rewrite them against the new model or delete; ruling: rewrite `tests/test_protocol.py` for the new model's HTML/PDF rendering and delete `tests/test_colony_protocol.py`'s legacy-protocol cases, keeping a colony-mode HTML test via the new `mode`).
+- [ ] **Step 5: Commit** — `git add -A src/primut/protocol_model.py src/primut/planning src/primut/protocol_html.py src/primut/protocol_pdf.py src/primut/gui tests/test_protocol_model.py tests/test_protocol.py tests/test_plan_io_graph.py tests/test_review_widget.py tests/test_cli.py && git rm -q src/primut/core/build_order.py tests/test_build_order.py tests/test_colony_protocol.py && git commit -m "refactor(protocol): make the plan protocol model the only protocol shape"`
 
 ---
 
@@ -71,16 +73,16 @@
 
 **Files:**
 - Create: `src/primut/export.py`
-- Modify: `src/primut/protocol_html.py`, `src/primut/protocol_pdf.py` (render the new sections: header version/status/parent, outcomes, notes, amendments, reuse, warnings)
+- Modify: `src/primut/protocol_html.py`, `src/primut/protocol_pdf.py` (add the plan-protocol sections: header version/status/plasmid/CDS/parent, outcomes, notes, amendments, reuse, warnings)
 - Test: `tests/test_export.py`
 
 **Interfaces:**
 - Produces in `export.py`: `ExportRecord(format: str, path: str, timestamp: str, version: int | None, hash: str)`, `export_all(engine, plan_id, out_dir: str | Path, *, formats: Iterable[str] = ("html", "pdf", "json", "csv", "svg"), version: int | None = None) -> list[ExportResult]` where `ExportResult` is a dataclass `ExportResult(format: str, path: Path)` — wait: reuse `protocol.ExportResult`? Ruling: define `ExportResult(format: str, path: Path)` in `export.py`; `formats` validated against `TEMP_EXPORT_FORMATS = ("html", "pdf", "json", "csv", "svg")` (unknown → `ValueError`); writes `<slug>.html`, `<slug>.pdf`, `<slug>.json` (protocol JSON), `<slug>.primers.csv`, `<slug>.variants.csv`, `<slug>.svg`; records `settings_json["exports"]` list entries `{"format","path","timestamp","version","hash"}` (hash = sha256 of the JSON payload) in one transaction via a new `plan_io.record_exports(engine, plan_id, records)`; returns `[ExportResult(format, path)]`. `format_primers_csv(protocol) -> str` (columns `round,step,parent,child,mutations,forward,reverse,forward_tm,reverse_tm,forward_gc,reverse_gc,warnings`), `format_variants_csv(protocol) -> str` (columns `label,mutations,status,verification,source,notes`), `export_svg(protocol, graph, palette) -> str` (delegates to `planning.graph_svg.graph_svg(graph, palette)`), `default_palette() -> Palette` (dark palette from `gui.theme.get_palette(ColorScheme.DARK)` or a small standalone palette with the same attrs so `export.py` doesn't need Qt? Ruling: use a tiny `SimplePalette` dataclass in `export.py` with dark colours so `export` is Qt-free). `export_labels_pdf(labels: list[str], out_path: Path) -> Path` (delegates to `labels.LabelPrintingSystem`).
-- `protocol_html.render_html`/`protocol_pdf.render_pdf` include a "Plan & status" header line, "Outcomes", "Notes", "Amendments", "Reuse" sections when the new fields are non-empty (legacy protocols render exactly as before — tests).
+- `protocol_html.render_html`/`protocol_pdf.render_pdf` include a "Plan & status" header line, "Outcomes", "Notes", "Amendments", "Reuse" sections when those fields are non-empty (no legacy rendering path).
 - `plan_io.record_exports(engine, plan_id, records: list[dict]) -> None` merges/replaces `settings_json["exports"]` in one transaction.
 - Consumes: `plan_export.build_protocol`, `plan_io.load_plan_graph`/`record_exports`, `protocol_html.render_html`, `protocol_pdf.render_pdf`, `planning.graph_svg.graph_svg`, `labels.LabelPrintingSystem`.
 
-- [ ] **Step 1: Write failing tests** `tests/test_export.py`: build a protocol with outcomes/notes/amendment → `export_all(engine, plan.id, out_dir)` writes 6 files (`draft.html`, `.pdf`, `.json`, `.primers.csv`, `.variants.csv`, `.svg`) all non-empty; html contains the plan name, a primer sequence, the plan note text, "Amended" or the amendment reason; pdf bytes start with `%PDF`; json parses and has `plan_id`; primers CSV header + one row per primer pair; variants CSV rows for targets; svg starts `<svg` and contains the target label; `settings_json["exports"]` has 6 records with the version; `export_all(..., formats=("json",))` writes only the JSON; unknown format raises `ValueError`; legacy `Protocol(title="x")` (no new fields) renders HTML without "Outcomes" section text and includes title; `export_labels_pdf(["V1","V2"], path)` writes a PDF; `format_primers_csv` with no primers returns the header only; `record_exports` replaces the list.
+- [ ] **Step 1: Write failing tests** `tests/test_export.py`: build a protocol with outcomes/notes/amendment → `export_all(engine, plan.id, out_dir)` writes 6 files (`draft.html`, `.pdf`, `.json`, `.primers.csv`, `.variants.csv`, `.svg`) all non-empty; html contains the plan name, a primer sequence, the plan note text, "Amended" or the amendment reason; pdf bytes start with `%PDF`; json parses and has `plan_id`; primers CSV header + one row per primer pair; variants CSV rows for targets; svg starts `<svg` and contains the target label; `settings_json["exports"]` has 6 records with the version; `export_all(..., formats=("json",))` writes only the JSON; unknown format raises `ValueError`; a minimal `Protocol(plan_id=1, plan_version=1, title="Minimal")` renders HTML with the title and no "Outcomes" section; `export_labels_pdf(["V1","V2"], path)` writes a PDF; `format_primers_csv` with no primers returns the header only; `record_exports` replaces the list.
 - [ ] **Step 2: Run to fail** — `uv run pytest tests/test_export.py -q --no-cov` → FAIL missing module.
 - [ ] **Step 3: Implement** `export.py` + the HTML/PDF section additions + `plan_io.record_exports`.
 - [ ] **Step 4: Run to pass** — `uv run pytest tests/test_export.py tests/test_protocol_html.py tests/test_protocol_pdf.py tests/test_protocol.py -q --no-cov` → PASS.
@@ -92,7 +94,7 @@
 
 **Files:**
 - Create: `src/primut/cli.py`
-- Modify: `src/primut/main.py` (parser: `plan create|amend|export`, `editor check`, `version`; legacy `primer`/`protocol`/`export` keep working and print a deprecation notice to stderr)
+- Modify: `src/primut/main.py` (parser: `plan create|amend|export`, `editor check`, `version`; remove the legacy `primer`/`protocol`/`export` subcommands and `_cmd_primer`/`_cmd_protocol`/`_cmd_export`/legacy imports `BuildOrderPlanner`, `protocol.export_protocol`, `protocol_model.from_dict`, `PrimerGenerator`, `primer_io`, `load_databank`, `json` (if unused); keep `check-display`)
 - Test: `tests/test_cli.py`
 
 **Interfaces:**
@@ -101,10 +103,10 @@
   `cmd_plan_export(args) -> int` (`--plan-id N --out DIR [--format ...] [--db PATH]`): `export_all`, prints each path, exit 0.
   `cmd_editor_check(args) -> int` (`path`): loads with `read_genbank`, prints summary (name, length, annotations) exit 0; failure prints error exit 1.
   `cmd_version(args) -> int`: prints `primut.__version__`.
-- `main.build_parser` wires the new subcommands (`plan` with sub-subparsers) and `_cmd_export`/`_cmd_protocol`/`_cmd_primer` print `"deprecated: use 'primut --cli plan export'"` (or create) to stderr.
+- `main.build_parser` wires only the new subcommands (`plan` with sub-subparsers, `editor check`, `version`, `check-display`); `primut.protocol.export_protocol` is deleted (replaced by `export.export_all`).
 - Consumes: `primut_plasmid_editor.io.genbank.read_genbank`, `plan_export`, `export.export_all`, `planning.*`, `io.plan_io`, `io.db.get_engine`.
 
-- [ ] **Step 1: Write failing tests** `tests/test_cli.py`: `main.main(["--cli", "version"])` returns 0 and prints a version; `--cli editor check <tiny gb>` returns 0 and a bad path returns 1; `--cli plan export --plan-id <id> --out <dir> --db <tmpdb>` (after creating a planned draft in the tmp DB) returns 0 and writes files; unknown plan id returns 1 with stderr; `--cli plan create --plasmid <gb> --variants <csv> --out <json> --db <tmpdb>` creates a plan (list_plans has it), writes JSON, exit 0; malformed CSV returns 1 and writes nothing; `--cli plan amend --plan-id <id> --restart K2N --observed K2N --out <json> --db <tmpdb>` on a plan with a partial+sequenced step returns 0 and `plan.version == 2`; on a plan with no failed/partial step returns 1 and stderr mentions failed/partial; legacy `--cli export --input <legacy json> --output-dir <dir>` still returns 0 (and prints a deprecation notice).
+- [ ] **Step 1: Write failing tests** `tests/test_cli.py` (rewrite; remove the old legacy-`export` tests): `main.main(["--cli", "version"])` returns 0 and prints a version; `--cli editor check <tiny gb>` returns 0 and a bad path returns 1; `--cli plan export --plan-id <id> --out <dir> --db <tmpdb>` (after creating a planned draft in the tmp DB) returns 0 and writes files; unknown plan id returns 1 with stderr; `--cli plan create --plasmid <gb> --variants <csv> --out <json> --db <tmpdb>` creates a plan (list_plans has it), writes JSON, exit 0; malformed CSV returns 1 and writes nothing; `--cli plan amend --plan-id <id> --restart K2N --observed K2N --out <json> --db <tmpdb>` on a plan with a partial+sequenced step returns 0 and `plan.version == 2`; on a plan with no failed/partial step returns 1 and stderr mentions failed/partial; `--cli export`/`--cli protocol`/`--cli primer` are rejected (argparse error, exit 2).
 - [ ] **Step 2: Run to fail** — `uv run pytest tests/test_cli.py -q --no-cov` → FAIL missing commands.
 - [ ] **Step 3: Implement** `cli.py` + parser wiring in `main.py`. Use a tiny GenBank fixture written in the test (via `primut_plasmid_editor` `PlasmidDocument` or a literal GenBank string) and a variants CSV.
 - [ ] **Step 4: Run to pass** — `uv run pytest tests/test_cli.py tests/test_main.py -q --no-cov` (run existing main tests too) → PASS.
@@ -178,7 +180,7 @@
 
 **Interfaces:**
 - `tests/test_packaging_smoke.py`: `python -m primut --cli version` subprocess returns 0 (via `sys.executable`, `-m primut`); `primut` package imports without Qt in a subprocess (`python -c "import primut.planning, primut.export, primut.plan_export"` returns 0); `import primut_plasmid_editor` works; `packaging/README.md` exists and mentions `primut_plasmid_editor`.
-- Docs: `docs/usage.md` adds the Export tab (formats, output dir, results, settings_json exports), CLI commands (`plan create/amend/export`, `editor check`, `version`, legacy aliases deprecated), settings author + backup, shortcuts cheat sheet, accessible names/colour rules.
+- Docs: `docs/usage.md` adds the Export tab (formats, output dir, results, settings_json exports), CLI commands (`plan create/amend/export`, `editor check`, `version`), settings author + backup, shortcuts cheat sheet, accessible names/colour rules; removes references to the legacy `primer`/`protocol`/`export` CLI commands and the `InputPage`/`ProtocolPage`/`SelectionPage` pages (and updates the Home-page retirement note).
 
 - [ ] **Step 1: Write failing tests** `tests/test_packaging_smoke.py`: subprocess `[sys.executable, "-m", "primut", "--cli", "version"]` → returncode 0 and stdout non-empty; subprocess `[sys.executable, "-c", "import primut.planning, primut.export, primut.plan_export"]` → 0; `packaging/README.md` exists and contains "primut_plasmid_editor".
 - [ ] **Step 2: Run to fail** — `uv run pytest tests/test_packaging_smoke.py -q --no-cov` → FAIL (missing `--cli version`/`packaging/README.md`).
@@ -188,7 +190,26 @@
 
 ---
 
-### Task 9: Quality gate and full suite
+### Task 9: Legacy page removal (`InputPage`, `ProtocolPage`, `SelectionPage`)
+
+**Files:**
+- Delete: `src/primut/gui/pages/input_page.py`, `src/primut/gui/pages/protocol_page.py`, `src/primut/gui/pages/selection_page.py`, `tests/test_selection_page.py`, `src/primut/protocol.py`
+- Modify: `src/primut/gui/pages/__init__.py` (drop the exports), `src/primut/gui/app.py` (remove the `("Home", "SelectionPage")`, `("User Input", "InputPage")`, `("Protocol Results", "ProtocolPage")` NAVIGATION entries; update docstrings' example page name), `src/primut/gui/pages/wt_protein_page.py` (remove any `selection_page` import), `docs/usage.md` (remove Home/SelectionPage retirement prose referencing the page as still reachable), `tests/test_gui_app.py` (drop the `InputPage` navigation test and the `test_input_page_*` tests; keep `show_frame` test on a remaining page), `tests/test_gui_smoke.py` (drop `InputPage`/`ProtocolPage` from the page-class lists)
+- Test: `tests/test_gui_smoke.py`, `tests/test_gui_app.py` (updated)
+
+**Interfaces:**
+- `primut.gui.pages` no longer exports `InputPage`, `ProtocolPage`, `SelectionPage`; `MutagenesisApp.NAVIGATION` has no entries for them (first entry stays `("Dashboard", "DashboardPage")`); `primut.protocol` module is deleted; `import primut.gui.pages.input_page` raises `ModuleNotFoundError`.
+- Consumes: `GUI page contract`; nothing else.
+
+- [ ] **Step 1: Write failing tests** update `tests/test_gui_smoke.py`: `importlib.import_module("primut.gui.pages.input_page")` raises `ModuleNotFoundError`, same for `protocol_page`/`selection_page`/`primut.protocol`; `not hasattr(primut.gui.pages, "InputPage")` etc.; `MutagenesisApp.NAVIGATION` page names exclude `InputPage`/`ProtocolPage`/`SelectionPage`; update `tests/test_gui_app.py` `test_navigation_switches_pages` to use `("InputPage")`→ a remaining page such as `DatabankPage` and delete the `test_input_page_*` tests (and any `SelectionPage` page test). Run to fail.
+- [ ] **Step 2: Run to fail** — `LD_LIBRARY_PATH="$HOME/.cache/primut-qtdeps" QT_QPA_PLATFORM=offscreen uv run pytest tests/test_gui_smoke.py tests/test_gui_app.py -q --no-cov` → FAIL.
+- [ ] **Step 3: Delete the files, remove the exports/NAVIGATION entries, update `docs/usage.md` and tests.
+- [ ] **Step 4: Run to pass** — same command + `tests/test_startup.py tests/test_dashboard_page.py tests/test_selection_page.py` (the latter deleted) → PASS.
+- [ ] **Step 5: Commit** — `git rm -q src/primut/gui/pages/input_page.py src/primut/gui/pages/protocol_page.py src/primut/gui/pages/selection_page.py src/primut/protocol.py tests/test_selection_page.py && git add -A src/primut/gui tests docs/usage.md && git commit -m "refactor(gui): remove the retired legacy pages and legacy protocol facade"`
+
+---
+
+### Task 10: Quality gate and full suite
 
 **Files:** none (checks only; fix whatever the gate reports)
 
@@ -201,5 +222,5 @@
 
 - **Spec coverage:** §11.1 output set (Task 3: HTML/PDF/JSON/CSV/SVG, labels), §11.2 single model (Task 1/2), §11.3 protocol content (Task 2 + HTML/PDF sections Task 3), §12.2 Settings author + backup (Task 6), §12.4 export tab (Task 5), §12.5/12.6/12.7 accessibility/shortcuts/errors (Task 6, Task 7), §14 error handling (CLI Task 4, dialogs), §15 testing (golden-free smoke tests, full gate Task 9), §16.4 CLI compatibility (Task 4), §17 Phase 6 exit (Tasks 2–8).
 - **Type consistency:** `Protocol` extensions (T1) consumed by `build_protocol` (T2) and HTML/PDF/export (T3); `export_all` (T3) used by CLI (T4) and Export tab (T5); `record_exports` (T3) in `plan_io`; `protocol_slug` (T2) used by T3/T5; `config.author`/`default_author` (existing) used by T6; `--cli version` (T4) used by T8 smoke test.
-- **Review Focus coverage:** 1 → T1/T3 legacy tests; 2 → T2/T3 tests (rows, outcomes, notes, amendment, version); 3 → T4 CLI error tests; 4 → T5 export tab tests (error/empty selection/colour scheme); 5 → T6 author/backup/shortcuts tests, T8 smoke.
-- **Proportion:** 9 tasks; code blocks only where the test values pin behaviour.
+- **Review Focus coverage:** 1 → T1 model/strict-from_dict/legacy-removed tests, T9 page removal tests; 2 → T2/T3 tests (rows, outcomes, notes, amendment, version); 3 → T4 CLI error tests; 4 → T5 export tab tests (error/empty selection/colour scheme); 5 → T6 author/backup/shortcuts tests, T8 smoke.
+- **Proportion:** 10 tasks; code blocks only where the test values pin behaviour.

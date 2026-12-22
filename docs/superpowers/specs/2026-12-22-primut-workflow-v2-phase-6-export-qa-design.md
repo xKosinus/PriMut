@@ -12,7 +12,7 @@ Phases 0–5 built the data model, the plasmid editor, startup/dashboard/new-pla
 - **Protocol model** (extend `protocol_model.py` or add `primut.export` package): a serialisable `Protocol` built from `plan_io` rows (plan, version, inputs, targets, graph steps with primers, outcomes, notes, amendments, branches, reuse summary, warnings, label prefix, mode) plus `to_dict`/`from_dict` and a builder `build_protocol(engine, plan_id, version=None) -> Protocol`.
 - **Exporters** rendered from the single `Protocol` model: `export_html`, `export_pdf` (stdlib writer, no reportlab), `export_json`, `export_csv` (primer list + variant list), `export_svg` (reuse `planning.graph_svg.render_svg` with a palette; PNG optional via Qt), `export_labels_pdf` (reuse `labels.LabelPrintingSystem`). `export_all(protocol, out_dir, formats=...) -> list[ExportResult]` writes all enabled formats and records paths/timestamps/plan-version hash in `MutagenesisPlan.settings_json["exports"]` (no new tables).
 - **Export tab** on `PlanDetailPage`: format checkboxes, output directory (from plan settings/config), "Export" button, results list; runs export through `_run_in_background` when files are large (or inline for small), never blocks the UI.
-- **CLI** (`primut --cli ...`): `plan create`, `plan amend`, `plan export`, `editor check`, `check-display` (exists), `version`; legacy `primer`, `protocol`, `export` keep working with a deprecation notice.
+- **CLI** (`primut --cli ...`): `plan create`, `plan amend`, `plan export`, `editor check`, `check-display` (exists), `version`. The legacy `primer`, `protocol`, `export` subcommands and `core/build_order.py` are removed — there is no legacy protocol layer (user decision 2026-12-22).
 - **Settings**: author field (already in `Config`; add the SettingsPage `QLineEdit`), codon table (`translation_table` exists), primer defaults (min/max length, target Tm), **Back up database** button (copy via `migrations.backup_database`).
 - **Accessibility & QA**: accessible names/tooltips for interactive controls on the dashboard/wizard/review/detail/dialogs, keyboard tab order and `Esc`/`Ctrl+Enter` in dialogs, Help/shortcuts cheat sheet (Help page or dialog), error presentation (inline + banner), colour-only check tests (graph uses shape+line+label; status uses text), colourblind palette test already exists.
 - **Packaging**: PyInstaller spec collects the editor package and Qt plugins; a smoke test verifies `primut` entry point imports and `--cli version` works without the GUI.
@@ -20,9 +20,10 @@ Phases 0–5 built the data model, the plasmid editor, startup/dashboard/new-pla
 ## Non-goals
 
 - No new DB tables or schema changes (Phase 6 keeps schema v2; export metadata in `settings_json`).
+- **No legacy protocol compatibility layer** (user decision 2026-12-22): `protocol_model.Protocol` is the plan protocol model with required plan fields (no defaults for old JSON without plan data); `protocol.from_dict` on a dict lacking the plan keys raises; the legacy `primer`/`protocol`/`export` CLI aliases, `core/build_order.py` + `tests/test_build_order.py`, `protocol.export_protocol` (replaced by `export.export_all`), and the legacy `InputPage`/`ProtocolPage`/`SelectionPage` pages with their navigation entries are removed (the retired §16.1 pages).
 - No SnapGene export (spec §19 decision 12), no AB1/FASTQ attachments, no multi-sequence alignment.
 - No web/JavaScript HTML; no external fonts; no network access.
-- The old legacy pages (`SelectionPage`, `InputPage`, etc.) are retired only if the plan replaces them; Phase 6 doesn't need to delete them (the spec's §16.1 retirement is gradual; keep them unless cheap).
+- The retired §16.1 legacy pages (`SelectionPage`, `InputPage`, `ProtocolPage`), the legacy `primer`/`protocol`/`export` CLI commands, `core/build_order.py`, and `protocol.export_protocol` are removed in Phase 6 (no legacy layer). Other legacy pages (`VariantProteinPage`, `WtProteinPage`, `MutationExtractorPage`, `MutationFailurePage`, `SlicePage`) stay unless cheap.
 
 ## Anti-goals
 
@@ -40,14 +41,14 @@ Phases 0–5 built the data model, the plasmid editor, startup/dashboard/new-pla
 ## Approaches considered
 
 1. **Extend `protocol_model.Protocol` + `protocol.py::export_protocol` and add a `plan_export` module that builds the Protocol from rows and writes the full output set.** Chosen: reuses the existing HTML/PDF renderers and `protocol` facade, keeps one model, lets the new Export tab/CLI call `export_all`.
-2. **New independent export package separate from `protocol_model`.** Would duplicate the HTML/PDF renderers and diverge from the legacy CLI export path. Not chosen.
+2. **New independent export package separate from `protocol_model`.** Would duplicate the HTML/PDF renderers. Not chosen.
 3. **Export directly from `PlanGraph` only.** The graph lacks outcomes, notes, amendments, and plan metadata; would need a second model. Not chosen.
 
 ## Design
 
 ### 1. `primut.protocol_model` extensions and `primut.io.export_io` (or `primut.export`)
 
-- `Protocol` gains optional fields: `plan_id`, `version`, `status`, `base_plasmid_name`, `target_cds_name`, `parent_plan_name`, `amendments: list[AmendmentInfo]`, `notes: list[NoteInfo]`, `outcomes: list[OutcomeInfo]`, `reuse: list[ReuseInfo]`, `warnings: list[str]`, `label_prefix`. Existing `ProtocolStep` gains `status`, `outcome`, `clone_label`, `notes`, `warnings`, `primer_mode`. Backwards-compatible defaults keep legacy `from_dict`/`render_html`/`render_pdf` working.
+- `Protocol` becomes the plan protocol model: required `plan_id: int`, `plan_version: int`, `title: str` plus `status`, `base_plasmid_name`, `target_cds_name`, `parent_plan_name`, `amendments: list[AmendmentInfo]`, `notes: list[NoteInfo]`, `outcomes: list[OutcomeInfo]`, `reuse: list[ReuseInfo]`, `warnings: list[str]`, `label_prefix`, `generated_at`, `mode`, `rounds: list[ProtocolRound]`, `final_variants`, `all_variants`. `ProtocolStep` becomes `round_number`, `parent_variant`, `new_variant`, `mutations_added`, `status`, `outcome`, `clone_label`, `notes`, `warnings`, `primers: list[PrimerInfo]`. `ProtocolMode` moves to `planning.model` (re-exported from `protocol_model` for existing planning/gui imports to be updated to `planning.model.ProtocolMode`). `from_dict` builds from the plan-protocol keys only (missing plan keys raise `KeyError`/`ValueError`); there is no legacy `Variant`/`ExistingVariant`/legacy step shape. `protocol_html`/`protocol_pdf` render the plan protocol sections (header with version/status/plasmid/CDS/parent, inputs, reuse, rounds/steps with primers/outcomes, notes, amendments, warnings); the old legacy rendering helpers for `ExistingVariant` are removed.
 - `primut/plan_export.py` (pure apart from calling `io.plan_io`): `build_protocol(engine, plan_id, version=None) -> Protocol` gathering plan, plasmid/CDS names, version, targets (variants + notes), `load_plan_graph` steps (primers from `step.primers`), outcomes (`list_step_outcomes`), amendments (`list_amendments`), branch parent (`parent_plan_id`/`fork_variant_id`), notes (`note_io.list_notes` for plan/variant/steps), reuse/warnings from the graph.
 - `primut/export.py` (or `protocol.py` facade extension): `export_all(engine, plan_id, out_dir: Path, formats: Iterable[str] = ("html","pdf","json","csv","svg"), version=None) -> list[ExportResult]` — writes `<plan-slug>.html`, `.pdf`, `.json`, `primers.csv`, `variants.csv`, `graph.svg`; records `settings_json["exports"]` (list of `{format, path, timestamp, version, hash}`) in one transaction; returns results with paths.
 - CSV: primitives `format_primers_csv(protocol) -> str` (columns: step, round, parent, child, forward, reverse, forward_tm, reverse_tm, forward_gc, reverse_gc, mutations, warnings) and `format_variants_csv(protocol) -> str` (label, mutations, status, verification, source, notes). JSON: `protocol.to_dict()`.
@@ -66,7 +67,7 @@ Phases 0–5 built the data model, the plasmid editor, startup/dashboard/new-pla
 - `primut --cli plan export --plan-id 3 --out out/` — `export_all` for the current version; prints paths.
 - `primut --cli editor check p.gb` — loads a GenBank file with the editor package and reports validity (exit 0/1).
 - `primut --cli version` — prints the package version.
-- Legacy `primer`, `protocol`, `export` subcommands remain with a deprecation notice (spec §16.4).
+- Legacy `primer`, `protocol`, `export` subcommands and `core/build_order.py` are removed (with `tests/test_build_order.py`); `main.py` no longer imports `BuildOrderPlanner`/`protocol.export_protocol`. `protocol.export_protocol` is removed; `export.export_all` replaces it. `InputPage`/`ProtocolPage`/`SelectionPage` and their `NAVIGATION` entries and page exports are removed (their `test_gui_app.py`/`test_selection_page.py`/`test_gui_smoke.py`/`test_protocol.py`/`test_colony_protocol.py` tests are updated or removed accordingly); `ProtocolMode` stays in `planning.model`.
 
 ### 4. Accessibility, Help, error presentation
 
@@ -81,7 +82,7 @@ Phases 0–5 built the data model, the plasmid editor, startup/dashboard/new-pla
 
 ## Settled questions / upfront rulings
 
-1. **Single export model**: `Protocol` (pydantic) extended with optional fields; legacy renderers keep working with defaults; `build_protocol` reads rows (never the graph JSON, which no longer exists).
+1. **Single export model**: `Protocol` is the plan protocol (no legacy JSON shape); `build_protocol` reads rows (never graph JSON). Legacy protocol code is removed (no compatibility layer).
 2. **Export metadata**: stored in `MutagenesisPlan.settings_json["exports"]` (no schema change).
 3. **CLI scope**: the four spec commands + `version`; `plan create` imports GenBank via `primut_plasmid_editor` and parses a CSV (`label,mutations[,notes]`) — reuse `planning.mutations.parse_target_list` for the mutations column.
 4. **PDF**: reuse `protocol_pdf.render_pdf` after extending `_build_lines` for the new sections (amendments, notes, outcomes, reuse) — no new dependency.
