@@ -205,11 +205,15 @@ class PlanDetailPage(ScrollableFrame):
         self._rounds_note_button.clicked.connect(self._on_rounds_note_clicked)
         rounds_header.addWidget(self._rounds_note_button)
         rounds_layout.addLayout(rounds_header)
-        self._rounds_table = QTableWidget(0, 6, self._rounds_tab)
-        self._rounds_table.setHorizontalHeaderLabels(["Round", "Parent", "Child", "Mutations", "Primers", "Status"])
+        self._rounds_table = QTableWidget(0, 7, self._rounds_tab)
+        self._rounds_table.setHorizontalHeaderLabels(
+            ["Round", "Parent", "Child", "Mutations", "Primers", "Status", "Notes"]
+        )
         self._rounds_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._rounds_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self._rounds_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._rounds_table.itemSelectionChanged.connect(self._update_rounds_buttons)
+        self._rounds_table.itemDoubleClicked.connect(self._on_rounds_item_double_clicked)
         rounds_layout.addWidget(self._rounds_table)
         self._tabs.addTab(self._rounds_tab, "Rounds")
 
@@ -433,7 +437,23 @@ class PlanDetailPage(ScrollableFrame):
             self._round_step_ids = [s.id or 0 for s in current_steps]
             self._rounds_table.setRowCount(len(rows))
             for row_index, row in enumerate(rows):
-                values = [str(row.round_number), row.parent, row.child, row.mutations, row.primers, row.status]
+                step_notes = (
+                    note_io.list_notes(engine, "step", str(current_steps[row_index].id))
+                    if row_index < len(current_steps) and current_steps[row_index].id is not None
+                    else []
+                )
+                notes_text = "" if not step_notes else step_notes[-1].body
+                if len(step_notes) > 1:
+                    notes_text += f" (+{len(step_notes) - 1} earlier)"
+                values = [
+                    str(row.round_number),
+                    row.parent,
+                    row.child,
+                    row.mutations,
+                    row.primers,
+                    row.status,
+                    notes_text,
+                ]
                 for col, value in enumerate(values):
                     self._rounds_table.setItem(row_index, col, QTableWidgetItem(value))
             from primut.planning.outcomes import round_status
@@ -639,9 +659,8 @@ class PlanDetailPage(ScrollableFrame):
         self._note_edit.clear()
         self.show_plan(self._plan_id)
 
-    def _on_rounds_note_clicked(self) -> None:
-        """Add a note to the Rounds tab's selected step."""
-        row = self._rounds_table.currentRow()
+    def _add_rounds_note(self, row: int) -> None:
+        """Prompt for and save a step note for the Rounds table's ``row``."""
         if not (0 <= row < len(self._round_step_ids) and self._round_step_ids[row]):
             return
         body, ok = QInputDialog.getText(self, "Add note", "Step note:")
@@ -656,6 +675,16 @@ class PlanDetailPage(ScrollableFrame):
         )
         if self._plan_id is not None:
             self.show_plan(self._plan_id)
+
+    def _on_rounds_note_clicked(self) -> None:
+        """Add a note to the Rounds tab's selected step."""
+        self._add_rounds_note(self._rounds_table.currentRow())
+
+    def _on_rounds_item_double_clicked(self, item: Any) -> None:
+        """Adding a note by double-clicking the Notes cell of a Rounds row."""
+        if item is None or item.column() != 6:
+            return
+        self._add_rounds_note(item.row())
 
     def _on_record_outcome_clicked(self) -> None:
         """Open the outcome dialog for the first step needing an outcome."""

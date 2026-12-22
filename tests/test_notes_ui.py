@@ -138,3 +138,42 @@ def test_databank_notes_column_and_add_note(app_instance, qapp, monkeypatch) -> 
     page._refresh()
     texts = [label.text() for row in page._rows for label in row.findChildren(QLabel)]
     assert any("shared note" in text for text in texts)
+
+
+def test_rounds_table_has_notes_column_and_double_click_adds_note(app_instance, qapp, monkeypatch) -> None:
+    from PySide6.QtWidgets import QInputDialog
+
+    from primut.io import note_io, plan_io
+
+    plan = _planned(app_instance)
+    step = plan_io.current_version_steps(app_instance.engine, plan.id)[0]
+    note_io.add_note(app_instance.engine, subject_type="step", subject_id=str(step.id), body="first note")
+    app_instance.open_plan(plan.id)
+    page = app_instance._page("PlanDetailPage")
+    page.set_tab("Rounds")
+    assert page._rounds_table.columnCount() == 7
+    assert page._rounds_table.horizontalHeaderItem(6).text() == "Notes"
+    assert "first note" in page._rounds_table.item(0, 6).text()
+
+    monkeypatch.setattr(QInputDialog, "getText", lambda *_a, **_k: ("double-clicked note", True))
+    cell = page._rounds_table.item(0, 6)
+    page._rounds_table.itemDoubleClicked.emit(cell)
+    notes = [n.body for n in note_io.list_notes(app_instance.engine, "step", step.id)]
+    assert "double-clicked note" in notes
+    assert "double-clicked note" in page._rounds_table.item(0, 6).text()
+
+
+def test_rounds_table_notes_cell_empty_without_notes(app_instance, qapp, monkeypatch) -> None:
+    from PySide6.QtWidgets import QInputDialog
+
+    from primut.io import note_io, plan_io
+
+    plan = _planned(app_instance)
+    step = plan_io.current_version_steps(app_instance.engine, plan.id)[0]
+    app_instance.open_plan(plan.id)
+    page = app_instance._page("PlanDetailPage")
+    page.set_tab("Rounds")
+    assert page._rounds_table.item(0, 6).text() == ""
+    monkeypatch.setattr(QInputDialog, "getText", lambda *_a, **_k: ("", False))
+    page._rounds_table.itemDoubleClicked.emit(page._rounds_table.item(0, 6))
+    assert note_io.list_notes(app_instance.engine, "step", step.id) == []
