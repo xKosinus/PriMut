@@ -101,27 +101,37 @@ def _steps_by_round(graph: PlanGraph) -> list[ProtocolRound]:
     return [ProtocolRound(round_number=rn, steps=steps) for rn, steps in sorted(rounds.items())]
 
 
-def _notes_for_plan(engine: Engine, plan_id: int, target_variant_ids: list[int], step_ids: list[int]) -> list[NoteInfo]:
-    """Collect plan, target-variant, and step notes as :class:`NoteInfo` records."""
+def _notes_for_plan(
+    engine: Engine,
+    plan_id: int,
+    target_variants: list[tuple[int, str]],
+    step_rows: list[tuple[int, str]],
+) -> list[NoteInfo]:
+    """
+    Collect plan, target-variant, and step notes as :class:`NoteInfo` records.
+
+    Variant and step notes carry the construct label as ``subject_id`` so
+    exports (variant CSV, step notes) can match them by label.
+    """
     notes: list[NoteInfo] = []
 
-    def add(engine_subject: str, subject_id: int | str) -> None:
+    def add(engine_subject: str, subject_id: int | str, subject_label: str) -> None:
         for note in note_io.list_notes(engine, engine_subject, subject_id):
             notes.append(
                 NoteInfo(
                     subject=engine_subject,
-                    subject_id=str(subject_id),
+                    subject_id=subject_label,
                     body=note.body,
                     author=note.author,
                     tags=note.tags,
                 )
             )
 
-    add("plan", plan_id)
-    for vid in target_variant_ids:
-        add("variant", vid)
-    for sid in step_ids:
-        add("step", sid)
+    add("plan", plan_id, str(plan_id))
+    for vid, label in target_variants:
+        add("variant", vid, label)
+    for sid, label in step_rows:
+        add("step", sid, label)
     return notes
 
 
@@ -173,12 +183,12 @@ def build_protocol(engine: Engine, plan_id: int, version: int | None = None) -> 
     stored = json.loads(plan.settings_json or "{}")
 
     final_variants: list[ProtocolVariant] = []
-    target_variant_ids: list[int] = []
+    target_variants: list[tuple[int, str]] = []
     for row in plan_io.list_targets(engine, plan_id):
         variant = variant_io.get_variant_by_id(engine, row.variant_id)
         if variant is not None:
             final_variants.append(_variant(variant))
-            target_variant_ids.append(row.variant_id)
+            target_variants.append((row.variant_id, variant.label))
     all_variants: list[ProtocolVariant] = list(final_variants)
     seen_labels = {v.label for v in all_variants}
     if graph is not None:
@@ -192,7 +202,15 @@ def build_protocol(engine: Engine, plan_id: int, version: int | None = None) -> 
 
     rounds = _steps_by_round(graph) if graph is not None else []
     step_rows = plan_io.list_steps(engine, plan_version.id) if plan_version.id is not None else []
-    step_ids = [s.id for s in step_rows if s.id is not None]
+    step_note_rows: list[tuple[int, str]] = []
+    step_label_by_id: dict[int, str] = {}
+    for step_row in step_rows:
+        if step_row.id is None:
+            continue
+        child = variant_io.get_variant_by_id(engine, step_row.child_variant_id)
+        child_label = child.label if child is not None else str(step_row.child_variant_id)
+        step_note_rows.append((step_row.id, child_label))
+        step_label_by_id[step_row.id] = child_label
 
     outcomes_by_step = plan_io.list_step_outcomes(engine, plan_version.id) if plan_version.id is not None else {}
     outcomes: list[OutcomeInfo] = []
@@ -244,7 +262,14 @@ def build_protocol(engine: Engine, plan_id: int, version: int | None = None) -> 
                 )
             )
     warnings = [w.message for w in graph.warnings] if graph is not None else []
-    notes = _notes_for_plan(engine, plan_id, target_variant_ids, step_ids)
+    notes = _notes_for_plan(engine, plan_id, target_variants, step_note_rows)
+    step_notes_by_label: dict[str, list[str]] = {}
+    for note in notes:
+        if note.subject == "step":
+            step_notes_by_label.setdefault(note.subject_id, []).append(note.body)
+    for rnd in rounds:
+        for proto_step in rnd.steps:
+            proto_step.notes = list(step_notes_by_label.get(proto_step.new_variant, []))
     return Protocol(
         plan_id=plan.id or 0,
         plan_version=version_number,

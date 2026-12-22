@@ -235,3 +235,61 @@ class TestPlanCommands:
         assert code == 1
         assert "failed or partial" in capsys.readouterr().err
         assert not out.exists()
+
+
+def test_plan_create_stores_settings_and_prefix(tmp_path: Path) -> None:
+    from primut.io import plan_io
+    from primut.io.db import get_engine
+
+    db = tmp_path / "p.db"
+    gb = _write_gb(tmp_path / "p.gb")
+    variants = tmp_path / "variants.csv"
+    variants.write_text('label,mutations\nV1,K2N\nV2,"K2N,M4G"\n', encoding="utf-8")
+    out = tmp_path / "plan.json"
+    code = main(
+        [
+            "--cli",
+            "plan",
+            "create",
+            "--plasmid",
+            str(gb),
+            "--variants",
+            str(variants),
+            "--out",
+            str(out),
+            "--db",
+            str(db),
+        ]
+    )
+    assert code == 0
+    engine = get_engine(db)
+    plan_row = plan_io.list_plans(engine)[0]
+    stored = json.loads(plan_row.settings_json or "{}")
+    assert stored.get("mode") == "standard"
+    assert stored.get("max_primer_groups_per_step") == 1
+    assert "primer_settings" in stored
+    assert stored.get("label_prefix", "") == ""
+
+    db2 = tmp_path / "p2.db"
+    out2 = tmp_path / "plan2.json"
+    code = main(
+        [
+            "--cli",
+            "plan",
+            "create",
+            "--plasmid",
+            str(gb),
+            "--variants",
+            str(variants),
+            "--out",
+            str(out2),
+            "--db",
+            str(db2),
+            "--prefix",
+            "P-",
+        ]
+    )
+    assert code == 0
+    data = json.loads(out2.read_text(encoding="utf-8"))
+    step_labels = {s["new_variant"] for rnd in data["rounds"] for s in rnd["steps"]}
+    assert all(label.startswith("P-") for label in step_labels), step_labels

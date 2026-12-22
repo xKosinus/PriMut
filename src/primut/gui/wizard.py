@@ -41,9 +41,11 @@ if TYPE_CHECKING:
 
 
 def _make_shortcut(parent: Any, slot: Callable[[], Any]) -> QShortcut:
-    """Create a ``Ctrl+Return`` shortcut on ``parent`` wired to ``slot``."""
+    """Create ``Ctrl+Return`` and keypad ``Ctrl+Enter`` shortcuts on ``parent`` wired to ``slot``."""
     shortcut = QShortcut(QKeySequence("Ctrl+Return"), parent)
     shortcut.activated.connect(slot)
+    keypad = QShortcut(QKeySequence("Ctrl+Enter"), parent)
+    keypad.activated.connect(slot)
     return shortcut
 
 

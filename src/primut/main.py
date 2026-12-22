@@ -94,6 +94,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_create.add_argument("--out", required=True, help="Output protocol JSON path")
     p_create.add_argument("--db", default=None, help="Database path (defaults to ~/.primut/primut.db)")
     p_create.add_argument("--name", default="", help="Plan name (defaults to '<plasmid> plan')")
+    p_create.add_argument("--prefix", default="", help="Label prefix for planned constructs")
     p_create.set_defaults(func=cmd_plan_create)
 
     p_amend = plan_sub.add_parser("amend", help="Amend a plan from a named restart candidate")

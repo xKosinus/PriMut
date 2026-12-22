@@ -9,60 +9,54 @@ the **graphical interface**.
 ## Command-line interface
 
 `primut` with no arguments opens the GUI; prefix with `--cli` to run the headless
-command line. The CLI has four subcommands: `primer`, `protocol`, `export`, and
-`check-display`.
+command line. The CLI subcommands are `plan` (`create`, `amend`, `export`),
+`editor` (`check`), `version`, and `check-display`.
 
-### Design SDM primers
-
-Design a forward/reverse primer pair for each mutation:
+### Create a plan
 
 ```bash
-primut --cli primer \
-    --template wt.fasta \
-    --mutations "N123G,L58A" \
-    --output-dir out/
+primut --cli plan create \
+    --plasmid p.gb \
+    --variants variants.csv \
+    --out plan.json \
+    [--db path/to/primut.db] [--name "My plan"] [--prefix "P-"]
 ```
 
-- `--template` — the wild-type sequence (a FASTA file or a plain `ACGT…` string).
-- `--mutations` — comma-separated mutation codes (e.g. `N123G,L58A`).
-- `--flank-size` — flanking nucleotides added to each primer (default 20).
-- `--output-dir` — where to write `primer_sets.json` and `primer_sets.csv`.
+- `--plasmid` — a GenBank plasmid file (the first CDS annotation is the target CDS).
+- `--variants` — a variants CSV (`label,mutations[,notes]`, header optional).
+- `--out` — where to write the protocol JSON.
+- `--db` — database path (defaults to `~/.primut/primut.db`).
+- `--name` / `--prefix` — plan name and construct label prefix.
 
-### Plan a mutagenesis protocol
+The command validates the targets, plans the build order, creates the draft plan
+with its relational rows and settings, and writes the protocol JSON.
 
-Plan the full build order and export the protocol (HTML + PDF + JSON):
+### Amend a plan
 
 ```bash
-primut --cli protocol \
-    --template wt.fasta \
-    --variants variants.txt \
-    --prefix "3FCR-4M-" \
-    --skip-databank \
-    --output-dir out/
+primut --cli plan amend --plan-id 3 --restart V2 --observed "N123G,L58A" --out plan.json [--db path]
 ```
 
-- `--variants` — a file with one variant (comma-separated mutations) per line.
-- `--prefix` — a prefix for construct names.
-- `--max-muts-per-step {1,2}` — maximum mutations batched into one reaction.
-- `--colony-based` — plan in colony-based mode (colonies are used directly as PCR
-  template, so no isolation step appears).
-- `--skip-databank` — do not reuse constructs from a saved variant databank.
-- `--flank-size` — flanking nucleotides (default 20).
+Amends the current version from the named restart candidate (a partial/failed
+step must exist on the current version), applies the new plan version with its
+Amendment record and note, and writes the new protocol JSON.
 
-The command prints a reaction / round summary, e.g.
-`Protocol complete: 46 reactions across 1 round(s)`, and writes
-`mutagenesis_protocol.html`, `mutagenesis_protocol.pdf`, and `protocol_data.json`.
-
-### Re-export a protocol from JSON
+### Export a plan
 
 ```bash
-primut --cli export \
-    --input out/protocol_data.json \
-    --output-dir out/ \
-    --format all
+primut --cli plan export --plan-id 3 --out out/ [--format html --format json]
 ```
 
-`--format` selects `html`, `pdf`, `json`, or `all`.
+Writes the export set (HTML, PDF, JSON, primer/variant CSV, SVG; all by default)
+and prints the paths.
+
+### Check a GenBank file
+
+```bash
+primut --cli editor check p.gb
+```
+
+Loads the file with the plasmid editor package and prints its summary (exit 0/1).
 
 ### Check the display
 
@@ -166,20 +160,7 @@ the exported paths are shown in the tab and recorded in the plan's settings
 rounds/steps with primers, outcomes, notes, amendments, reuse, warnings) is
 built from the plan's relational rows.
 
-**Headless CLI** (`primut --cli ...`):
-
-- `version` — print the PriMut version.
-- `editor check <file.gb>` — load a GenBank file with the editor package and
-  print its summary (exit 0/1).
-- `plan create --plasmid <p.gb> --variants <variants.csv> --out <plan.json> [--db <path>] [--name <name>]`
-  — create a planned draft from a GenBank plasmid (first CDS annotation) and a
-  `label,mutations[,notes]` CSV; writes the protocol JSON.
-- `plan amend --plan-id <id> --restart <label|key> --observed <muts> --out <plan.json> [--db <path>]`
-  — amend the current version from a named restart candidate; writes the new
-  protocol JSON.
-- `plan export --plan-id <id> --out <dir> [--format html ...] [--db <path>]` —
-  write the export set for a plan and print the paths.
-- `check-display` — diagnose whether a display is available for the GUI.
+The headless CLI commands are documented in the [Command-line interface](#command-line-interface) section.
 
 The legacy `primer`, `protocol`, and `export` subcommands, the legacy protocol
 layer (`core/build_order.py`, `protocol.py`), and the old `InputPage`,

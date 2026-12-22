@@ -118,3 +118,43 @@ def test_plan_warning_banner(app_instance, qapp, monkeypatch) -> None:
     assert not page._warning_banner.isHidden()
     assert "primer design failed" in page._warning_banner.text()
     _ = VariantRef
+
+
+def test_ctrl_enter_keypad_triggers_save(app_instance, qapp) -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    from primut.gui.dialogs import OutcomeDialog
+    from primut.io import plan_io
+
+    plan = _planned(app_instance)
+    step = plan_io.current_version_steps(app_instance.engine, plan.id)[0]
+    dialog = OutcomeDialog(app_instance, plan.id, step.id)
+    dialog.show()
+    dialog._mutation_checks["K2N"].setChecked(True)
+    dialog._mutation_checks["M4G"].setChecked(True)
+    dialog._mutation_checks["K2N"].setFocus()
+    qapp.processEvents()
+    QTest.keyClick(dialog._mutation_checks["K2N"], Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+    assert plan_io.get_step(app_instance.engine, step.id).status == "achieved"
+    dialog.close()
+
+
+def test_ctrl_enter_keypad_enter_key_triggers_save(app_instance, qapp) -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    from primut.gui.dialogs import OutcomeDialog
+    from primut.io import plan_io
+
+    plan = _planned(app_instance)
+    step = plan_io.current_version_steps(app_instance.engine, plan.id)[0]
+    dialog = OutcomeDialog(app_instance, plan.id, step.id)
+    dialog.show()
+    dialog._mutation_checks["K2N"].setChecked(True)
+    dialog._mutation_checks["M4G"].setChecked(True)
+    dialog._mutation_checks["K2N"].setFocus()
+    qapp.processEvents()
+    QTest.keyClick(dialog._mutation_checks["K2N"], Qt.Key.Key_Enter, Qt.KeyboardModifier.ControlModifier)
+    assert plan_io.get_step(app_instance.engine, step.id).status == "achieved"
+    dialog.close()

@@ -101,13 +101,16 @@ def _read_variants_csv(path: Path) -> list[tuple[str, list[str], str]]:
 
 def cmd_plan_create(args: argparse.Namespace) -> int:
     """Create a planned draft from a GenBank plasmid and a variants CSV."""
+    import json
+
     from primut_plasmid_editor.io.genbank import read_genbank
 
     from primut.io import plan_io
     from primut.io.plasmid_io import sequence_hash
-    from primut.planning.model import CDSRef, PlannerInput, PlasmidRef, TargetVariant
+    from primut.planning.model import CDSRef, PlannerInput, PlasmidRef, PrimerSettings, TargetVariant
     from primut.planning.mutations import validate_targets
     from primut.planning.planner import plan
+    from primut.protocol_model import ProtocolMode
 
     try:
         gb_path = Path(args.plasmid)
@@ -132,6 +135,7 @@ def cmd_plan_create(args: argparse.Namespace) -> int:
     )
     cds = CDSRef(name=cds_annotation.name, start=cds_start, end=cds_end, strand=cds_annotation.strand, cds_id=None)
     raw_targets = [TargetVariant(label=label, mutations=tuple(muts), note=note) for label, muts, note in variants]
+    prefix = (args.prefix or "").strip()
     try:
         validated, _mutations, _warnings = validate_targets(raw_targets, plasmid, cds)
         graph = plan(
@@ -139,11 +143,19 @@ def cmd_plan_create(args: argparse.Namespace) -> int:
                 base_plasmid=plasmid,
                 target_cds=cds,
                 targets=tuple(validated),
+                label_prefix=prefix,
             )
         )
     except ValueError as error:
         return _fail(str(error))
     engine = _engine(args.db)
+    settings = {
+        "max_primer_groups_per_step": 1,
+        "mode": ProtocolMode.STANDARD.value,
+        "label_prefix": prefix,
+        "primer_settings": PrimerSettings().to_dict(),
+        "excluded_reuse": [],
+    }
     plan_row = plan_io.create_planned_draft(
         engine,
         name=args.name or f"{document.name} plan",
@@ -154,6 +166,7 @@ def cmd_plan_create(args: argparse.Namespace) -> int:
         cds_start=cds_start,
         cds_end=cds_end,
         graph=graph,
+        settings_json=json.dumps(settings),
     )
     from primut.plan_export import build_protocol
 

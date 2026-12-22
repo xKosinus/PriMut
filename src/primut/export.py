@@ -10,6 +10,7 @@ from the same protocol model; the SVG reuses :mod:`primut.planning.graph_svg`.
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import hashlib
 import io
@@ -196,39 +197,36 @@ def export_all(
     protocol = build_protocol(engine, plan_id, version)
     slug = protocol_slug(protocol.title)
     directory = Path(out_dir)
-    directory.mkdir(parents=True, exist_ok=True)
     json_payload = protocol.to_json()
     digest = hashlib.sha256(json_payload.encode("utf-8")).hexdigest()
 
-    results: list[ExportResult] = []
-
-    def add(fmt: str, path: Path) -> None:
-        results.append(ExportResult(format=fmt, path=path))
-
+    # Render everything first so a renderer failure leaves nothing on disk.
+    planned: list[tuple[str, Path, bytes]] = []
     if "html" in wanted:
-        path = directory / f"{slug}.html"
-        path.write_text(render_html(protocol), encoding="utf-8")
-        add("html", path)
+        planned.append(("html", directory / f"{slug}.html", render_html(protocol).encode("utf-8")))
     if "pdf" in wanted:
-        path = directory / f"{slug}.pdf"
-        path.write_bytes(render_pdf(protocol))
-        add("pdf", path)
+        planned.append(("pdf", directory / f"{slug}.pdf", render_pdf(protocol)))
     if "json" in wanted:
-        path = directory / f"{slug}.json"
-        path.write_text(json_payload, encoding="utf-8")
-        add("json", path)
+        planned.append(("json", directory / f"{slug}.json", json_payload.encode("utf-8")))
     if "csv" in wanted:
-        primers_path = directory / f"{slug}.primers.csv"
-        primers_path.write_text(format_primers_csv(protocol), encoding="utf-8")
-        add("csv", primers_path)
-        variants_path = directory / f"{slug}.variants.csv"
-        variants_path.write_text(format_variants_csv(protocol), encoding="utf-8")
-        add("csv", variants_path)
+        planned.append(("csv", directory / f"{slug}.primers.csv", format_primers_csv(protocol).encode("utf-8")))
+        planned.append(("csv", directory / f"{slug}.variants.csv", format_variants_csv(protocol).encode("utf-8")))
     if "svg" in wanted:
         graph = plan_io.load_plan_graph(engine, plan_id, protocol.plan_version) or _empty_graph()
-        path = directory / f"{slug}.svg"
-        path.write_text(graph_svg(graph, default_palette()), encoding="utf-8")
-        add("svg", path)
+        planned.append(("svg", directory / f"{slug}.svg", graph_svg(graph, default_palette()).encode("utf-8")))
+
+    directory.mkdir(parents=True, exist_ok=True)
+    written: list[ExportResult] = []
+    try:
+        for fmt, path, payload in planned:
+            path.write_bytes(payload)
+            written.append(ExportResult(format=fmt, path=path))
+    except OSError:
+        for result in written:
+            with contextlib.suppress(OSError):
+                result.path.unlink()
+        raise
+    results = written
 
     timestamp = datetime.now().isoformat(timespec="seconds")
     records = [
