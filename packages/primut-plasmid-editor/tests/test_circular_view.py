@@ -288,3 +288,70 @@ def test_circular_labels_skip_annotations_outside_window(qapp: QApplication) -> 
     )
     view.set_arc_viewport(AngularViewport.fit(1000).zoom_at(angle=0.0, factor=10.0))  # 0..100
     assert view.label_requests() == []
+
+
+def test_circular_arrowhead_notch_tip_on_circle_end(qapp: QApplication) -> None:
+    from primut_plasmid_editor.view import circular as circular_module
+
+    view = CircularMapView()
+    view.resize(400, 400)
+    doc = PlasmidDocument.from_sequence("p", "A" * 100).add_annotation(
+        Annotation(id="f", name="gene", segments=[Segment(25, 50)], strand=1)
+    )
+    view.set_document(doc)
+    geometry = view._geometry()
+    start, span = geometry.arcs_for(doc.annotations[0], 100)[0]
+    tip, wings = circular_module._arrow_notch_points(geometry, start, span, geometry.radius, 1, 8.0)
+    end_pt = geometry.point_for(50, 100, geometry.radius)
+    assert end_pt is not None
+    end_x, end_y = end_pt
+    assert abs(tip[0] - end_x) < 1e-6 and abs(tip[1] - end_y) < 1e-6
+    # Both wings lie inside the arc (behind the tip along the plus-strand direction).
+    start_pt = geometry.point_for(25, 100, geometry.radius)
+    assert start_pt is not None
+    start_x, start_y = start_pt
+    for wx, wy in wings:
+        assert (wx - start_x) * (end_x - start_x) + (wy - start_y) * (end_y - start_y) > 0
+
+
+def test_circular_paint_enables_antialiasing(qapp: QApplication) -> None:
+    from PySide6.QtGui import QPainter
+
+    view = CircularMapView()
+    view.resize(400, 400)
+    view.set_document(PlasmidDocument.from_sequence("p", "A" * 100))
+    hints: list[int] = []
+
+    class RecordingPainter:
+        def setRenderHint(self, hint: object, on: bool = True) -> None:
+            hints.append(hint)  # type: ignore[arg-type]
+
+        def __getattr__(self, name: str) -> object:
+            def _noop(*_a: object, **_k: object) -> None:
+                return None
+
+            return _noop
+
+    view._paint(RecordingPainter())  # type: ignore[arg-type]
+    assert QPainter.RenderHint.Antialiasing in hints
+
+
+def test_circular_labels_placed_outside_the_ring(qapp: QApplication) -> None:
+    view = CircularMapView()
+    view.resize(600, 600)
+    doc = PlasmidDocument.from_sequence("p", "A" * 1000).add_annotation(
+        Annotation(id="f", name="LEFTGENE", segments=[Segment(700, 800)])
+    )
+    view.set_document(doc)
+    # Window centred on the left side of the ring (position 750 = angle 270 = 9 o'clock).
+    view.set_arc_viewport(AngularViewport.fit(1000).zoom_at(angle=270.0, factor=6.0))
+    requests = view.label_requests()
+    assert [r.text for r in requests] == ["LEFTGENE"]
+    advance = max(view.fontMetrics().horizontalAdvance("A"), 1)
+    width = len("LEFTGENE") * advance + 4.0
+    x, y = view._label_position(requests[0], 0, advance)
+    geometry = view._geometry()
+    # For a left-side anchor the label box ends before (left of) the anchor, so
+    # it does not sit on top of the ring.
+    assert x + width <= requests[0].anchor_x + 0.5
+    assert geometry.center_x > requests[0].anchor_x

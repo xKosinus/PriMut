@@ -25,7 +25,7 @@ from primut_plasmid_editor.model.selection import Selection
 from primut_plasmid_editor.render import arc_viewport as arc_viewport_module
 from primut_plasmid_editor.render.annotation_colors import annotation_colour_map
 from primut_plasmid_editor.render.arc_viewport import AngularViewport
-from primut_plasmid_editor.render.labels import LabelRequest, layout_labels
+from primut_plasmid_editor.render.labels import LabelRequest
 from primut_plasmid_editor.render.layout import (
     CircularGeometry,
     widened_radius,
@@ -86,6 +86,38 @@ def qt_arc_angles(start_angle: float, span_angle: float) -> tuple[int, int]:
     is rotated by +90 degrees and the (clockwise-positive) span is negated.
     """
     return (round((90.0 - start_angle) * 16), round(-span_angle * 16))
+
+
+def _arrow_notch_points(
+    geometry: CircularGeometry,
+    start_angle: float,
+    span: float,
+    band_radius: float,
+    strand: int,
+    size: float,
+    band_width: float = 12.0,
+) -> tuple[tuple[float, float], tuple[tuple[float, float], tuple[float, float]]]:
+    """
+    Return ``(tip, (wing1, wing2))`` of the notch triangle cut from a band's 3-prime end.
+
+    The notch's tip sits exactly at the arc's 3-prime end point (on the band
+    centre line) and its base lies inside the arc, so the remaining band
+    visually ends in a point at the gene end.
+    """
+    end_angle = start_angle + span if strand > 0 else start_angle
+    angle = math.radians(end_angle % 360.0)
+    tip_x = geometry.center_x + band_radius * math.sin(angle)
+    tip_y = geometry.center_y - band_radius * math.cos(angle)
+    # Tangent (clockwise-positive) and outward radial unit vectors at the tip.
+    tx, ty = math.cos(angle), math.sin(angle)
+    rx, ry = math.sin(angle), -math.cos(angle)
+    direction = 1 if strand > 0 else -1
+    back_x = tip_x - direction * size * tx
+    back_y = tip_y - direction * size * ty
+    half = band_width / 2.0
+    wing1 = (back_x + half * rx, back_y + half * ry)
+    wing2 = (back_x - half * rx, back_y - half * ry)
+    return (tip_x, tip_y), (wing1, wing2)
 
 
 def _overlay_primer_annotation(mark: PrimerMark) -> Annotation:
@@ -405,6 +437,7 @@ class CircularMapView(QWidget):
 
     def _paint(self, painter: QPainter) -> None:
         """Draw the full map: background, backbone, arcs, ticks, and the center label."""
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         theme = self._theme
         width, height = self.width(), self.height()
         painter.fillRect(QRectF(0, 0, width, height), theme.background)
@@ -476,18 +509,35 @@ class CircularMapView(QWidget):
             return QColor(theme.primer if annotation.strand > 0 else theme.feature)
         return QColor(colour_hex)
 
+    def _label_position(self, request: LabelRequest, index: int, advance: float) -> tuple[float, float]:
+        """Return the label box top-left, placed outside the ring (left of it on the left half)."""
+        geometry = self._geometry()
+        label_width = len(request.text) * advance + 4.0
+        if request.anchor_x >= geometry.center_x:
+            x = request.anchor_x + 4.0
+        else:
+            x = request.anchor_x - label_width - 4.0
+        y = request.anchor_y - 7.0 - index * 16.0
+        return x, y
+
     def _paint_labels(self, painter: QPainter, theme: EditorTheme) -> None:
-        """Draw annotation names with leader lines, dropping colliding labels."""
+        """Draw annotation names outside the ring with leader lines, dropping off-widget labels."""
         requests = self.label_requests()
         if not requests:
             return
         advance = max(self.fontMetrics().horizontalAdvance("A"), 1)
-        placed = layout_labels(requests, (self.width(), self.height()), float(advance))
         painter.setPen(theme.foreground)
-        for index, (x, y) in placed.items():
-            request = requests[index]
-            painter.drawLine(QPointF(request.anchor_x, request.anchor_y), QPointF(x, y + 7))
-            painter.drawText(QRectF(x, y, self.width() - x, 14), _ALIGN_LEFT_CENTER, request.text)
+        for request in requests:
+            x, y = self._label_position(request, 0, float(advance))
+            label_width = len(request.text) * advance + 4.0
+            if x < 0 or y < 0 or x + label_width > self.width() or y + 14 > self.height():
+                continue
+            if request.anchor_x >= self._geometry().center_x:
+                line_end_x = x
+            else:
+                line_end_x = x + label_width
+            painter.drawLine(QPointF(request.anchor_x, request.anchor_y), QPointF(line_end_x, y + 7))
+            painter.drawText(QRectF(x, y, label_width, 14), _ALIGN_LEFT_CENTER, request.text)
 
     def _clip_sweep(self, start_angle: float, span: float) -> list[tuple[float, float]]:
         """Clip an arc to the drawn sweep, leaving a seam gap at the window ends."""
@@ -626,7 +676,17 @@ class CircularMapView(QWidget):
             arc_span,
         )
         if annotation is not None and span >= 4.0:
-            self._paint_arrowhead(painter, geometry, start_angle, span, band_radius, color, annotation.strand)
+            self._paint_arrowhead(
+                painter,
+                geometry,
+                start_angle,
+                span,
+                band_radius,
+                color,
+                annotation.strand,
+                width,
+                self._theme.background,
+            )
 
     def _paint_arrowhead(
         self,
@@ -637,25 +697,15 @@ class CircularMapView(QWidget):
         band_radius: float,
         color: QColor,
         strand: int,
+        band_width: float,
+        background: QColor,
     ) -> None:
-        """Draw the arrowhead at the arc's 3-prime end, pointing along the strand, on the band."""
-        end_angle = start_angle + span if strand > 0 else start_angle
-        angle = math.radians(end_angle % 360.0)
-        cx, cy = geometry.center_x, geometry.center_y
-        size = max(4.0, band_radius * 0.06)
-        tip_x = cx + band_radius * math.sin(angle)
-        tip_y = cy - band_radius * math.cos(angle)
-        # Tangent (clockwise-positive) and outward radial unit vectors at the tip.
-        tx, ty = math.cos(angle), math.sin(angle)
-        rx, ry = math.sin(angle), -math.cos(angle)
-        direction = 1 if strand > 0 else -1
-        back_x = tip_x - direction * size * tx
-        back_y = tip_y - direction * size * ty
-        wing1 = QPointF(back_x + size * 0.6 * rx, back_y + size * 0.6 * ry)
-        wing2 = QPointF(back_x - size * 0.6 * rx, back_y - size * 0.6 * ry)
-        painter.setBrush(QBrush(color))
+        """Cut a background-coloured notch out of the band so the gene tip points at the arc end."""
+        size = max(4.0, min(band_radius * 0.06, band_width * 1.2))
+        tip, wings = _arrow_notch_points(geometry, start_angle, span, band_radius, strand, size, band_width)
+        painter.setBrush(QBrush(background))
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawPolygon(QPolygonF([QPointF(tip_x, tip_y), wing1, wing2]))
+        painter.drawPolygon(QPolygonF([QPointF(*tip), QPointF(*wings[0]), QPointF(*wings[1])]))
 
     def _paint_selection(self, painter: QPainter, geometry: CircularGeometry, length: int, theme: EditorTheme) -> None:
         """Draw the current selection as an arc on the backbone."""

@@ -35,6 +35,7 @@ class LabelRequest:
     anchor_x: float
     anchor_y: float
     priority: int = 1
+    kind: str = ""
 
 
 @dataclass(frozen=True)

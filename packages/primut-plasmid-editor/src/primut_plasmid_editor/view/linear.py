@@ -20,7 +20,7 @@ from primut_plasmid_editor.model.enzymes import Cutsite
 from primut_plasmid_editor.model.overlay import EditorOverlay
 from primut_plasmid_editor.model.selection import Selection
 from primut_plasmid_editor.render.annotation_colors import annotation_colour_map
-from primut_plasmid_editor.render.labels import LabelRequest, layout_labels
+from primut_plasmid_editor.render.labels import LabelRequest
 from primut_plasmid_editor.render.layout import LinearGeometry
 from primut_plasmid_editor.render.palette import EditorTheme
 from primut_plasmid_editor.render.residue_colors import (
@@ -235,7 +235,13 @@ class LinearMapView(QWidget):
                 top, bottom = _FEATURE_TOP, _FEATURE_BOTTOM
             middle = (annotation.start + annotation.end) / 2
             requests.append(
-                LabelRequest(annotation.name, geometry.x_for(middle), (top + bottom) / 2 + offset, priority=0)
+                LabelRequest(
+                    annotation.name,
+                    geometry.x_for(middle),
+                    (top + bottom) / 2 + offset,
+                    priority=0,
+                    kind=annotation.kind,
+                )
             )
         return requests
 
@@ -373,12 +379,17 @@ class LinearMapView(QWidget):
         self.update()
 
     def wheelEvent(self, event: QWheelEvent) -> None:
-        """Zoom in or out around the cursor by one step per wheel notch."""
-        delta = event.angleDelta().y()
+        """Wheel scrolls horizontally; Shift+wheel zooms in or out around the cursor."""
+        delta = event.angleDelta().y() or event.angleDelta().x()
         if not delta:
             return
-        factor = _ZOOM_STEP if delta > 0 else 1.0 / _ZOOM_STEP
-        self.zoom(event.position().x(), factor)
+        if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+            factor = _ZOOM_STEP if delta > 0 else 1.0 / _ZOOM_STEP
+            self.zoom(event.position().x(), factor)
+            return
+        span = self._viewport.span
+        step = span * 0.1 * (delta / 120.0)
+        self.set_viewport(Viewport(start=self._viewport.start - step, span=span, length=self._viewport.length))
 
     def _geometry(self) -> LinearGeometry:
         """Return the linear geometry derived from the current widget size and window."""
@@ -491,10 +502,7 @@ class LinearMapView(QWidget):
             # edge label never runs past the plot.
             if x - x0 >= 25 and x1 - x >= 25:
                 painter.setPen(theme.foreground)
-                label = f"{position}"
-                if length >= 1000:
-                    label = f"{position // 1000}k"
-                painter.drawText(QRectF(x - 25, _RULER_TOP - 12, 50, 12), _ALIGN_CENTER, label)
+                painter.drawText(QRectF(x - 25, _RULER_TOP - 12, 50, 12), _ALIGN_CENTER, f"{position}")
 
     @staticmethod
     def _tick_step(length: int) -> int:
@@ -622,18 +630,31 @@ class LinearMapView(QWidget):
         self._rendered_amino_acids = count
         _ = theme
 
+    def _label_position(self, request: LabelRequest, advance: float) -> tuple[float, float]:
+        """Return the label box top-left: centred horizontally directly under its gene bar."""
+        label_width = len(request.text) * advance + 4.0
+        bar_half = _CDS_WIDTH / 2.0 if request.kind == "cds" else _BAR_WIDTH / 2.0
+        x = request.anchor_x - label_width / 2.0
+        y = request.anchor_y + bar_half + 4.0
+        return x, y
+
     def _paint_labels(self, painter: QPainter, theme: EditorTheme) -> None:
-        """Draw annotation names with leader lines, dropping colliding labels."""
+        """Draw annotation names centred under their gene bars, nudging colliding labels down."""
         requests = self.label_requests()
         if not requests:
             return
         advance = max(self.fontMetrics().horizontalAdvance("A"), 1)
-        placed = layout_labels(requests, (self.width(), self.height()), float(advance))
         painter.setPen(theme.foreground)
-        for index, (x, y) in placed.items():
-            request = requests[index]
-            painter.drawLine(QPointF(request.anchor_x, request.anchor_y), QPointF(x + 2.0, y + 11.0))
-            painter.drawText(QRectF(x, y, self.width() - x, 14), _ALIGN_LEFT_CENTER, request.text)
+        placed: list[tuple[float, float, float]] = []
+        for request in requests:
+            x, y = self._label_position(request, float(advance))
+            label_width = len(request.text) * advance + 4.0
+            while any(abs(y - py) < 14.0 and not (x + label_width < px or px + pw < x) for px, py, pw in placed):
+                y += 16.0
+            if x < 0 or x + label_width > self.width() or y + 14.0 > self.height():
+                continue
+            placed.append((x, y, label_width))
+            painter.drawText(QRectF(x, y, label_width, 14), _ALIGN_LEFT_CENTER, request.text)
 
     def _paint_overlay(self, painter: QPainter, geometry: LinearGeometry, length: int, theme: EditorTheme) -> None:
         """

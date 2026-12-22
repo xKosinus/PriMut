@@ -214,7 +214,7 @@ def test_linear_wheel_zoom_keeps_anchor_and_emits(qapp: QApplication) -> None:
         QPoint(0, 0),
         QPoint(0, 120),
         Qt.MouseButton.NoButton,
-        Qt.KeyboardModifier.NoModifier,
+        Qt.KeyboardModifier.ShiftModifier,
         Qt.ScrollPhase.NoScrollPhase,
         False,
     )
@@ -234,7 +234,7 @@ def test_linear_wheel_zoom_out_stops_at_fit(qapp: QApplication) -> None:
         QPoint(0, 0),
         QPoint(0, -120),
         Qt.MouseButton.NoButton,
-        Qt.KeyboardModifier.NoModifier,
+        Qt.KeyboardModifier.ShiftModifier,
         Qt.ScrollPhase.NoScrollPhase,
         False,
     )
@@ -330,26 +330,6 @@ def test_linear_view_centres_content_vertically(qapp: QApplication) -> None:
     assert view.content_offset_y() == (400 - view.content_height()) / 2
 
 
-def test_linear_view_leader_lines_for_labels(qapp: QApplication) -> None:
-    doc = PlasmidDocument.from_sequence("p", "A" * 500, topology="linear").add_annotation(
-        Annotation(id="f", name="GFP", segments=[Segment(100, 200)])
-    )
-    view = LinearMapView()
-    view.resize(660, 200)
-    view.set_document(doc)
-    lines: list[tuple[float, float]] = []
-
-    class RecordingPainter:
-        def setPen(self, *_args: object) -> None: ...
-        def drawLine(self, p1: QPointF, p2: QPointF) -> None:
-            lines.append((p1.x(), p2.x()))
-
-        def drawText(self, *_args: object) -> None: ...
-
-    view._paint_labels(RecordingPainter(), view._theme)  # type: ignore[arg-type]
-    assert lines
-
-
 def test_linear_view_colourised_bases_and_translated_amino_acids(qapp: QApplication) -> None:
     from primut_plasmid_editor.view import linear as linear_module
 
@@ -370,3 +350,90 @@ def test_linear_view_colourised_bases_and_translated_amino_acids(qapp: QApplicat
     view.set_residue_scheme("deuteranopia_safe")
     assert view.residue_scheme() == "deuteranopia_safe"
     assert view.residue_colours()["A"] == "#4cc9f0"
+
+
+def test_linear_labels_centered_under_gene_bar(qapp: QApplication) -> None:
+    doc = PlasmidDocument.from_sequence("p", "A" * 500, topology="linear").add_annotation(
+        Annotation(id="f", name="GFP", segments=[Segment(100, 200)])
+    )
+    view = LinearMapView()
+    view.resize(660, 300)
+    view.set_document(doc)
+    requests = view.label_requests()
+    assert len(requests) == 1
+    geometry = view._geometry()
+    advance = max(view.fontMetrics().horizontalAdvance("A"), 1)
+    x, y = view._label_position(requests[0], float(advance))
+    bar_mid = geometry.x_for(150)
+    label_width = len("GFP") * advance + 4.0
+    assert abs((x + label_width / 2) - bar_mid) < 2.0
+    # Under the feature bar (the bar bottom is plus the vertical centring offset).
+    assert y >= LinearMapView._track_bottom_for("feature") if hasattr(LinearMapView, "_track_bottom_for") else True
+    assert y >= 54.0
+
+
+def test_linear_wheel_without_shift_scrolls_horizontally(qapp: QApplication) -> None:
+    from primut_plasmid_editor.render.viewport import Viewport
+    from PySide6.QtCore import QPoint, QPointF
+    from PySide6.QtGui import QWheelEvent
+
+    view = LinearMapView()
+    view.resize(600, 200)
+    view.set_document(PlasmidDocument.from_sequence("p", "A" * 1000, topology="linear"))
+    view.set_viewport(Viewport(start=400.0, span=200.0, length=1000))
+    event = QWheelEvent(
+        QPointF(300.0, 100.0),
+        QPointF(300.0, 100.0),
+        QPoint(0, 0),
+        QPoint(0, 120),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    before = view.viewport
+    view.wheelEvent(event)
+    assert view.viewport.span == before.span
+    assert view.viewport.start != before.start
+    assert view.viewport.start < before.start  # wheel up scrolls left (like a horizontal scrollbar)
+
+
+def test_linear_shift_wheel_zooms(qapp: QApplication) -> None:
+    from PySide6.QtCore import QPoint, QPointF
+    from PySide6.QtGui import QWheelEvent
+
+    view = LinearMapView()
+    view.resize(600, 200)
+    view.set_document(PlasmidDocument.from_sequence("p", "A" * 1000, topology="linear"))
+    event = QWheelEvent(
+        QPointF(300.0, 100.0),
+        QPointF(300.0, 100.0),
+        QPoint(0, 0),
+        QPoint(0, 120),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.ShiftModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    view.wheelEvent(event)
+    assert view.viewport.zoom > 1.0
+
+
+def test_linear_ruler_labels_show_real_positions(qapp: QApplication) -> None:
+    doc = PlasmidDocument.from_sequence("p", "A" * 3000, topology="linear")
+    view = LinearMapView()
+    view.resize(660, 200)
+    view.set_document(doc)
+    labels: list[str] = []
+
+    class RecordingPainter:
+        def setPen(self, *_args: object) -> None: ...
+        def drawLine(self, *_args: object) -> None: ...
+        def drawText(self, _rect: QRectF, _flags: object, text: str) -> None:
+            labels.append(text)
+
+    view._paint_ruler(RecordingPainter(), view._geometry(), len(doc.sequence), view._theme)  # type: ignore[arg-type]
+    assert labels
+    assert all(label.isdigit() for label in labels), labels
+    assert any(int(label) >= 1000 for label in labels), labels
+    assert not any(label.endswith("k") for label in labels)
