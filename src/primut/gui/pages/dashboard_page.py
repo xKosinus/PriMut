@@ -82,6 +82,7 @@ class DashboardPage(ScrollableFrame):
         header.addWidget(self._title)
         header.addStretch(1)
         self._new_button = QPushButton("New Plan")
+        self._new_button.setAccessibleName("New Plan")
         self._new_button.clicked.connect(self.newPlanRequested)
         header.addWidget(self._new_button)
         layout.addLayout(header)
@@ -217,6 +218,7 @@ class DashboardPage(ScrollableFrame):
         row.addWidget(progress)
 
         open_button = QPushButton("Open")
+        open_button.setAccessibleName(f"Open {name}")
         open_button.clicked.connect(lambda: self.openPlanRequested.emit(plan_id))
         row.addWidget(open_button)
         return card

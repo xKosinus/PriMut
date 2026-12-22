@@ -10,9 +10,11 @@ tested without showing the dialog.
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Signal
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
@@ -36,6 +38,13 @@ from primut.planning.model import CDSRef, PlasmidRef, PrimerSettings, ProtocolMo
 
 if TYPE_CHECKING:
     from primut.gui.app import MutagenesisApp
+
+
+def _make_shortcut(parent: Any, slot: Callable[[], Any]) -> QShortcut:
+    """Create a ``Ctrl+Return`` shortcut on ``parent`` wired to ``slot``."""
+    shortcut = QShortcut(QKeySequence("Ctrl+Return"), parent)
+    shortcut.activated.connect(slot)
+    return shortcut
 
 
 class NewPlanWizard(QDialog):
@@ -86,6 +95,8 @@ class NewPlanWizard(QDialog):
         self._back.clicked.connect(self.back)
         self._next.clicked.connect(self.next)
         self._finish.clicked.connect(self.finish)
+        self._finish.setAccessibleName("Finish")
+        (_make_shortcut(self, self.finish))
         buttons.rejected.connect(self.reject)
 
         self.base_sequence_step._sequence.textChanged.connect(self._on_sequence_changed)

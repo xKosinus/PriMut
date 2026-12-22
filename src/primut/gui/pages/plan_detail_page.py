@@ -94,12 +94,18 @@ class PlanDetailPage(ScrollableFrame):
         self._overview_inputs.setStyleSheet(f"color: {palette.fg_secondary};")
         self._overview_description = QLabel(self._overview_tab)
         self._overview_description.setWordWrap(True)
+        self._warning_banner = QLabel(self._overview_tab)
+        self._warning_banner.setWordWrap(True)
+        self._warning_banner.setProperty("role", "warning")
+        self._warning_banner.setStyleSheet(f"color: {palette.warning};")
+        self._warning_banner.setVisible(False)
         self._notes_label = QLabel(self._overview_tab)
         self._notes_label.setWordWrap(True)
         overview.addWidget(self._overview_status)
         overview.addWidget(self._overview_progress)
         overview.addWidget(self._overview_inputs)
         overview.addWidget(self._overview_description)
+        overview.addWidget(self._warning_banner)
         overview.addWidget(self._notes_label)
         note_row = QHBoxLayout()
         self._note_edit = QLineEdit(self._overview_tab)
@@ -112,6 +118,7 @@ class PlanDetailPage(ScrollableFrame):
 
         actions = QHBoxLayout()
         self._replan_button = QPushButton("Re-plan", self._overview_tab)
+        self._replan_button.setAccessibleName("Re-plan")
         self._replan_button.clicked.connect(self._open_replan)
         self._activate_button = QPushButton("Activate", self._overview_tab)
         self._activate_button.clicked.connect(lambda: self._set_status("active"))
@@ -137,11 +144,14 @@ class PlanDetailPage(ScrollableFrame):
 
         phase5 = QHBoxLayout()
         self._record_outcome_button = QPushButton("Record outcome…", self._overview_tab)
+        self._record_outcome_button.setAccessibleName("Record outcome…")
         self._record_outcome_button.clicked.connect(self._on_record_outcome_clicked)
         self._branch_button = QPushButton("Branch…", self._overview_tab)
+        self._branch_button.setAccessibleName("Branch…")
         self._branch_button.setEnabled(False)
         self._branch_button.clicked.connect(self._on_branch_clicked)
         self._amend_button = QPushButton("Amend…", self._overview_tab)
+        self._amend_button.setAccessibleName("Amend…")
         self._amend_button.setEnabled(False)
         self._amend_button.clicked.connect(self._on_amend_clicked)
         for button in (self._record_outcome_button, self._branch_button, self._amend_button):
@@ -185,10 +195,12 @@ class PlanDetailPage(ScrollableFrame):
         rounds_header.addWidget(self._rounds_status_label)
         rounds_header.addStretch(1)
         self._rounds_outcome_button = QPushButton("Record outcome…", self._rounds_tab)
+        self._rounds_outcome_button.setAccessibleName("Record outcome…")
         self._rounds_outcome_button.setEnabled(False)
         self._rounds_outcome_button.clicked.connect(self._on_rounds_outcome_clicked)
         rounds_header.addWidget(self._rounds_outcome_button)
         self._rounds_note_button = QPushButton("Add note", self._rounds_tab)
+        self._rounds_note_button.setAccessibleName("Add note")
         self._rounds_note_button.setEnabled(False)
         self._rounds_note_button.clicked.connect(self._on_rounds_note_clicked)
         rounds_header.addWidget(self._rounds_note_button)
@@ -289,6 +301,8 @@ class PlanDetailPage(ScrollableFrame):
         self._overview_inputs.setText("")
         self._overview_description.setText("")
         self._notes_label.setText("")
+        self._warning_banner.setText("")
+        self._warning_banner.setVisible(False)
         for button in (
             self._replan_button,
             self._activate_button,
@@ -373,6 +387,8 @@ class PlanDetailPage(ScrollableFrame):
 
         # Graph tab
         if graph is None:
+            self._warning_banner.setText("")
+            self._warning_banner.setVisible(False)
             self._graph_placeholder.setText("Not planned yet — use Re-plan to design the build graph.")
             self._graph_placeholder.setVisible(True)
             self.graph_widget.setVisible(False)
@@ -383,6 +399,12 @@ class PlanDetailPage(ScrollableFrame):
             self.graph_widget.setVisible(True)
             self.graph_widget.set_graph(graph)
             self._node_details.setText("Click a node in the graph to see its details.")
+            if graph.warnings:
+                self._warning_banner.setText("Warnings: " + "; ".join(w.message for w in graph.warnings))
+                self._warning_banner.setVisible(True)
+            else:
+                self._warning_banner.setText("")
+                self._warning_banner.setVisible(False)
 
         # Record outcome availability.
         self._record_outcome_button.setEnabled(plan.status in ("active", "paused", "draft") and bool(steps))

@@ -12,6 +12,7 @@ from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -30,6 +31,13 @@ from PySide6.QtWidgets import (
 def _engine(app: object) -> Any:
     """Return the application's SQLModel engine (or ``None`` if unavailable)."""
     return getattr(app, "engine", None)
+
+
+def _make_shortcut(parent: Any, slot: Callable[[], Any]) -> QShortcut:
+    """Create a ``Ctrl+Return`` shortcut on ``parent`` wired to ``slot``."""
+    shortcut = QShortcut(QKeySequence("Ctrl+Return"), parent)
+    shortcut.activated.connect(slot)
+    return shortcut
 
 
 class SequenceManagementDialog(QDialog):
@@ -274,8 +282,11 @@ class RePlanDialog(QDialog):
         self.review = ReviewWidget(self, palette=getattr(app, "active_palette", None))
         buttons = QDialogButtonBox(self)
         save_button = buttons.addButton("Save", QDialogButtonBox.ButtonRole.AcceptRole)
+        save_button.setAccessibleName("Save")
+        self._save_button = save_button
         buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
         save_button.clicked.connect(self.save)
+        (_make_shortcut(self, self.save))
         buttons.rejected.connect(self.reject)
         layout = QVBoxLayout(self)
         layout.addWidget(self.review, stretch=1)
@@ -423,8 +434,11 @@ class OutcomeDialog(QDialog):
 
         buttons = QDialogButtonBox(self)
         save_button = buttons.addButton("Save", QDialogButtonBox.ButtonRole.AcceptRole)
+        save_button.setAccessibleName("Save")
+        self._save_button = save_button
         buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
         save_button.clicked.connect(self._on_save_clicked)
+        (_make_shortcut(self, self.save))
         buttons.rejected.connect(self.reject)
         layout = QVBoxLayout(self)
         layout.addLayout(form)
@@ -541,8 +555,11 @@ class AmendDialog(QDialog):
         form.addRow("Reason", self._reason_edit)
         buttons = QDialogButtonBox(self)
         save_button = buttons.addButton("Amend", QDialogButtonBox.ButtonRole.AcceptRole)
+        save_button.setAccessibleName("Save")
+        self._save_button = save_button
         buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
         save_button.clicked.connect(self._on_save_clicked)
+        (_make_shortcut(self, self.save))
         buttons.rejected.connect(self.reject)
         layout = QVBoxLayout(self)
         layout.addLayout(form)
@@ -806,8 +823,11 @@ class BranchDialog(QDialog):
         layout.addWidget(self.review, stretch=1)
         buttons = QDialogButtonBox(self)
         save_button = buttons.addButton("Branch", QDialogButtonBox.ButtonRole.AcceptRole)
+        save_button.setAccessibleName("Save")
+        self._save_button = save_button
         buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
         save_button.clicked.connect(self._on_save_clicked)
+        (_make_shortcut(self, self.save))
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         self._load()

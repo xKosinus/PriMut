@@ -167,6 +167,7 @@ class ReviewWidget(QWidget):
         self._error_label.setStyleSheet(f"color: {self._palette.error};")
 
         self._pairs_spin = QSpinBox(self)
+        self._pairs_spin.setAccessibleName("Primer pairs per reaction")
         self._pairs_spin.setRange(1, 2)
         self._pairs_spin.setValue(1)
         self._mode_combo = QComboBox(self)
@@ -176,6 +177,7 @@ class ReviewWidget(QWidget):
         self._note_edit = QPlainTextEdit(self)
         self._note_edit.setMaximumHeight(70)
         self._replan_button = QPushButton("Re-plan", self)
+        self._replan_button.setAccessibleName("Re-plan")
         self._replan_button.clicked.connect(self._on_replan_clicked)
 
         form = QFormLayout()
