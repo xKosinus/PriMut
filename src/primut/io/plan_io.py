@@ -2036,6 +2036,38 @@ def list_steps(engine: Engine, plan_version_id: int) -> list[PlanStep]:
         )
 
 
+def update_step_primers(engine: Engine, step_id: int, primers: tuple[Any, ...] | list[Any]) -> PlanStep | None:
+    """
+    Replace the primer pairs stored on a plan step (manual primer edits).
+
+    The step's ``needs_manual_design`` flag is cleared when primers are given;
+    other stored fields (warnings) are kept.
+
+    :param engine: the database engine.
+    :param step_id: the step id.
+    :param primers: the new :class:`~primut.planning.model.PrimerPair` list.
+    :return: the updated :class:`PlanStep`, or ``None`` if not found.
+    """
+    from primut.planning.primer_design import StepPrimerResult, step_primers_from_json, step_primers_to_json
+
+    with get_session(engine) as session:
+        step = session.get(PlanStep, step_id)
+        if step is None:
+            return None
+        _old, needs_manual, warnings = step_primers_from_json(step.primer_set_json)
+        step.primer_set_json = step_primers_to_json(
+            StepPrimerResult(
+                primers=tuple(primers),
+                needs_manual_design=needs_manual and not primers,
+                warnings=warnings,
+            )
+        )
+        session.add(step)
+        session.commit()
+        session.refresh(step)
+        return step
+
+
 def update_step_status(engine: Engine, step_id: int, status: str) -> PlanStep | None:
     """
     Change a step's status.

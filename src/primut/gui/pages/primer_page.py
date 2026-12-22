@@ -66,6 +66,9 @@ class PrimerRow:
     gc: float
     mutations: str
     warnings: str = ""
+    step_id: int | None = None
+    pair_index: int = 0
+    side: str = ""
 
 
 def gc_band(gc: float) -> str:
@@ -118,6 +121,9 @@ class PrimerPage(ScrollableFrame):
         refresh.clicked.connect(self.refresh)
         copy = QPushButton("Copy Selection")
         copy.clicked.connect(self._copy)
+        edit = QPushButton("Edit Primers")
+        edit.setToolTip("Open the primer editor on the selected primer (or double-click a row)")
+        edit.clicked.connect(lambda: self.open_editor())
         self._view_combo = QComboBox()
         self._view_combo.addItems(list(VIEW_CHOICES))
         self._view_combo.setCurrentText(VIEW_TABLE)
@@ -129,6 +135,7 @@ class PrimerPage(ScrollableFrame):
         ctrl.addWidget(self._view_combo)
         ctrl.addWidget(refresh)
         ctrl.addWidget(copy)
+        ctrl.addWidget(edit)
         ctrl.addStretch(1)
         layout.addWidget(controls)
 
@@ -138,6 +145,7 @@ class PrimerPage(ScrollableFrame):
         self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._table.verticalHeader().setVisible(False)
+        self._table.cellDoubleClicked.connect(lambda row, _col: self.open_editor(row))
         self._table.setMinimumHeight(_TABLE_MIN_HEIGHT)
         header = self._table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
@@ -262,7 +270,8 @@ class PrimerPage(ScrollableFrame):
         lines: list[str] = []
         rows: list[PrimerRow] = []
         count = 0
-        for step in graph.steps:
+        step_ids = self._step_ids(graph)
+        for step_index, step in enumerate(graph.steps):
             child = labels.get(step.child_key, step.child_key)
             parent = labels.get(step.parent_key, step.parent_key) if step.parent_key is not None else graph.root.label
             mutations = ", ".join(step.mutations_added)
@@ -271,9 +280,13 @@ class PrimerPage(ScrollableFrame):
                 lines.append(f"Round {step.round_number} · {parent} → {child} ({mutations}): {reason}")
                 continue
             lines.append(f"Round {step.round_number} · {parent} → {child} ({mutations}):")
-            for pair in step.primers:
+            for pair_index, pair in enumerate(step.primers):
                 count += 1
-                rows.extend(self._rows_for_pair(step.round_number, f"{parent} → {child}", child, pair))
+                rows.extend(
+                    self._rows_for_pair(
+                        step.round_number, f"{parent} → {child}", child, pair, step_ids[step_index], pair_index
+                    )
+                )
                 lines.append(
                     f"  Fwd  {pair.forward}  Tm {pair.forward_tm:.1f} °C  GC {pair.forward_gc:.1f}%    "
                     f"Rev  {pair.reverse}  Tm {pair.reverse_tm:.1f} °C  GC {pair.reverse_gc:.1f}%    "
@@ -288,7 +301,14 @@ class PrimerPage(ScrollableFrame):
         self._list.set_content("\n".join(lines))
 
     @staticmethod
-    def _rows_for_pair(round_number: int, step: str, child: str, pair: Any) -> list[PrimerRow]:
+    def _rows_for_pair(
+        round_number: int,
+        step: str,
+        child: str,
+        pair: Any,
+        step_id: int | None = None,
+        pair_index: int = 0,
+    ) -> list[PrimerRow]:
         """Return the forward and reverse :class:`PrimerRow` of one designed primer pair."""
         mutations = ", ".join(pair.mutations)
         joined = "+".join(pair.mutations)
@@ -304,6 +324,9 @@ class PrimerPage(ScrollableFrame):
                 pair.forward_gc,
                 mutations,
                 warnings,
+                step_id,
+                pair_index,
+                "fwd",
             ),
             PrimerRow(
                 str(round_number),
@@ -314,8 +337,70 @@ class PrimerPage(ScrollableFrame):
                 pair.reverse_gc,
                 mutations,
                 warnings,
+                step_id,
+                pair_index,
+                "rev",
             ),
         ]
+
+    def _step_ids(self, graph: Any) -> list[int | None]:
+        """Return the database id of each graph step (same order), ``None`` if unavailable."""
+        from primut.io import plan_io
+
+        plan_id = self._plan_combo.currentData()
+        try:
+            steps = sorted(
+                plan_io.current_version_steps(self._app.engine, int(plan_id)),
+                key=lambda s: (s.round_number, s.order_in_round),
+            )
+        except Exception:
+            steps = []
+        if len(steps) != len(graph.steps):
+            return [None] * len(graph.steps)
+        return [step.id for step in steps]
+
+    def open_editor(self, row: int | None = None) -> None:
+        """
+        Open the primer editor on ``row`` (default: the selected row, else the first).
+
+        :param row: table row of the primer to start on.
+        """
+        from PySide6.QtWidgets import QMessageBox
+
+        from primut.gui.pages.primer_editor import PrimerEditorDialog
+        from primut.io import plan_io, plasmid_io
+        from primut.planning.primer_design import step_primers_from_json
+
+        editable = [r for r in self._rows if r.step_id is not None]
+        plan_id = self._plan_combo.currentData()
+        if not editable or plan_id is None:
+            QMessageBox.information(self, "Primer Editor", "There are no designed primers to edit in this plan.")
+            return
+        if row is None:
+            selected = sorted({index.row() for index in self._table.selectedIndexes()})
+            row = selected[0] if selected else 0
+        start = self._rows[row] if 0 <= row < len(self._rows) else editable[0]
+        initial = editable.index(start) if start in editable else 0
+        plan = plan_io.get_plan(self._app.engine, int(plan_id))
+        plasmid = plasmid_io.get_plasmid(self._app.engine, plan.base_plasmid_id) if plan is not None else None
+        pairs = {
+            step.id: step_primers_from_json(step.primer_set_json)[0]
+            for step in plan_io.current_version_steps(self._app.engine, int(plan_id))
+            if step.id is not None
+        }
+        dialog = PrimerEditorDialog(
+            self,
+            self._app,
+            int(plan_id),
+            editable,
+            pairs,
+            plasmid.sequence if plasmid is not None else "",
+            circular=plasmid is not None and plasmid.topology == "circular",
+            initial=initial,
+        )
+        dialog.saved.connect(self.refresh)
+        self._editor = dialog
+        dialog.show()
 
     def _set_rows(self, rows: list[PrimerRow]) -> None:
         """Fill the tabular view; the GC cell is coloured by band and always shows its number."""
