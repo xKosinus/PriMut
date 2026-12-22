@@ -122,6 +122,58 @@ def _mode_note(protocol: Protocol) -> str:
     )
 
 
+def _reuse_section(protocol: Protocol) -> str:
+    """Render the reuse summary table."""
+    rows = "".join(
+        f"<tr><td class='mono'>{_esc(r.construct)}</td><td>{_esc(r.source)}</td>"
+        f"<td class='mono'>{_esc(', '.join(r.reused_by))}</td><td>{r.reactions_saved}</td></tr>"
+        for r in protocol.reuse
+    )
+    return (
+        "<table><thead><tr><th>Construct</th><th>Source</th><th>Reused By</th>"
+        f"<th>Reactions Saved</th></tr></thead><tbody>{rows}</tbody></table>"
+    )
+
+
+def _outcomes_section(protocol: Protocol) -> str:
+    """Render the recorded step outcomes table."""
+    rows = "".join(
+        f"<tr><td class='mono'>{_esc(o.step_label)}</td><td>{_esc(o.outcome)}</td>"
+        f"<td class='mono'>{_esc(o.observed)}</td><td class='mono'>{_esc(o.unexpected)}</td>"
+        f"<td>{_esc(o.clone_label)}</td><td>{'yes' if o.verified else 'no'}</td></tr>"
+        for o in protocol.outcomes
+    )
+    return (
+        "<table><thead><tr><th>Step</th><th>Outcome</th><th>Observed</th><th>Unexpected</th>"
+        f"<th>Clone</th><th>Verified</th></tr></thead><tbody>{rows}</tbody></table>"
+    )
+
+
+def _notes_section(protocol: Protocol) -> str:
+    """Render the notes list."""
+    parts: list[str] = []
+    for note in protocol.notes:
+        who = f" &middot; <span class='mono'>{_esc(note.author)}</span>" if note.author else ""
+        parts.append(
+            f"<div class='note'><b>{_esc(note.subject)} #{_esc(note.subject_id)}</b>{who}<br>{_esc(note.body)}</div>"
+        )
+    return "".join(parts)
+
+
+def _amendments_section(protocol: Protocol) -> str:
+    """Render the amendment history table."""
+    rows = "".join(
+        f"<tr><td>v{a.base_version} &rarr; v{a.version}</td><td class='mono'>{_esc(a.restart_label)}</td>"
+        f"<td class='mono'>{_esc(a.retained)}</td><td class='mono'>{_esc(a.abandoned)}</td>"
+        f"<td>{_esc(a.reason)}</td></tr>"
+        for a in protocol.amendments
+    )
+    return (
+        "<table><thead><tr><th>Versions</th><th>Restart</th><th>Retained</th><th>Abandoned</th>"
+        f"<th>Reason</th></tr></thead><tbody>{rows}</tbody></table>"
+    )
+
+
 def render_html(protocol: Protocol) -> str:
     """
     Render a protocol to a complete, self-contained HTML document.
@@ -142,6 +194,22 @@ def render_html(protocol: Protocol) -> str:
         sections.append(_rounds_section(protocol))
         sections.append("<h2>All Produced Variants</h2>")
         sections.append(_all_variants_table(protocol))
+
+    if protocol.reuse:
+        sections.append("<h2>Reuse Summary</h2>")
+        sections.append(_reuse_section(protocol))
+    if protocol.outcomes:
+        sections.append("<h2>Outcomes</h2>")
+        sections.append(_outcomes_section(protocol))
+    if protocol.amendments:
+        sections.append("<h2>Amendments</h2>")
+        sections.append(_amendments_section(protocol))
+    if protocol.notes:
+        sections.append("<h2>Notes</h2>")
+        sections.append(_notes_section(protocol))
+    if protocol.warnings:
+        sections.append("<h2>Warnings</h2>")
+        sections.append("<ul>" + "".join(f"<li>{_esc(w)}</li>" for w in protocol.warnings) + "</ul>")
 
     body = "\n".join(sections)
     status_text = _esc(protocol.status or "—")

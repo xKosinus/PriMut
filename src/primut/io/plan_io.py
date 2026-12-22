@@ -1625,6 +1625,26 @@ def plan_targets_progress(engine: Engine, plan_id: int) -> tuple[int, int]:
         return (done, len(target_rows))
 
 
+def record_exports(engine: Engine, plan_id: int, records: list[dict[str, Any]]) -> None:
+    """
+    Store the last export records in ``MutagenesisPlan.settings_json["exports"]``.
+
+    :param engine: the database engine.
+    :param plan_id: the plan id.
+    :param records: the export record dictionaries (format, path, timestamp, version, hash).
+    :raises ValueError: if the plan does not exist.
+    """
+    with get_session(engine) as session:
+        plan = session.get(MutagenesisPlan, plan_id)
+        if plan is None:
+            msg = f"plan {plan_id} not found"
+            raise ValueError(msg)
+        stored = json.loads(plan.settings_json or "{}")
+        stored["exports"] = records
+        plan.settings_json = json.dumps(stored)
+        session.add(plan)
+
+
 def get_plan(engine: Engine, plan_id: int) -> MutagenesisPlan | None:
     """
     Fetch a plan by id.

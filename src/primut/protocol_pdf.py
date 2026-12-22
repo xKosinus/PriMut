@@ -147,6 +147,51 @@ def _build_lines(protocol: Protocol) -> list[_TextItem]:
                 f"{v.label:<{label_width}s}{v.mutations_str() or '(none)'}", font="F3", size=_MONO_SIZE, gap_after=1
             )
         )
+    if protocol.reuse:
+        items.append(_TextItem("Reuse Summary", font="F2", size=_HEADING_SIZE, gap_after=4))
+        for r in protocol.reuse:
+            items.append(
+                _TextItem(
+                    f"  {r.construct:<20s} {r.source:10s} saved {r.reactions_saved} reaction(s)",
+                    font="F1",
+                    size=_BASE_FONT_SIZE,
+                    gap_after=1,
+                )
+            )
+    if protocol.outcomes:
+        items.append(_TextItem("Outcomes", font="F2", size=_HEADING_SIZE, gap_after=4))
+        for o in protocol.outcomes:
+            items.append(
+                _TextItem(
+                    f"  {o.step_label}: {o.outcome} (observed {o.observed or '—'}, clone {o.clone_label or '—'})",
+                    font="F1",
+                    size=_BASE_FONT_SIZE,
+                    gap_after=1,
+                )
+            )
+    if protocol.amendments:
+        items.append(_TextItem("Amendments", font="F2", size=_HEADING_SIZE, gap_after=4))
+        for a in protocol.amendments:
+            items.append(
+                _TextItem(
+                    f"  v{a.base_version} -> v{a.version}: restart {a.restart_label}, "
+                    f"retained {a.retained or '—'}, abandoned {a.abandoned or '—'}"
+                    + (f": {a.reason}" if a.reason else ""),
+                    font="F1",
+                    size=_BASE_FONT_SIZE,
+                    gap_after=1,
+                )
+            )
+    if protocol.notes:
+        items.append(_TextItem("Notes", font="F2", size=_HEADING_SIZE, gap_after=4))
+        for n in protocol.notes:
+            prefix = f"  [{n.subject} #{n.subject_id}] " if n.subject else "  "
+            for line in _wrap(prefix + n.body, _estimate_chars_per_line(_BASE_FONT_SIZE)):
+                items.append(_TextItem(line, font="F1", size=_BASE_FONT_SIZE, gap_after=1))
+    if protocol.warnings:
+        items.append(_TextItem("Warnings", font="F2", size=_HEADING_SIZE, gap_after=4))
+        for w in protocol.warnings:
+            items.append(_TextItem(f"  - {w}", font="F1", size=_BASE_FONT_SIZE, gap_after=1))
 
     return items
 
