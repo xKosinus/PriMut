@@ -134,3 +134,26 @@ def test_dashboard_plan_progress_falls_back_to_steps_for_unplanned(qapp, app_ins
     row = page.plan_rows()[0]
     assert row["targets_progress"] == (0, 0)
     assert row["progress"] == row["targets_progress"]
+
+
+def test_dashboard_double_click_card_opens_plan(qapp, app_instance) -> None:
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+
+    plan = _planned_draft(app_instance.engine, "DoubleClick")
+    page = app_instance._page("DashboardPage")
+    page.refresh()
+    got: list[int] = []
+    page.openPlanRequested.connect(got.append)
+    card = page._cards_layout.itemAt(0).widget()
+    assert card is not None
+    event = QMouseEvent(
+        QEvent.Type.MouseButtonDblClick,
+        QPointF(5.0, 5.0),
+        QPointF(5.0, 5.0),
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    card.mouseDoubleClickEvent(event)
+    assert got == [plan.id]

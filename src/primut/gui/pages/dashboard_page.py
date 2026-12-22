@@ -53,6 +53,26 @@ def _step_counts(engine: Engine, plan: Any) -> tuple[int, int]:
     return (sum(1 for step in steps if step.status == "achieved"), len(steps))
 
 
+class _PlanCard(QFrame):
+    """A plan card that emits ``doubleClicked(plan_id)`` on a double-click."""
+
+    doubleClicked = Signal(int)
+    """Emitted with the plan id when the card is double-clicked."""
+
+    def __init__(self, plan_id: int, parent: QWidget | None = None) -> None:
+        """Create the card for ``plan_id``."""
+        super().__init__(parent)
+        self._plan_id = plan_id
+
+    def mouseDoubleClickEvent(self, event: Any) -> None:
+        """Open the plan on a left-button double-click."""
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.doubleClicked.emit(self._plan_id)
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+
 class DashboardPage(ScrollableFrame):
     """The startup dashboard listing recent plans."""
 
@@ -195,8 +215,9 @@ class DashboardPage(ScrollableFrame):
     ) -> QWidget:
         """Return one plan card widget, accent-bordered when it is the most recent plan."""
         palette = self._app.active_palette
-        card = QFrame()
+        card = _PlanCard(plan_id)
         card.setProperty("highlighted", highlighted)
+        card.doubleClicked.connect(lambda pid: self.openPlanRequested.emit(pid))
         border = palette.accent if highlighted else palette.border
         card.setStyleSheet(f"QFrame {{ border: 2px solid {border}; border-radius: 8px; padding: 10px; }}")
         row = QHBoxLayout(card)
