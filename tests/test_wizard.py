@@ -410,3 +410,37 @@ def test_mutations_step_manual_entry_still_works(app_instance, qapp: QApplicatio
     wizard.mutations_step._selector.mutation_selected.emit("K2N")
     wizard.mutations_step.set_mutations("V2: M4G")
     assert [t.mutations for t in wizard.mutations_step.targets()] == [("M4G",)]
+
+
+def test_wizard_next_on_last_step_saves_plan(app_instance, qapp: QApplication) -> None:
+    from primut.io import plan_io
+
+    wizard = _wizard(app_instance)
+    wizard.set_name("NextSaves")
+    wizard.base_sequence_step.set_sequence("ATGAAACTTATGCGAGTTGAGAGCTAA")
+    wizard._next.click()
+    wizard.plasmid_step.set_cds(name="gfp", start=0, end=27)
+    wizard._next.click()
+    wizard.mutations_step.set_mutations("K2N")
+    wizard._next.click()
+    assert wizard.current_step == wizard.last_index
+    assert wizard._next.isEnabled() is True
+    wizard._next.click()
+    assert [p.name for p in plan_io.list_plans(app_instance.engine)] == ["NextSaves"]
+    assert wizard.feedback_text() == ""
+
+
+def test_wizard_next_on_last_step_invalid_targets_shows_feedback(app_instance, qapp: QApplication) -> None:
+    from primut.io import plan_io
+
+    wizard = _wizard(app_instance)
+    wizard.base_sequence_step.set_sequence("ATGAAACTTATGCGAGTTGAGAGCTAA")
+    wizard._next.click()
+    wizard.plasmid_step.set_cds(name="gfp", start=0, end=27)
+    wizard._next.click()
+    wizard.mutations_step.set_mutations("A2N")
+    wizard._next.click()
+    assert wizard.current_step == wizard.last_index
+    wizard._next.click()
+    assert plan_io.list_plans(app_instance.engine) == []
+    assert wizard.feedback_text()

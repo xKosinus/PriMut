@@ -169,7 +169,10 @@ class NewPlanWizard(QDialog):
         return [] if step.is_valid() else ["This step is incomplete."]
 
     def next(self) -> None:
-        """Advance one step when allowed; otherwise show validation feedback and enable Help."""
+        """Advance one step; on the last step Next saves the draft plan (like Finish)."""
+        if self.current_step == self.last_index:
+            self.finish()
+            return
         if self.can_go_next():
             self._go_to(self.current_step + 1)
             return
@@ -289,7 +292,7 @@ class NewPlanWizard(QDialog):
         """Enable/disable the navigation buttons for the current step."""
         step = self._steps[self.current_step]
         self._back.setEnabled(self.current_step > 0)
-        self._next.setEnabled(self.current_step < self.last_index)
+        self._next.setEnabled(True)
         self._finish.setEnabled(self.current_step == self.last_index and step.is_valid())
         if step.is_valid():
             self._feedback_label.setText("")
@@ -305,6 +308,11 @@ class NewPlanWizard(QDialog):
         only after the transaction commits.
         """
         if not all(step.is_valid() for step in self._steps):
+            for step in self._steps:
+                problems = self._step_problems(step)
+                if problems:
+                    self._feedback_label.setText(problems[0] if len(problems) == 1 else " · ".join(problems))
+                    break
             return
         targets = self.mutations_step.targets()
         if not targets:
@@ -324,6 +332,9 @@ class NewPlanWizard(QDialog):
             self._refresh_review_inputs()
             graph = review.replan()
             if graph is None:
+                self._feedback_label.setText(
+                    review._error_label.text() or "Fix the target errors shown in the review step before saving."
+                )
                 return
             settings = {
                 "max_primer_groups_per_step": review.max_primer_groups(),
