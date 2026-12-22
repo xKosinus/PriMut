@@ -74,8 +74,57 @@ def _cmd_check_display(_args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     """Build the argument parser for the CLI (used after ``--cli``)."""
+    from primut.cli import (
+        cmd_editor_check,
+        cmd_plan_amend,
+        cmd_plan_create,
+        cmd_plan_export,
+        cmd_version,
+    )
+
     parser = argparse.ArgumentParser(description="PriMut — SDM experiment planning (headless CLI)")
     subparsers = parser.add_subparsers(dest="command")
+
+    p_plan = subparsers.add_parser("plan", help="Create, amend, and export mutagenesis plans")
+    plan_sub = p_plan.add_subparsers(dest="plan_command")
+
+    p_create = plan_sub.add_parser("create", help="Create a planned draft from a plasmid and variants")
+    p_create.add_argument("--plasmid", required=True, help="GenBank plasmid file")
+    p_create.add_argument("--variants", required=True, help="Variants CSV (label,mutations[,notes])")
+    p_create.add_argument("--out", required=True, help="Output protocol JSON path")
+    p_create.add_argument("--db", default=None, help="Database path (defaults to ~/.primut/primut.db)")
+    p_create.add_argument("--name", default="", help="Plan name (defaults to '<plasmid> plan')")
+    p_create.set_defaults(func=cmd_plan_create)
+
+    p_amend = plan_sub.add_parser("amend", help="Amend a plan from a named restart candidate")
+    p_amend.add_argument("--plan-id", type=int, required=True, help="Plan id")
+    p_amend.add_argument("--restart", required=True, help="Restart candidate label or key")
+    p_amend.add_argument("--observed", default="", help="Observed mutations (informational)")
+    p_amend.add_argument("--out", required=True, help="Output protocol JSON path")
+    p_amend.add_argument("--db", default=None, help="Database path")
+    p_amend.add_argument("--reason", default="", help="Amendment reason")
+    p_amend.set_defaults(func=cmd_plan_amend)
+
+    p_export = plan_sub.add_parser("export", help="Export a plan's protocol")
+    p_export.add_argument("--plan-id", type=int, required=True, help="Plan id")
+    p_export.add_argument("--out", required=True, help="Output directory")
+    p_export.add_argument(
+        "--format",
+        action="append",
+        choices=["html", "pdf", "json", "csv", "svg"],
+        help="Format to export (repeatable; default all)",
+    )
+    p_export.add_argument("--db", default=None, help="Database path")
+    p_export.set_defaults(func=cmd_plan_export)
+
+    p_editor = subparsers.add_parser("editor", help="Plasmid editor utilities")
+    editor_sub = p_editor.add_subparsers(dest="editor_command")
+    p_check_gb = editor_sub.add_parser("check", help="Load and validate a GenBank file")
+    p_check_gb.add_argument("path", help="GenBank file path")
+    p_check_gb.set_defaults(func=cmd_editor_check)
+
+    p_version = subparsers.add_parser("version", help="Print the PriMut version")
+    p_version.set_defaults(func=cmd_version)
 
     p_check = subparsers.add_parser(
         "check-display",
@@ -91,7 +140,7 @@ def main(argv: list[str] | None = None) -> int:
     Run PriMut: the GUI by default, the CLI when ``--cli`` is given.
 
     ``primut`` launches the desktop GUI. ``primut --cli`` (optionally followed by
-    a subcommand such as ``primer``/``protocol``/``export``) runs the headless
+    a subcommand such as ``plan export`` or ``editor check``) runs the headless
     command-line interface.
 
     :param argv: command-line arguments (defaults to ``sys.argv[1:]``).
