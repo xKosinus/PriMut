@@ -52,3 +52,51 @@ def test_primer_page_empty_without_plans(app_instance, qapp) -> None:
     page.refresh()
     assert "No primer sets" in page._list.get_content()
     assert page._primer_count() == 0
+
+
+def test_primer_page_defaults_to_table_view(app_instance, qapp) -> None:
+    _planned(app_instance)
+    page = app_instance._page("PrimerPage")
+    page.refresh()
+    assert page.view_mode() == "Table"
+    assert page._stack.currentWidget() is page._table
+    # One forward and one reverse row per designed pair.
+    assert page.table_row_count() == 2 * page._primer_count()
+    names = [page._table.item(r, 2).text() for r in range(page.table_row_count())]
+    assert names[0].endswith("_Fwd")
+    assert names[1].endswith("_Rev")
+    assert page._table.item(0, 3).text()  # sequence
+
+
+def test_primer_page_switches_to_raw_view(app_instance, qapp) -> None:
+    _planned(app_instance)
+    page = app_instance._page("PrimerPage")
+    page.refresh()
+    page.set_view_mode("Raw")
+    assert page._stack.currentWidget() is page._list
+    assert "K2N" in page._list.get_content()
+    page.set_view_mode("Table")
+    assert page._stack.currentWidget() is page._table
+    page.set_view_mode("nonsense")
+    assert page.view_mode() == "Table"
+
+
+def test_primer_page_table_copy_and_gc_bands(app_instance, qapp) -> None:
+    from primut.gui.pages.primer_page import gc_band
+
+    assert gc_band(50.0) == "optimal"
+    assert gc_band(65.0) == "acceptable"
+    assert gc_band(30.0) == "warning"
+    assert gc_band(75.0) == "warning"
+    _planned(app_instance)
+    page = app_instance._page("PrimerPage")
+    page.refresh()
+    lines = page.table_text().splitlines()
+    assert lines[0] == "Primer Name\tPrimer Sequence"
+    assert len(lines) == 1 + page.table_row_count()
+
+
+def test_primer_page_table_empty_without_plans(app_instance, qapp) -> None:
+    page = app_instance._page("PrimerPage")
+    page.refresh()
+    assert page.table_row_count() == 0

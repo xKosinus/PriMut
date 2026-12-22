@@ -2,11 +2,24 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QWidget
+from PySide6.QtGui import QBrush, QColor, QFont
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QComboBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QPushButton,
+    QStackedWidget,
+    QTableWidget,
+    QTableWidgetItem,
+    QWidget,
+)
 
 from primut.gui.widgets import PlaceholderTextEdit, ScrollableFrame
 
@@ -14,8 +27,67 @@ if TYPE_CHECKING:
     from primut.gui.app import MutagenesisApp
 
 
+#: Primer list views offered in the view selector (the first one is the default).
+VIEW_TABLE = "Table"
+VIEW_RAW = "Raw"
+VIEW_CHOICES: tuple[str, ...] = (VIEW_TABLE, VIEW_RAW)
+
+#: Column headers of the tabular primer overview.
+TABLE_HEADERS: tuple[str, ...] = (
+    "Round",
+    "Step",
+    "Primer Name",
+    "Primer Sequence",
+    "Length",
+    "Tm (°C)",
+    "GC (%)",
+    "Mutations",
+    "Warnings",
+)
+
+_COL_SEQUENCE = 3
+_COL_LENGTH = 4
+_COL_TM = 5
+_COL_GC = 6
+
+#: Row height (in pixels) of the tabular view.
+_TABLE_MIN_HEIGHT = 320
+
+
+@dataclass(frozen=True)
+class PrimerRow:
+    """One primer (forward or reverse) as shown in the tabular overview."""
+
+    round_label: str
+    step: str
+    name: str
+    sequence: str
+    tm: float
+    gc: float
+    mutations: str
+    warnings: str = ""
+
+
+def gc_band(gc: float) -> str:
+    """
+    Classify a GC percentage the way the primer generator does.
+
+    :param gc: the GC content in percent.
+    :return: ``"optimal"`` (40-60 %), ``"acceptable"`` (60-70 %) or ``"warning"``.
+    """
+    if 40 <= gc <= 60:
+        return "optimal"
+    if 60 < gc <= 70:
+        return "acceptable"
+    return "warning"
+
+
 class PrimerPage(ScrollableFrame):
-    """List the designed primer sets (from the selected plan's steps) with Tm and GC status."""
+    """
+    List the designed primer sets (from the selected plan's steps) with Tm and GC status.
+
+    The list can be switched between a tabular overview (default) and the raw text view.
+    """
 
     def __init__(self, parent: QWidget, app: MutagenesisApp) -> None:
         """
@@ -28,6 +100,7 @@ class PrimerPage(ScrollableFrame):
         del parent
         self._app = app
         self._primer_count_value = 0
+        self._rows: list[PrimerRow] = []
         layout = self.layout()
         palette = app.active_palette
 
@@ -45,15 +118,39 @@ class PrimerPage(ScrollableFrame):
         refresh.clicked.connect(self.refresh)
         copy = QPushButton("Copy Selection")
         copy.clicked.connect(self._copy)
+        self._view_combo = QComboBox()
+        self._view_combo.addItems(list(VIEW_CHOICES))
+        self._view_combo.setCurrentText(VIEW_TABLE)
+        self._view_combo.setAccessibleName("Primer list view")
+        self._view_combo.currentIndexChanged.connect(self._on_view_changed)
         ctrl.addWidget(QLabel("Plan"))
         ctrl.addWidget(self._plan_combo, stretch=1)
+        ctrl.addWidget(QLabel("View"))
+        ctrl.addWidget(self._view_combo)
         ctrl.addWidget(refresh)
         ctrl.addWidget(copy)
         ctrl.addStretch(1)
         layout.addWidget(controls)
 
+        self._table = QTableWidget(0, len(TABLE_HEADERS), self)
+        self._table.setHorizontalHeaderLabels(list(TABLE_HEADERS))
+        self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self._table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self._table.verticalHeader().setVisible(False)
+        self._table.setMinimumHeight(_TABLE_MIN_HEIGHT)
+        header = self._table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(_COL_SEQUENCE, QHeaderView.ResizeMode.Stretch)
+
         self._list = PlaceholderTextEdit(placeholder="No primer sets yet.")
-        layout.addWidget(self._list)
+        self._list.setReadOnly(True)
+        self._list.setMinimumHeight(_TABLE_MIN_HEIGHT)
+
+        self._stack = QStackedWidget(self)
+        self._stack.addWidget(self._table)
+        self._stack.addWidget(self._list)
+        layout.addWidget(self._stack)
 
         self.refresh()
 
@@ -62,6 +159,27 @@ class PrimerPage(ScrollableFrame):
     def plan_choices(self) -> list[str]:
         """Return the plan names listed in the plan selector."""
         return [self._plan_combo.itemText(i) for i in range(self._plan_combo.count())]
+
+    def view_mode(self) -> str:
+        """Return the currently selected view (``"Table"`` or ``"Raw"``)."""
+        return self._view_combo.currentText()
+
+    def set_view_mode(self, mode: str) -> None:
+        """
+        Switch between the tabular and the raw view.
+
+        :param mode: one of :data:`VIEW_CHOICES`; unknown values are ignored.
+        """
+        if mode in VIEW_CHOICES:
+            self._view_combo.setCurrentText(mode)
+
+    def table_row_count(self) -> int:
+        """Return how many primer rows the tabular view shows."""
+        return self._table.rowCount()
+
+    def _on_view_changed(self) -> None:
+        """Show the table or the raw text depending on the view selector."""
+        self._stack.setCurrentWidget(self._table if self.view_mode() == VIEW_TABLE else self._list)
 
     def _primer_count(self) -> int:
         """Return how many primer pairs are shown for the selected plan."""
@@ -99,6 +217,7 @@ class PrimerPage(ScrollableFrame):
                 self._display_graph_primers(graph)
                 return
         self._primer_count_value = 0
+        self._set_rows([])
         from primut.io.primer_io import PRIMER_JSON_FILENAME
 
         out_dir = self._app._output_dir()
@@ -121,12 +240,27 @@ class PrimerPage(ScrollableFrame):
             lines.append(f"{'':20} Fwd: {ps.forward_primer}")
             lines.append(f"{'':20} Rev: {ps.reverse_primer}")
         self._primer_count_value = len(primer_sets)
+        self._set_rows(
+            [
+                row
+                for ps in primer_sets
+                for row in (
+                    PrimerRow(
+                        "", ps.set_id, f"{ps.set_id}_Fwd", ps.forward_primer, ps.forward_tm, ps.forward_gc_content, ""
+                    ),
+                    PrimerRow(
+                        "", ps.set_id, f"{ps.set_id}_Rev", ps.reverse_primer, ps.reverse_tm, ps.reverse_gc_content, ""
+                    ),
+                )
+            ]
+        )
         self._list.set_content("\n".join(lines))
 
     def _display_graph_primers(self, graph: Any) -> None:
         """Show the primer pairs designed for each step of a plan graph."""
         labels = {node.node_id: node.label for node in graph.nodes}
         lines: list[str] = []
+        rows: list[PrimerRow] = []
         count = 0
         for step in graph.steps:
             child = labels.get(step.child_key, step.child_key)
@@ -139,6 +273,7 @@ class PrimerPage(ScrollableFrame):
             lines.append(f"Round {step.round_number} · {parent} → {child} ({mutations}):")
             for pair in step.primers:
                 count += 1
+                rows.extend(self._rows_for_pair(step.round_number, f"{parent} → {child}", child, pair))
                 lines.append(
                     f"  Fwd  {pair.forward}  Tm {pair.forward_tm:.1f} °C  GC {pair.forward_gc:.1f}%    "
                     f"Rev  {pair.reverse}  Tm {pair.reverse_tm:.1f} °C  GC {pair.reverse_gc:.1f}%    "
@@ -149,12 +284,86 @@ class PrimerPage(ScrollableFrame):
         self._primer_count_value = count
         if not graph.steps:
             lines.append("This plan has no planned steps (no primers needed).")
+        self._set_rows(rows)
         self._list.set_content("\n".join(lines))
 
+    @staticmethod
+    def _rows_for_pair(round_number: int, step: str, child: str, pair: Any) -> list[PrimerRow]:
+        """Return the forward and reverse :class:`PrimerRow` of one designed primer pair."""
+        mutations = ", ".join(pair.mutations)
+        joined = "+".join(pair.mutations)
+        base = child if joined in child else f"{child}_{joined}"
+        warnings = "; ".join(pair.warnings)
+        return [
+            PrimerRow(
+                str(round_number),
+                step,
+                f"{base}_Fwd",
+                pair.forward,
+                pair.forward_tm,
+                pair.forward_gc,
+                mutations,
+                warnings,
+            ),
+            PrimerRow(
+                str(round_number),
+                step,
+                f"{base}_Rev",
+                pair.reverse,
+                pair.reverse_tm,
+                pair.reverse_gc,
+                mutations,
+                warnings,
+            ),
+        ]
+
+    def _set_rows(self, rows: list[PrimerRow]) -> None:
+        """Fill the tabular view; the GC cell is coloured by band and always shows its number."""
+        self._rows = rows
+        palette = self._app.active_palette
+        band_colors = {"optimal": palette.success, "acceptable": palette.warning, "warning": palette.error}
+        bold = QFont()
+        bold.setBold(True)
+        mono = QFont("Courier")
+        mono.setStyleHint(QFont.StyleHint.Monospace)
+        self._table.setRowCount(len(rows))
+        for index, row in enumerate(rows):
+            values = [
+                row.round_label,
+                row.step,
+                row.name,
+                row.sequence,
+                str(len(row.sequence)),
+                f"{row.tm:.1f}",
+                f"{row.gc:.1f}",
+                row.mutations,
+                row.warnings,
+            ]
+            for col, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                if col == _COL_SEQUENCE:
+                    item.setFont(mono)
+                if col == _COL_GC:
+                    band = gc_band(row.gc)
+                    item.setBackground(QBrush(QColor(band_colors[band])))
+                    item.setForeground(QBrush(QColor("#000000")))
+                    item.setFont(bold)
+                    item.setToolTip(f"GC content: {band}")
+                if col in (_COL_TM, _COL_GC, _COL_LENGTH):
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                self._table.setItem(index, col, item)
+
+    def table_text(self) -> str:
+        """Return the selected table rows (all rows if none is selected) as tab-separated name + sequence."""
+        selected = sorted({index.row() for index in self._table.selectedIndexes()})
+        rows = [self._rows[i] for i in selected] if selected else self._rows
+        return "\n".join(["Primer Name\tPrimer Sequence", *(f"{row.name}\t{row.sequence}" for row in rows)])
+
     def _copy(self) -> None:
-        """Copy the displayed text to the clipboard."""
+        """Copy the selected table rows (table view) or the raw text (raw view) to the clipboard."""
         from PySide6.QtWidgets import QApplication
 
         clipboard = QApplication.clipboard()
         if clipboard is not None:
-            clipboard.setText(self._list.get_content())
+            as_table = self.view_mode() == VIEW_TABLE and bool(self._rows)
+            clipboard.setText(self.table_text() if as_table else self._list.get_content())
