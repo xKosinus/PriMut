@@ -343,3 +343,35 @@ def test_wizard_has_help_dialog_for_errors(app_instance, qapp: QApplication, mon
     assert wizard.feedback_text()
     wizard._help_button.click()
     assert opened[-1] == "Help — Step 1 of 4"
+
+
+def test_wizard_step1_fasta_upload_button(app_instance, qapp: QApplication, monkeypatch, tmp_path) -> None:
+    from PySide6.QtWidgets import QFileDialog
+
+    from primut.gui.pages.wizard_pages import BaseSequenceStep
+
+    step = BaseSequenceStep()
+    assert hasattr(step, "_fasta_button")
+    assert step._fasta_button.text() == "Load FASTA file…"
+    fasta = tmp_path / "wt.fasta"
+    fasta.write_text(">pET-GFP\natg aag taa\n", encoding="utf-8")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_a, **_k: (str(fasta), ""))
+    step._fasta_button.click()
+    assert step.sequence() == "ATGAAGTAA"
+    assert step.plasmid_name() == "pET-GFP"
+    assert "loaded" in step._load_status.text().lower()
+
+
+def test_wizard_step1_fasta_upload_error_feedback(app_instance, qapp: QApplication, monkeypatch, tmp_path) -> None:
+    from PySide6.QtWidgets import QFileDialog
+
+    from primut.gui.pages.wizard_pages import BaseSequenceStep
+
+    step = BaseSequenceStep()
+    bad = tmp_path / "bad.fasta"
+    bad.write_text("", encoding="utf-8")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_a, **_k: (str(bad), ""))
+    step._fasta_button.click()
+    assert step._load_status.text()
+    assert "no sequences" in step._load_status.text().lower() or "empty" in step._load_status.text().lower()
+    assert step.sequence() == ""

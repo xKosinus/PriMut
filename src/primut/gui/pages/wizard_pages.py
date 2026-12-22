@@ -8,14 +8,18 @@ wizard persists everything on Finish.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtWidgets import (
     QComboBox,
+    QFileDialog,
     QFormLayout,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
+    QPushButton,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -88,6 +92,37 @@ class BaseSequenceStep(WizardStep):
         )
         self._hint.setWordWrap(True)
         layout.addWidget(self._hint)
+        button_row = QHBoxLayout()
+        self._fasta_button = QPushButton("Load FASTA file…", self)
+        self._fasta_button.setAccessibleName("Load FASTA file")
+        self._fasta_button.clicked.connect(self._load_fasta_file)
+        button_row.addWidget(self._fasta_button)
+        button_row.addStretch(1)
+        layout.addLayout(button_row)
+        self._load_status = QLabel(self)
+        self._load_status.setWordWrap(True)
+        layout.addWidget(self._load_status)
+
+    def _load_fasta_file(self) -> None:
+        """Pick a FASTA file, fill the sequence (and plasmid name when empty), and show load status."""
+        from primut.io.fasta import read_fasta_first
+
+        path, _selected = QFileDialog.getOpenFileName(
+            self, "Load FASTA file", "", "FASTA files (*.fa *.fasta *.fna *.fas *.txt);;All files (*)"
+        )
+        if not path:
+            return
+        try:
+            header, sequence = read_fasta_first(path)
+        except (OSError, ValueError) as error:
+            self._load_status.setStyleSheet("color: crimson;")
+            self._load_status.setText(f"Could not load {Path(path).name}: {error}")
+            return
+        self._sequence.setPlainText(f">{header}\n{sequence}")
+        if not self._plasmid_name.text().strip():
+            self._plasmid_name.setText(header.strip())
+        self._load_status.setStyleSheet("")
+        self._load_status.setText(f"Loaded {Path(path).name} ({len(sequence)} bp)")
 
     def set_plasmid_name(self, name: str) -> None:
         """Set the plasmid name field."""
