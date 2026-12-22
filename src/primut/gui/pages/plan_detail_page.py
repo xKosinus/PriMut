@@ -6,10 +6,12 @@ The page shows an interactive graph and plan lifecycle / re-plan actions.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -216,8 +218,36 @@ class PlanDetailPage(ScrollableFrame):
         self._tabs.addTab(self._history_tab, "History")
 
         # Export tab
-        self._export_label = QLabel("Export arrives in Phase 6.", self)
-        self._tabs.addTab(self._export_label, "Export")
+        self._export_tab = QWidget(self)
+        export_layout = QVBoxLayout(self._export_tab)
+        formats_row = QHBoxLayout()
+        formats_row.addWidget(QLabel("Formats", self._export_tab))
+        self._export_formats: dict[str, QCheckBox] = {}
+        for fmt in ("html", "pdf", "json", "csv", "svg"):
+            box = QCheckBox(fmt, self._export_tab)
+            box.setChecked(True)
+            self._export_formats[fmt] = box
+            formats_row.addWidget(box)
+        formats_row.addStretch(1)
+        export_layout.addLayout(formats_row)
+        dir_row = QHBoxLayout()
+        dir_row.addWidget(QLabel("Output directory", self._export_tab))
+        self._export_dir_edit = QLineEdit(self._export_tab)
+        dir_row.addWidget(self._export_dir_edit, 1)
+        self._export_button = QPushButton("Export", self._export_tab)
+        self._export_button.clicked.connect(self._on_export_clicked)
+        dir_row.addWidget(self._export_button)
+        export_layout.addLayout(dir_row)
+        self._export_results_label = QLabel(self._export_tab)
+        self._export_results_label.setWordWrap(True)
+        export_layout.addWidget(self._export_results_label)
+        self._export_error_label = QLabel(self._export_tab)
+        self._export_error_label.setWordWrap(True)
+        self._export_error_label.setStyleSheet(f"color: {palette.error};")
+        self._export_error_label.setVisible(False)
+        export_layout.addWidget(self._export_error_label)
+        export_layout.addStretch(1)
+        self._tabs.addTab(self._export_tab, "Export")
 
     # -------------------------------------------------------------- readback
 
@@ -323,6 +353,11 @@ class PlanDetailPage(ScrollableFrame):
                 inputs_text += f" · Prefix: {graph.label_prefix}"
         self._overview_inputs.setText(inputs_text)
         self._overview_description.setText(plan.description or "")
+        if not self._export_dir_edit.text().strip():
+            from primut.plan_export import protocol_slug
+
+            output_root = self._app.config_manager.get_config().output_dir or "."
+            self._export_dir_edit.setText(str(Path(output_root) / protocol_slug(plan.name)))
         notes = note_io.list_notes(engine, "plan", plan_id)
         self._notes_label.setText(
             "Notes:\n" + "\n".join(f"• {note.body}" for note in notes) if notes else "Notes: none"
@@ -539,6 +574,31 @@ class PlanDetailPage(ScrollableFrame):
         """Open the branch dialog preselected on the selected graph node."""
         node_id = self._selected_node_id or self.selected_node()
         self._open_branch_dialog(node_id)
+
+    def _on_export_clicked(self) -> None:
+        """Export the current plan in the ticked formats to the chosen directory."""
+        if self._plan_id is None:
+            return
+        from primut.export import export_all
+
+        formats = [fmt for fmt, box in self._export_formats.items() if box.isChecked()]
+        if not formats:
+            self._export_results_label.setText("")
+            self._export_error_label.setText("Choose at least one format to export.")
+            self._export_error_label.setVisible(True)
+            return
+        out_dir = self._export_dir_edit.text().strip() or "."
+        try:
+            results = export_all(self._app.engine, self._plan_id, out_dir, formats=tuple(formats))
+        except (OSError, ValueError) as error:
+            self._export_results_label.setText("")
+            self._export_error_label.setText(str(error))
+            self._export_error_label.setVisible(True)
+            return
+        self._export_error_label.setText("")
+        self._export_error_label.setVisible(False)
+        self._export_results_label.setText("Exported:\n" + "\n".join(str(r.path) for r in results))
+        self.show_plan(self._plan_id)
 
     def _on_add_note_clicked(self) -> None:
         """Add a plan note from the Overview note field."""
