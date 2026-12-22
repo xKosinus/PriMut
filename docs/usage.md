@@ -155,6 +155,44 @@ The old static **Home / task-selection page (`SelectionPage`) is no longer the
 startup page**; it stays reachable from the sidebar until later phases replace
 it.
 
+**Export tab.** The Export tab of the plan detail page writes the current
+version's protocol in any combination of formats: self-contained **HTML**,
+**PDF** (stdlib writer), **JSON**, **CSV** (`<slug>.primers.csv` and
+`<slug>.variants.csv`), and **SVG** (the build graph). Choose the output
+directory (default `<configured output dir>/<plan slug>`) and click **Export**;
+the exported paths are shown in the tab and recorded in the plan's settings
+(`exports`). The protocol (header with plan version/status/plasmid/CDS/parent,
+rounds/steps with primers, outcomes, notes, amendments, reuse, warnings) is
+built from the plan's relational rows.
+
+**Headless CLI** (`primut --cli ...`):
+
+- `version` — print the PriMut version.
+- `editor check <file.gb>` — load a GenBank file with the editor package and
+  print its summary (exit 0/1).
+- `plan create --plasmid <p.gb> --variants <variants.csv> --out <plan.json> [--db <path>] [--name <name>]`
+  — create a planned draft from a GenBank plasmid (first CDS annotation) and a
+  `label,mutations[,notes]` CSV; writes the protocol JSON.
+- `plan amend --plan-id <id> --restart <label|key> --observed <muts> --out <plan.json> [--db <path>]`
+  — amend the current version from a named restart candidate; writes the new
+  protocol JSON.
+- `plan export --plan-id <id> --out <dir> [--format html ...] [--db <path>]` —
+  write the export set for a plan and print the paths.
+- `check-display` — diagnose whether a display is available for the GUI.
+
+The legacy `primer`, `protocol`, and `export` subcommands and the legacy
+protocol layer (the old `InputPage`/`ProtocolPage`/`SelectionPage` pages and
+`core/build_order.py`) have been removed.
+
+**Settings.** The Settings page stores the note **Author** (used by
+`default_author()`, falling back to the OS user name), offers **Back up
+database** (a timestamped `.bak-*` copy next to the SQLite file), and lists the
+keyboard shortcuts cheat sheet (**Esc** closes dialogs, **Ctrl+Enter** confirms
+the primary action in dialogs and the wizard Finish; the editor adds find/undo/
+redo/save/zoom/select/delete shortcuts). Interactive controls carry accessible
+names, and status is always shown by text/shape in addition to colour.
+
+
 Key behaviours:
 
 - **Reactive layout** — the window rescales with screen resolution (fonts, padding,
