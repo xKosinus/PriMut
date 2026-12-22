@@ -104,17 +104,56 @@ returns to the dashboard; nothing is written unless Finish succeeds (an invalid
 mutation shows an error in the review).
 
 The **Plan detail page** has six tabs: **Overview** (status, progress, inputs,
-description and plan notes, quick actions), **Graph** (interactive build graph;
-click a node for its details), **Rounds** (steps, parents, mutations, primers,
-status), **Variants** (target table), **History** (versions, amendments/branches
-placeholder), and **Export** (placeholder until Phase 6). Lifecycle actions
-(Activate, Pause, Resume, Abandon, Archive) change the plan status; **Re-plan**
-opens the review dialog pre-filled from the saved plan: a `draft` plan's
-version 1 is replaced in place, while re-planning an `active` or `paused` plan
-creates a new plan version (reason `replan`) and leaves the old version intact.
-Record outcome, Branch, and Amend are placeholders until Phase 5. The old static
-**Home / task-selection page (`SelectionPage`) is no longer the startup page**;
-it stays reachable from the sidebar until the Phase 4/5 flows replace it.
+description, plan notes with an **Add note** field, quick actions), **Graph**
+(interactive build graph; click a node for its details, **Amend from here** /
+**Branch from here**), **Rounds** (steps, parents, mutations, primers, status,
+round status, per-row **Record outcome…** and **Add note**), **Variants** (target
+table with status, verification, source, notes), **History** (versions,
+amendments, branches, outcome events), and **Export** (placeholder until Phase
+6). Lifecycle actions (Activate, Pause, Resume, Abandon, Archive) change the
+plan status; **Re-plan** opens the review dialog pre-filled from the saved plan:
+a `draft` plan's version 1 is replaced in place, while re-planning an `active`
+or `paused` plan creates a new plan version (reason `replan`) and leaves the old
+version intact. The plan graph is stored relationally (`PlanStep`/`PlanTarget`/
+`Variant`/`PlanVersion` rows); `settings_json` holds plan inputs only.
+
+**Record outcome** (Overview or Rounds) records what happened in a step: the
+outcome (`achieved`, `partial`, `failed`, `skipped`), which intended mutations
+were observed (per-mutation checkboxes), unexpected mutations, sequence
+verification, clone label, and a step note. Achieving all intended mutations
+sets the child variant `achieved` (or `verified`/`sequenced` when verified) and
+completes the plan when every target is achieved or verified; correcting an
+outcome re-derives the child and re-evaluates completion. A sequenced partial
+outcome offers **Create salvage construct** (a `salvage` variant with the
+confirmed mutations and derived DNA, linked by an origin note); outcomes can
+only be recorded on the current version's steps, and the outcome history is
+kept.
+
+**Amend** (available on an `active` or `paused` plan with a failed/partial step;
+Overview button or **Amend from here** on the failed node) picks a restart
+point from the ranked candidates (a sequenced partial clone first, then the
+failed step's parent / achieved or verified constructs, then external databank
+constructs — which must use Branch — with the base plasmid last), shows the
+retained/abandoned mutations, satisfied targets and reaction estimate, and
+creates a new plan version (reason `amend`) with the re-planned steps, an
+`Amendment` record and an automatic plan note; the old version and its failed
+step are preserved.
+
+**Branch** (Overview button or **Branch from here** on a node) creates a new
+draft plan from a chosen fork construct (base plasmid or an achieved/verified/
+salvage variant) with new targets that must contain the fork's mutations,
+inheriting the parent's plasmid and CDS; the parent plan is untouched, the
+branch records `parent_plan_id`/`fork_variant_id`, appears in the parent's
+History and the dashboard shows "branch of <parent>".
+
+Notes can be added to plans (Overview), steps (Rounds) and variants (Variants
+tab shows notes; the databank has a Notes column and **Add Note** for the
+selected variant). The note author comes from the `author` field in the app
+config, falling back to the OS user name.
+
+The old static **Home / task-selection page (`SelectionPage`) is no longer the
+startup page**; it stays reachable from the sidebar until later phases replace
+it.
 
 Key behaviours:
 
