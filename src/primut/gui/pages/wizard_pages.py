@@ -43,13 +43,25 @@ class WizardStep(QWidget):
 
 
 def _clean_sequence(text: str) -> str:
-    """Return ``text`` upper-cased with whitespace removed."""
-    return "".join(text.split()).upper()
+    """Return ``text`` upper-cased, without whitespace or FASTA header lines."""
+    lines = [line for line in text.splitlines() if not line.strip().startswith(">")]
+    return "".join("".join(lines).split()).upper()
 
 
 def _is_dna(text: str) -> bool:
     """Return ``True`` when ``text`` is a non-empty DNA sequence."""
     return bool(text) and set(text) <= _DNA_BASES
+
+
+def _sequence_error(text: str) -> str:
+    """Return the validation message for a sequence text (empty when valid)."""
+    cleaned = _clean_sequence(text)
+    if not cleaned:
+        return "Enter a DNA sequence before continuing."
+    bad = sorted(set(cleaned) - _DNA_BASES)
+    if bad:
+        return f"The sequence contains invalid characters: {', '.join(bad)}. Use only A, C, G, T (and IUPAC codes)."
+    return ""
 
 
 class BaseSequenceStep(WizardStep):
@@ -64,12 +76,18 @@ class BaseSequenceStep(WizardStep):
         self._sequence.setPlaceholderText("Paste the wild-type DNA sequence")
         self._sequence.setMinimumHeight(140)
 
-        form = QFormLayout(self)
-        form.addRow("Plasmid name", self._plasmid_name)
-        form.addRow(QLabel("Base sequence"))
         layout = QVBoxLayout(self)
+        form = QFormLayout()
+        form.addRow("Plasmid name", self._plasmid_name)
+        form.addRow(QLabel("Base sequence (FASTA header lines are ignored)"))
         layout.addLayout(form)
         layout.addWidget(self._sequence)
+        self._hint = QLabel(
+            "Paste the wild-type DNA sequence (letters A, C, G, T and IUPAC codes; whitespace/newlines allowed).",
+            self,
+        )
+        self._hint.setWordWrap(True)
+        layout.addWidget(self._hint)
 
     def set_plasmid_name(self, name: str) -> None:
         """Set the plasmid name field."""
@@ -87,9 +105,14 @@ class BaseSequenceStep(WizardStep):
         """Return the cleaned (upper-case, whitespace-free) base sequence."""
         return _clean_sequence(self._sequence.toPlainText())
 
+    def validation_errors(self) -> list[str]:
+        """Return the list of validation problems with the entered sequence."""
+        error = _sequence_error(self._sequence.toPlainText())
+        return [error] if error else []
+
     def is_valid(self) -> bool:
         """Return ``True`` when the sequence is non-empty and valid DNA."""
-        return _is_dna(self.sequence())
+        return not self.validation_errors()
 
     def summary(self) -> str:
         """Return a one-line summary for the review page."""
@@ -112,13 +135,21 @@ class PlasmidStep(WizardStep):
         self._topology.addItem("circular", "circular")
         self._topology.addItem("linear", "linear")
 
-        form = QFormLayout(self)
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
         form.addRow("Target CDS name", self._cds_name)
         form.addRow("CDS start", self._start)
         form.addRow("CDS end", self._end)
         form.addRow("Topology", self._topology)
-        layout = QVBoxLayout(self)
         layout.addLayout(form)
+        self._hint = QLabel(
+            "Set the target CDS coordinates as 0-based half-open start..end inside the base sequence "
+            "(the end defaults to the sequence length).",
+            self,
+        )
+        self._hint.setWordWrap(True)
+        layout.addWidget(self._hint)
+        layout.addStretch(1)
 
         self._sequence_length = 0
 
@@ -156,9 +187,19 @@ class PlasmidStep(WizardStep):
         """Return the selected topology."""
         return str(self._topology.currentData())
 
+    def validation_errors(self) -> list[str]:
+        """Return the list of validation problems with the entered CDS bounds."""
+        if self._sequence_length <= 0:
+            return ["Enter a base sequence on step 1 first."]
+        if self.start() >= self.end():
+            return [f"CDS start ({self.start()}) must be smaller than CDS end ({self.end()})."]
+        if self.end() > self._sequence_length:
+            return [f"CDS end ({self.end()}) must not exceed the sequence length ({self._sequence_length})."]
+        return []
+
     def is_valid(self) -> bool:
         """Return ``True`` when the half-open CDS lies inside the sequence."""
-        return self._sequence_length > 0 and 0 <= self.start() < self.end() <= self._sequence_length
+        return not self.validation_errors()
 
     def summary(self) -> str:
         """Return a one-line summary for the review page."""

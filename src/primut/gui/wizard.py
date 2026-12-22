@@ -82,16 +82,26 @@ class NewPlanWizard(QDialog):
         self._back = QPushButton("Back", self)
         self._next = QPushButton("Next", self)
         self._finish = QPushButton("Finish", self)
+        self._help_button = QPushButton("Help…", self)
+        self._help_button.setAccessibleName("Help")
+        self._help_button.clicked.connect(self._on_help_clicked)
         buttons = QDialogButtonBox(self)
         buttons.addButton(self._back, QDialogButtonBox.ButtonRole.ActionRole)
         buttons.addButton(self._next, QDialogButtonBox.ButtonRole.ActionRole)
         buttons.addButton(self._finish, QDialogButtonBox.ButtonRole.AcceptRole)
+        buttons.addButton(self._help_button, QDialogButtonBox.ButtonRole.HelpRole)
         buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
+
+        self._feedback_label = QLabel(self)
+        self._feedback_label.setWordWrap(True)
+        palette = getattr(app, "active_palette", None)
+        self._feedback_label.setStyleSheet(f"color: {getattr(palette, 'error', '#ef4444')};")
 
         layout = QVBoxLayout(self)
         layout.addWidget(self._title)
         layout.addWidget(self._name)
         layout.addWidget(self._stack, stretch=1)
+        layout.addWidget(self._feedback_label)
         layout.addWidget(buttons)
 
         self._back.clicked.connect(self.back)
@@ -147,10 +157,51 @@ class NewPlanWizard(QDialog):
         """Return ``True`` when the current step is valid and not the last."""
         return self.current_step < self.last_index and self._steps[self.current_step].is_valid()
 
+    def feedback_text(self) -> str:
+        """Return the current validation feedback shown below the steps."""
+        return self._feedback_label.text()
+
+    def _step_problems(self, step: WizardStep) -> list[str]:
+        """Return the validation problems for ``step`` (empty when valid)."""
+        errors = getattr(step, "validation_errors", None)
+        if callable(errors):
+            return list(errors())
+        return [] if step.is_valid() else ["This step is incomplete."]
+
     def next(self) -> None:
-        """Advance one step when allowed."""
+        """Advance one step when allowed; otherwise show validation feedback and enable Help."""
         if self.can_go_next():
             self._go_to(self.current_step + 1)
+            return
+        problems = self._step_problems(self._steps[self.current_step])
+        if problems:
+            self._feedback_label.setText(problems[0] if len(problems) == 1 else " · ".join(problems))
+        else:
+            self._feedback_label.setText("")
+        self._refresh()
+
+    def _on_help_clicked(self) -> None:
+        """Show the help dialog for the current step (and the current error, if any)."""
+        from primut.gui.dialogs import ErrorHelpDialog
+
+        hints = (
+            "Enter the plasmid name and paste the wild-type DNA sequence. Whitespace, newlines and "
+            "FASTA header lines (>name) are ignored; only A, C, G, T and IUPAC codes are accepted.",
+            "Set the target CDS name and its 0-based half-open start..end coordinates inside the base "
+            "sequence; the end is pre-filled with the sequence length. Choose circular or linear topology.",
+            "Optionally paste target variants (one per line, e.g. N123G,L58A). Leave empty to save a draft "
+            "without planned steps.",
+            "Review the inputs, graph preview, rounds table, reuse summary, and warnings; adjust primer "
+            "pairs, mode, prefix, or reuse exclusions as needed, then press Finish to save the draft plan.",
+        )
+        title = f"Help — Step {self.current_step + 1} of {len(self._steps)}"
+        message = (
+            self._feedback_label.text() or f"Step {self.current_step + 1}: {self._steps[self.current_step].summary()}"
+        )
+        dialog = ErrorHelpDialog(
+            self, title, message, hints[self.current_step] if self.current_step < len(hints) else ""
+        )
+        dialog.exec()
 
     def back(self) -> None:
         """Go back one step when possible."""
@@ -223,8 +274,10 @@ class NewPlanWizard(QDialog):
         """Enable/disable the navigation buttons for the current step."""
         step = self._steps[self.current_step]
         self._back.setEnabled(self.current_step > 0)
-        self._next.setEnabled(self.can_go_next())
+        self._next.setEnabled(self.current_step < self.last_index)
         self._finish.setEnabled(self.current_step == self.last_index and step.is_valid())
+        if step.is_valid():
+            self._feedback_label.setText("")
 
     # --------------------------------------------------------------- finish
 

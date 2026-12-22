@@ -246,3 +246,100 @@ def test_wizard_target_table_comments_and_errors(app_instance, qapp: QApplicatio
     from primut.io import plan_io
 
     assert plan_io.list_plans(app_instance.engine) == []
+
+
+# ---------------------------------------------------- user-reported fixes
+
+
+def test_wizard_steps_have_single_layout(app_instance, qapp: QApplication) -> None:
+    wizard = _wizard(app_instance)
+    for step in wizard.steps:
+        layouts = [type(step.layout()).__name__]
+        assert layouts == ["QVBoxLayout"], f"{type(step).__name__} layout {layouts}"
+    # Every child widget must be inside the step's layout tree (no stray
+    # unparented-layout widgets that overlap).
+    base = wizard.base_sequence_step
+    assert base._plasmid_name.parent() is base
+    assert base._sequence.parent() is base
+    assert base.layout().indexOf(base._plasmid_name) >= 0 or _in_layout(base.layout(), base._plasmid_name)
+    assert _in_layout(base.layout(), base._sequence)
+
+
+def _in_layout(layout, widget) -> bool:
+    from PySide6.QtWidgets import QFormLayout
+
+    for i in range(layout.count()):
+        item = layout.itemAt(i)
+        if item is None:
+            continue
+        if item.widget() is widget:
+            return True
+        if isinstance(item.layout(), QFormLayout):
+            form = item.layout()
+            for r in range(form.rowCount()):
+                field = form.itemAt(r, QFormLayout.ItemRole.FieldRole)
+                if field is not None and field.widget() is widget:
+                    return True
+    return False
+
+
+def test_wizard_next_click_shows_feedback_when_invalid(app_instance, qapp: QApplication) -> None:
+    wizard = _wizard(app_instance)
+    # Next is always clickable; clicking without a valid sequence stays on step 0 with feedback.
+    assert wizard._next.isEnabled() is True
+    wizard._next.click()
+    assert wizard.current_step == 0
+    assert wizard.feedback_text()
+    wizard.base_sequence_step.set_sequence("ATG123")
+    wizard._next.click()
+    assert wizard.current_step == 0
+    assert "T" not in wizard.feedback_text() or "invalid" in wizard.feedback_text().lower()
+
+    wizard.base_sequence_step.set_sequence("ATGAAGTAA")
+    wizard._next.click()
+    assert wizard.current_step == 1
+    assert wizard.feedback_text() == ""
+
+
+def test_wizard_sequence_accepts_fasta_header_and_whitespace(app_instance, qapp: QApplication) -> None:
+    wizard = _wizard(app_instance)
+    wizard.base_sequence_step.set_sequence(">pET gfp\natg aag taa\n")
+    assert wizard.base_sequence_step.is_valid() is True
+    assert wizard.base_sequence_step.sequence() == "ATGAAGTAA"
+    wizard.base_sequence_step.set_sequence("ATGAAGTAA")
+    wizard._next.click()
+    assert wizard.current_step == 1
+
+
+def test_wizard_step2_feedback_and_help(app_instance, qapp: QApplication) -> None:
+    wizard = _wizard(app_instance)
+    wizard.base_sequence_step.set_sequence("ATGAAGTAA")
+    wizard.next()
+    assert wizard.current_step == 1
+    # Default end is the sequence length (9); with start == end the CDS is invalid.
+    wizard.plasmid_step._start.setValue(9)
+    wizard._next.click()
+    assert wizard.current_step == 1
+    assert wizard.feedback_text()
+    wizard.plasmid_step._start.setValue(0)
+    wizard._next.click()
+    assert wizard.current_step == 2
+
+
+def test_wizard_has_help_dialog_for_errors(app_instance, qapp: QApplication, monkeypatch) -> None:
+    from primut.gui.dialogs import ErrorHelpDialog
+
+    wizard = _wizard(app_instance)
+    opened: list[str] = []
+
+    def fake_exec(self) -> int:
+        opened.append(self.windowTitle())
+        return 0
+
+    monkeypatch.setattr(ErrorHelpDialog, "exec", fake_exec)
+    wizard._help_button.click()
+    assert opened == ["Help — Step 1 of 4"]
+    wizard._next.click()
+    assert wizard.feedback_text()
+    wizard._help_button.click()
+    assert opened[-1] == "Help — Step 1 of 4"

@@ -1074,3 +1074,36 @@ class BranchDialog(QDialog):
         self._graph = graph
         self.accept()
         return plan
+
+
+class ErrorHelpDialog(QDialog):
+    """A help dialog shown when a wizard/dialog action failed, with concrete guidance."""
+
+    def __init__(self, parent: Any, title: str, message: str, hint: str = "") -> None:
+        """Create the error-help dialog with the message and step-by-step guidance."""
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.resize(520, 260)
+        palette = getattr(getattr(parent, "_app", None), "active_palette", None)
+        error_colour = getattr(palette, "error", "#ef4444")
+        fg_colour = getattr(palette, "fg", "#f1f5f9")
+        secondary_colour = getattr(palette, "fg_secondary", "#cbd5e1")
+        layout = QVBoxLayout(self)
+        heading = QLabel(title, self)
+        heading.setStyleSheet(f"color: {fg_colour}; font-weight: bold;")
+        layout.addWidget(heading)
+        message_label = QLabel(message, self)
+        message_label.setWordWrap(True)
+        message_label.setStyleSheet(f"color: {error_colour};")
+        layout.addWidget(message_label)
+        if hint:
+            hint_label = QLabel(hint, self)
+            hint_label.setWordWrap(True)
+            hint_label.setStyleSheet(f"color: {secondary_colour};")
+            layout.addWidget(hint_label)
+        buttons = QDialogButtonBox(self)
+        ok_button = buttons.addButton("OK", QDialogButtonBox.ButtonRole.AcceptRole)
+        buttons.addButton(QDialogButtonBox.StandardButton.Close)
+        ok_button.clicked.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
