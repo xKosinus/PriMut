@@ -176,8 +176,89 @@ class SettingsPage(ScrollableFrame):
         layout.addWidget(residue_row)
 
         self._build_autosave_row(layout)
+        self._build_author_row(layout)
+        self._build_backup_row(layout)
+        self._build_shortcuts_section(layout)
 
         layout.addStretch(1)
+
+    def _build_author_row(self, layout: QVBoxLayout) -> None:
+        """Build the note-author field."""
+        palette = self._app.active_palette
+        row = QWidget()
+        row_layout = QVBoxLayout(row)
+        row_layout.setContentsMargins(0, 12, 0, 0)
+        title = QLabel("Author (note signature)")
+        title.setStyleSheet(f"color: {palette.fg};")
+        row_layout.addWidget(title)
+        hint = QLabel("Recorded on notes you add; leave empty to use the OS user name.")
+        hint.setWordWrap(True)
+        hint.setStyleSheet(f"color: {palette.fg_secondary};")
+        row_layout.addWidget(hint)
+        self._author_edit = QLineEdit(self._app.config_manager.get_config().author)
+        self._author_edit.setPlaceholderText("(OS user name)")
+        self._author_edit.editingFinished.connect(self._on_author_changed)
+        row_layout.addWidget(self._author_edit)
+        layout.addWidget(row)
+
+    def _on_author_changed(self) -> None:
+        """Persist the note author to the configuration."""
+        config = self._app.config_manager.get_config()
+        config.author = self._author_edit.text().strip()
+        self._app.config_manager.save_config(config)
+
+    def _build_backup_row(self, layout: QVBoxLayout) -> None:
+        """Build the database backup button and result label."""
+        palette = self._app.active_palette
+        row = QWidget()
+        row_layout = QVBoxLayout(row)
+        row_layout.setContentsMargins(0, 12, 0, 0)
+        title = QLabel("Database backup")
+        title.setStyleSheet(f"color: {palette.fg};")
+        row_layout.addWidget(title)
+        self._backup_button = QPushButton("Back up database")
+        self._backup_button.clicked.connect(self._on_backup_clicked)
+        row_layout.addWidget(self._backup_button)
+        self._backup_label = QLabel("")
+        self._backup_label.setWordWrap(True)
+        self._backup_label.setStyleSheet(f"color: {palette.fg_secondary};")
+        row_layout.addWidget(self._backup_label)
+        layout.addWidget(row)
+
+    def _on_backup_clicked(self) -> None:
+        """Copy the SQLite database next to itself with a timestamped name."""
+        from primut.io.migrations import backup_database
+
+        database = self._app.engine.url.database
+        if not database:
+            self._backup_label.setText("No database file configured.")
+            return
+        try:
+            backup_path = backup_database(Path(database))
+        except OSError as error:
+            self._backup_label.setText(f"Backup failed: {error}")
+            return
+        self._backup_label.setText(f"Backup created: {backup_path}")
+
+    def _build_shortcuts_section(self, layout: QVBoxLayout) -> None:
+        """Build the keyboard shortcuts cheat sheet."""
+        palette = self._app.active_palette
+        row = QWidget()
+        row_layout = QVBoxLayout(row)
+        row_layout.setContentsMargins(0, 12, 0, 0)
+        title = QLabel("Keyboard shortcuts")
+        title.setStyleSheet(f"color: {palette.fg};")
+        row_layout.addWidget(title)
+        self._shortcuts_label = QLabel(
+            "Esc — close a dialog\n"
+            "Ctrl+Enter — confirm the primary action (wizard Finish, dialog Save)\n"
+            "Plasmid editor: Ctrl+F find · Ctrl+Z undo · Ctrl+Y redo · Ctrl+S save · Ctrl++/- zoom · "
+            "Ctrl+A select all · Del delete selection"
+        )
+        self._shortcuts_label.setWordWrap(True)
+        self._shortcuts_label.setStyleSheet(f"color: {palette.fg_secondary};")
+        row_layout.addWidget(self._shortcuts_label)
+        layout.addWidget(row)
 
     def _on_scheme_changed(self, index: int) -> None:
         """
