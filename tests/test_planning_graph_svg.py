@@ -149,3 +149,33 @@ def test_hit_test() -> None:
     box = result.nodes[0]
     assert hit_test(result, box.x + box.width / 2, box.y + box.height / 2) == box.node_id
     assert hit_test(result, -50.0, -50.0) is None
+
+
+def test_node_frame_colour_follows_status() -> None:
+    from primut.planning.graph_svg import STATUS_COLOURS, graph_svg, layout
+    from primut.planning.model import GraphNode, GraphStep, PlanGraph, VariantRef
+
+    def make(status: str) -> PlanGraph:
+        return PlanGraph(
+            root=VariantRef("", "WT", (), "achieved", "root"),
+            nodes=(GraphNode("V1", "target", "V1", ("K2N",), 1, status),),
+            steps=(GraphStep(1, 0, None, "V1", ("K2N",)),),
+            rounds=(),
+            targets=(VariantRef("V1", "V1", ("K2N",), status, "planned"),),
+        )
+
+    expected = {
+        "planned": STATUS_COLOURS["planned"],
+        "achieved": STATUS_COLOURS["achieved"],
+        "verified": STATUS_COLOURS["achieved"],
+        "failed": STATUS_COLOURS["failed"],
+        "partial": STATUS_COLOURS["partial"],
+        "skipped": STATUS_COLOURS["skipped"],
+    }
+    for status, colour in expected.items():
+        graph = make(status)
+        assert layout(graph).nodes[0].status == status
+        svg = graph_svg(graph, _Palette())
+        assert f'stroke="{colour}"' in svg, (status, colour)
+    assert STATUS_COLOURS["planned"] != STATUS_COLOURS["achieved"] != STATUS_COLOURS["failed"]
+    assert STATUS_COLOURS["skipped"] != STATUS_COLOURS["planned"]

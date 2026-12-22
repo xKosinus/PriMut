@@ -26,6 +26,23 @@ MARGIN = 20
 #: Maximum characters of an edge's mutation label before elision.
 LABEL_LIMIT = 24
 
+#: Frame colour per node status (planned grey, achieved/verified green, failed red,
+#: partial orange, skipped dark grey).
+STATUS_COLOURS: dict[str, str] = {
+    "planned": "#9ca3af",
+    "achieved": "#22c55e",
+    "verified": "#22c55e",
+    "failed": "#ef4444",
+    "partial": "#f97316",
+    "skipped": "#4b5563",
+}
+
+
+def status_colour(status: str) -> str:
+    """Return the frame colour for a node status (planned grey when unknown)."""
+    return STATUS_COLOURS.get(status, STATUS_COLOURS["planned"])
+
+
 _KIND_ORDER = {"root": 0, "reuse": 1, "intermediate": 2, "target": 3}
 
 
@@ -55,6 +72,7 @@ class NodeBox:
     height: float
     kind: str
     label: str
+    status: str = "planned"
 
 
 @dataclass(frozen=True)
@@ -101,6 +119,7 @@ def layout(graph: PlanGraph) -> GraphLayout:
                     height=float(NODE_HEIGHT),
                     kind=node.kind,
                     label=node.label,
+                    status=node.status,
                 )
             )
     edges: list[tuple[str, str, str]] = []
@@ -172,9 +191,10 @@ def _text(
 
 
 def _node_svg(box: NodeBox, palette: PaletteProtocol) -> str:
-    """Render one node with its kind-specific shape/line cue."""
+    """Render one node: kind-specific shape/line cue plus a status-coloured frame."""
     fill = palette.bg_secondary
     label_y = box.y + box.height / 2 + 4
+    status_stroke = status_colour(box.status)
     if box.kind == "root":
         rect = _rect(
             box.x,
@@ -190,7 +210,13 @@ def _node_svg(box: NodeBox, palette: PaletteProtocol) -> str:
         return rect + text
     if box.kind == "reuse":
         outer = _rect(
-            box.x, box.y, box.width, box.height, fill, palette.success, style=_style(fill, palette.success, 1.5, "6 3")
+            box.x,
+            box.y,
+            box.width,
+            box.height,
+            fill,
+            status_stroke,
+            style=_style(fill, status_stroke, 1.5, "6 3"),
         )
         inner = _rect(
             box.x + 4,
@@ -198,19 +224,24 @@ def _node_svg(box: NodeBox, palette: PaletteProtocol) -> str:
             box.width - 8,
             box.height - 8,
             "none",
-            palette.success,
+            status_stroke,
             rx=4.0,
-            style=_style("none", palette.success, 1.0),
+            style=_style("none", status_stroke, 1.0),
         )
-        text = _text(box.x + box.width / 2, label_y, box.label, palette.fg)
+        text = _rect_text(box, label_y, box.label, palette.fg)
         return outer + inner + text
     if box.kind == "target":
-        rect = _rect(box.x, box.y, box.width, box.height, fill, palette.accent, style=_style(fill, palette.accent, 2.5))
+        rect = _rect(box.x, box.y, box.width, box.height, fill, status_stroke, style=_style(fill, status_stroke, 2.5))
         text = _text(box.x + box.width / 2, label_y, box.label, palette.fg, weight="bold")
         return rect + text
-    rect = _rect(box.x, box.y, box.width, box.height, fill, palette.border, style=_style(fill, palette.border, 1.5))
-    text = _text(box.x + box.width / 2, label_y, box.label, palette.fg)
+    rect = _rect(box.x, box.y, box.width, box.height, fill, status_stroke, style=_style(fill, status_stroke, 1.5))
+    text = _rect_text(box, label_y, box.label, palette.fg)
     return rect + text
+
+
+def _rect_text(box: NodeBox, label_y: float, label: str, fill: str) -> str:
+    """Render the centred node label text."""
+    return _text(box.x + box.width / 2, label_y, label, fill)
 
 
 def _legend(palette: PaletteProtocol, height: int) -> str:

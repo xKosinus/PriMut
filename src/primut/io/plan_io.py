@@ -976,8 +976,22 @@ def load_plan_graph(engine: Engine, plan_id: int, version: int | None = None) ->
             return variant.status in ("achieved", "verified") or variant.verification != "none"
 
         node_round: dict[int, int] = {}
+        node_status: dict[int, str] = {}
         for step in steps:
             node_round[step.child_variant_id] = step.round_number
+        for step in steps:
+            child_variant = variant_cache.get(step.child_variant_id)
+            if (
+                child_variant is not None
+                and child_variant.status == "planned"
+                and step.status
+                in (
+                    "failed",
+                    "partial",
+                    "skipped",
+                )
+            ):
+                node_status[step.child_variant_id] = step.status
         nodes_map: dict[str, GraphNode] = {
             root.key: GraphNode(root.key, "root", root.label, root.mutations, 0, root.status)
         }
@@ -998,7 +1012,12 @@ def load_plan_graph(engine: Engine, plan_id: int, version: int | None = None) ->
             else:
                 kind = "intermediate"
             nodes_map[node_ref.key] = GraphNode(
-                node_ref.key, kind, node_ref.label, node_ref.mutations, node_round.get(vid, 0), variant.status
+                node_ref.key,
+                kind,
+                node_ref.label,
+                node_ref.mutations,
+                node_round.get(vid, 0),
+                node_status.get(vid, variant.status),
             )
         graph_steps: list[GraphStep] = []
         for step in steps:

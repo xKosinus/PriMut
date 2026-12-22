@@ -225,3 +225,19 @@ def test_zero_step_branch_with_target_loads_graph(engine: Engine) -> None:
     assert loaded.steps == ()
     assert any(t.key == "K2N" for t in loaded.targets)
     assert loaded.root.key == "K2N"
+
+
+def test_row_graph_node_status_reflects_step_partial_outcome(engine: Engine) -> None:
+    from primut.io import variant_io
+
+    plan = _planned(engine, targets=(("K2N", "M4G"),))
+    step = plan_io.current_version_steps(engine, plan.id)[0]
+    plan_io.activate_plan(engine, plan.id)
+    plan_io.record_outcome_and_apply(
+        engine, step.id, outcome="partial", observed_mutations="K2N", sequence_verified=True
+    )
+    loaded = plan_io.load_plan_graph(engine, plan.id)
+    assert loaded is not None
+    node = next(n for n in loaded.nodes if n.node_id != "")
+    assert node.status == "partial"
+    _ = variant_io
