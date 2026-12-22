@@ -200,3 +200,28 @@ def test_legacy_draft_without_targets_returns_none(engine: Engine) -> None:
         cds_end=30 + len(CDS),
     )
     assert plan_io.load_plan_graph(engine, plan.id) is None
+
+
+def test_zero_step_branch_with_target_loads_graph(engine: Engine) -> None:
+    from primut.planning.branch import BranchInput, branch
+    from primut.planning.model import TargetVariant, VariantRef
+
+    plan = _planned(engine, targets=(("K2N", "M4G"),))
+    # Branch from a fork equal to its only target: 0 steps, target satisfied by the fork.
+    k2n = VariantRef("K2N", "K2N", ("K2N",), "achieved", "databank")
+    graph = branch(
+        BranchInput(plasmid=_plasmid_ref(), cds=_cds_ref(), fork=k2n, targets=(TargetVariant("", ("K2N",)),))
+    )
+    assert graph.steps == ()
+    k2n_variant = variant_io.add_variant(
+        engine, "K2N-fork", "K2N", plasmid_id=plan.base_plasmid_id, cds_id=plan.target_cds_id, status="achieved"
+    )
+    assert k2n_variant.id is not None
+    branch_plan = plan_io.create_branch_plan(
+        engine, parent_plan_id=plan.id, fork_variant_id=k2n_variant.id, name="Zero step", graph=graph
+    )
+    loaded = plan_io.load_plan_graph(engine, branch_plan.id)
+    assert loaded is not None
+    assert loaded.steps == ()
+    assert any(t.key == "K2N" for t in loaded.targets)
+    assert loaded.root.key == "K2N"

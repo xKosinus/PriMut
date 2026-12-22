@@ -174,18 +174,12 @@ class MutationsStep(WizardStep):
         from primut.gui.pages.target_table import TargetTableWidget
 
         self.target_table = TargetTableWidget(self)
-        self.target_table.targetsChanged.connect(self._on_targets_changed)
         layout = QVBoxLayout(self)
         layout.addWidget(self.target_table)
-
-    def _on_targets_changed(self) -> None:
-        """Keep the legacy ``_mutations`` attribute behaviour (re-parse) on change."""
-        self._targets = self.target_table.targets()
 
     def set_mutations(self, text: str) -> None:
         """Set the mutation text."""
         self.target_table.set_text(text)
-        self._targets = self.target_table.targets()
 
     def targets(self) -> list[TargetVariant]:
         """Return the parsed target variants (empty when the text is invalid)."""

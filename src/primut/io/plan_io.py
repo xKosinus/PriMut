@@ -352,7 +352,8 @@ def save_plan_graph(
 
     A ``draft`` plan's current version is replaced in place; any other plan
     status gets a new ``PlanVersion(reason="replan")`` while earlier versions
-    stay untouched. The full graph JSON is stored in ``settings_json["graph"]``.
+    stay untouched. The graph is persisted relationally (``PlanStep`` / ``PlanTarget`` /
+    ``Variant`` rows); ``settings_json`` stores plan-level inputs only.
 
     :param engine: the database engine.
     :param plan_id: the plan id.
@@ -547,9 +548,16 @@ def apply_amendment(
     reason: str = "",
     plan_note: str = "",
     settings_json: str | None = None,
+    salvage_mutations: list[str] | tuple[str, ...] | None = None,
+    salvage_label: str = "",
+    salvage_clone_label: str = "",
 ) -> tuple[PlanVersion, Amendment]:
     """
     Apply an amendment in one transaction.
+
+    When ``salvage_mutations`` are given, the salvage construct is created in
+    the same transaction (so a failed amendment leaves no orphan salvage) and
+    used as the restart variant.
 
     :param engine: the database engine.
     :param plan_id: the plan id.
@@ -584,6 +592,19 @@ def apply_amendment(
             msg = f"failed step {failed_step_id} does not belong to the base version"
             raise ValueError(msg)
         _validate_unchanged_targets(session, plan_id, result.graph)
+        if salvage_mutations:
+            parent = session.get(Variant, step.parent_variant_id) if step.parent_variant_id is not None else None
+            salvage = _create_salvage_in_session(
+                session,
+                plan,
+                parent,
+                _canonical_list(salvage_mutations),
+                label=salvage_label,
+                sequence_verified=True,
+                clone_label=salvage_clone_label,
+                step_id=failed_step_id,
+            )
+            restart_variant_id = salvage.id
         return _apply_amendment_rows(
             session,
             plan,
@@ -697,7 +718,17 @@ def current_version_steps(engine: Engine, plan_id: int) -> list[PlanStep]:
         ).first()
         if version is None:
             return []
-        return list(session.exec(select(PlanStep).where(PlanStep.plan_version_id == version.id)).all())
+        return list(
+            session.exec(
+                select(PlanStep)
+                .where(PlanStep.plan_version_id == version.id)
+                .order_by(
+                    cast("Column[int]", PlanStep.round_number),
+                    cast("Column[int]", PlanStep.order_in_round),
+                    cast("Column[int | None]", PlanStep.id),
+                )
+            ).all()
+        )
 
 
 def create_planned_draft(
@@ -793,6 +824,66 @@ def create_planned_draft(
         return plan
 
 
+def _load_zero_step_graph(
+    session: Session, plan: MutagenesisPlan, plan_version: PlanVersion, version_number: int
+) -> Any:
+    """Build a graph for a version with no steps but at least one target (all targets satisfied)."""
+    from primut.core.mutation import variant_key
+    from primut.planning.model import GraphNode, PlanGraph, VariantRef
+
+    target_rows = sorted(
+        session.exec(select(PlanTarget).where(PlanTarget.plan_id == plan.id)).all(),
+        key=lambda r: r.target_index,
+    )
+    variants: list[Variant] = []
+    for row in target_rows:
+        variant = session.get(Variant, row.variant_id)
+        if variant is not None:
+            variants.append(variant)
+    if not variants:
+        return None
+
+    def ref(variant: Variant) -> VariantRef:
+        canonical = canonical_mutations(variant.mutations)
+        mutations = tuple(canonical.split(",")) if canonical else ()
+        return VariantRef(variant_key(list(mutations)), variant.label, mutations, variant.status, variant.origin)
+
+    root = VariantRef("", "WT", (), "achieved", "root")
+    root_variant_id: int | None = plan.fork_variant_id
+    amendment_row = session.exec(select(Amendment).where(Amendment.new_version_id == plan_version.id)).first()
+    if amendment_row is not None:
+        root_variant_id = amendment_row.restart_variant_id
+    if root_variant_id is not None:
+        root_variant = session.get(Variant, root_variant_id)
+        if root_variant is not None:
+            root = ref(root_variant)
+    nodes: dict[str, GraphNode] = {root.key: GraphNode(root.key, "root", root.label, root.mutations, 0, root.status)}
+    for variant in variants:
+        vref = ref(variant)
+        kind = "root" if vref.key == root.key else "target"
+        nodes[vref.key] = GraphNode(vref.key, kind, vref.label, vref.mutations, 0, variant.status)
+    stored = json.loads(plan.settings_json or "{}")
+    from primut.planning.model import PrimerSettings
+
+    plasmid = session.get(Plasmid, plan.base_plasmid_id)
+    cds = session.get(CodingSequence, plan.target_cds_id)
+    targets = tuple(ref(v) for v in variants)
+    return PlanGraph(
+        root=root,
+        nodes=tuple(nodes.values()),
+        steps=(),
+        rounds=(),
+        targets=targets,
+        estimated_reactions=0,
+        estimated_rounds=0,
+        label_prefix=str(stored.get("label_prefix", "")),
+        settings=PrimerSettings.from_dict(stored.get("primer_settings", {})),
+        excluded_reuse=tuple(str(x) for x in stored.get("excluded_reuse", [])),
+        base_plasmid_name=plasmid.name if plasmid is not None else "",
+        target_cds_name=cds.name if cds is not None else "",
+    )
+
+
 def load_plan_graph(engine: Engine, plan_id: int, version: int | None = None) -> PlanGraph | None:
     """
     Load a plan's graph rebuilt from its relational rows (single source of truth).
@@ -836,7 +927,7 @@ def load_plan_graph(engine: Engine, plan_id: int, version: int | None = None) ->
             key=lambda s: (s.round_number, s.order_in_round),
         )
         if not steps:
-            return None
+            return _load_zero_step_graph(session, plan, plan_version, version_number)
         stored = json.loads(plan.settings_json or "{}")
         settings = PrimerSettings.from_dict(stored.get("primer_settings", {}))
         label_prefix = str(stored.get("label_prefix", ""))
@@ -1403,7 +1494,8 @@ def restart_candidates(engine: Engine, plan_id: int, failed_step_id: int) -> lis
             session.exec(
                 select(Variant).where(
                     Variant.status == "salvage",
-                    (Variant.plasmid_id == plan.base_plasmid_id) | (Variant.cds_id == plan.target_cds_id),
+                    Variant.plasmid_id == plan.base_plasmid_id,
+                    Variant.cds_id == plan.target_cds_id,
                 )
             ).all()
         )
@@ -1417,7 +1509,8 @@ def restart_candidates(engine: Engine, plan_id: int, failed_step_id: int) -> lis
             session.exec(
                 select(Variant).where(
                     (Variant.status == "achieved") | (Variant.verification != "none"),
-                    (Variant.plasmid_id == plan.base_plasmid_id) | (Variant.cds_id == plan.target_cds_id),
+                    Variant.plasmid_id == plan.base_plasmid_id,
+                    Variant.cds_id == plan.target_cds_id,
                 )
             ).all()
         )

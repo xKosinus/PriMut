@@ -174,3 +174,26 @@ def test_amend_is_deterministic() -> None:
 
     inp = _amend_input()
     assert amend(inp) == amend(inp)
+
+
+def test_amend_salvage_restart_is_verified() -> None:
+    from primut.planning.amend import amend
+
+    result = amend(_amend_input(restart=_restart(("K2N",), status="salvage", verification="sequenced", label="V3s")))
+    assert not any(w.code in ("restart_not_verified", "parent_not_verified") for w in result.warnings)
+
+
+def test_amend_retained_and_abandoned_with_shared_mutation() -> None:
+    from primut.planning.amend import amend
+
+    result = amend(
+        _amend_input(
+            targets=_targets(
+                ("K2N", "M4G"),
+            ),
+            restart=_restart(("K2N",)),
+            failed_step_mutations=("K2N", "M4G"),
+        )
+    )
+    assert result.retained == ("K2N",)
+    assert result.abandoned == ("M4G",)

@@ -204,3 +204,19 @@ def test_restart_candidates_include_observed_and_subset_only(engine: Engine) -> 
         plan_row = session.get(MutagenesisPlan, plan.id)
         assert plan_row is not None
         assert json.loads(plan_row.settings_json or "{}") is not None
+
+
+def test_restart_candidates_exclude_other_plasmid_same_cds(engine: Engine) -> None:
+    from primut.io import plasmid_io, variant_io
+
+    plan = _planned(engine, targets=(("K2N", "M4G"),))
+    other = plasmid_io.create_plasmid(engine, name="pOther", sequence=PLASMID_SEQ)
+    other_cds = plasmid_io.add_cds(engine, other.id, name="gfp", start=30, end=30 + len(CDS), is_target=True)
+    variant_io.add_variant(
+        engine, "OtherPlasmid", "K2N", plasmid_id=other.id, cds_id=plan.target_cds_id, status="achieved"
+    )
+    _ = other_cds
+    step = plan_io.current_version_steps(engine, plan.id)[0]
+    plan_io.record_outcome_and_apply(engine, step.id, outcome="failed")
+    candidates = plan_io.restart_candidates(engine, plan.id, step.id)
+    assert all(c.label != "OtherPlasmid" for c in candidates)

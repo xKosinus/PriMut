@@ -184,17 +184,7 @@ def amend(inp: AmendInput) -> AmendResult:
             msg = f"restart construct does not reach target {', '.join(target.mutations)}"
             raise ValueError(msg)
     warnings: list[PlanWarning] = []
-    verified = (
-        inp.restart.status in ("achieved", "verified")
-        or (inp.restart.status == "salvage" and True)
-        or (inp.restart.status == "salvage" and inp.restart.source not in ("",))
-    )
-    # A salvage construct without verification is treated as unverified.
-    verified = inp.restart.status in ("achieved", "verified") or (
-        inp.restart.status == "salvage" and inp.restart.source == "sequenced"
-    )
-    if inp.restart.status == "salvage" and inp.restart.source == "salvage":
-        verified = True
+    verified = inp.restart.status in ("achieved", "verified", "salvage")
     if not verified:
         warnings.append(
             PlanWarning(

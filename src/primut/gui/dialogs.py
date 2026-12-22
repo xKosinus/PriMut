@@ -389,7 +389,7 @@ class OutcomeDialog(QDialog):
         engine = app.engine
         self._step = plan_io.get_step(engine, step_id)
         self._error_label = QLabel(self)
-        self._error_label.setStyleSheet("color: crimson;")
+        self._error_label.setStyleSheet(f"color: {getattr(self._app.active_palette, 'error', 'crimson')};")
         self._outcome_combo = QComboBox(self)
         for value in ("achieved", "partial", "failed", "skipped"):
             self._outcome_combo.addItem(value, value)
@@ -535,7 +535,7 @@ class AmendDialog(QDialog):
         self._preview_label = QLabel(self)
         self._preview_label.setWordWrap(True)
         self._error_label = QLabel(self)
-        self._error_label.setStyleSheet("color: crimson;")
+        self._error_label.setStyleSheet(f"color: {getattr(self._app.active_palette, 'error', 'crimson')};")
         self._error_label.setWordWrap(True)
         form = QFormLayout()
         form.addRow("Restart point", self._restart_combo)
@@ -737,17 +737,10 @@ class AmendDialog(QDialog):
         result = self._amend_result
         restart_variant_id = candidate.variant_id
         try:
+            salvage_kwargs: dict[str, Any] = {}
             if candidate.from_observed:
-                salvage = plan_io.create_salvage(
-                    self._app.engine,
-                    plan_id=self._plan_id,
-                    parent_variant_id=self._step.parent_variant_id,
-                    mutations=list(candidate.mutations),
-                    sequence_verified=True,
-                    step_id=self._failed_step_id,
-                )
-                restart_variant_id = salvage.id
-                result = self._run_amend(candidate, self._restart_ref(candidate, label=salvage.label, source="salvage"))
+                result = self._run_amend(candidate, self._restart_ref(candidate, source="salvage"))
+                salvage_kwargs = {"salvage_mutations": list(candidate.mutations), "salvage_clone_label": ""}
             version, amendment = plan_io.apply_amendment(
                 self._app.engine,
                 plan_id=self._plan_id,
@@ -756,6 +749,7 @@ class AmendDialog(QDialog):
                 restart_variant_id=restart_variant_id,
                 result=result,
                 reason=self._reason_edit.text().strip(),
+                **salvage_kwargs,
             )
         except ValueError as error:
             self._error_label.setText(str(error))
@@ -795,7 +789,7 @@ class BranchDialog(QDialog):
         self._use_parent_button.clicked.connect(self._use_parent_targets)
         self.review = ReviewWidget(self, palette=getattr(app, "active_palette", None))
         self._error_label = QLabel(self)
-        self._error_label.setStyleSheet("color: crimson;")
+        self._error_label.setStyleSheet(f"color: {getattr(self._app.active_palette, 'error', 'crimson')};")
         self._error_label.setWordWrap(True)
         self._replan_button = QPushButton("Preview", self)
         self._replan_button.clicked.connect(self._on_replan_clicked)
@@ -886,7 +880,8 @@ class BranchDialog(QDialog):
             rows = list(
                 session.exec(
                     select(Variant).where(
-                        (Variant.plasmid_id == plan.base_plasmid_id) | (Variant.cds_id == plan.target_cds_id)
+                        Variant.plasmid_id == plan.base_plasmid_id,
+                        Variant.cds_id == plan.target_cds_id,
                     )
                 ).all()
             )

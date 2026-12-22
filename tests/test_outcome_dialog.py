@@ -160,3 +160,22 @@ def test_detail_page_overview_record_outcome_and_completion(app_instance, qapp) 
     plan_io.update_plan_status(app_instance.engine, plan.id, "archived")
     page.show_plan(plan.id)
     assert page._record_outcome_button.isEnabled() is False
+
+
+def test_outcome_dialog_error_label_uses_palette_error_colour(app_instance, qapp) -> None:
+    from PySide6.QtGui import QPalette
+
+    from primut.gui.dialogs import OutcomeDialog
+    from primut.io import plan_io
+
+    plan = _planned(app_instance)
+    step = plan_io.current_version_steps(app_instance.engine, plan.id)[0]
+    dialog = OutcomeDialog(app_instance, plan.id, step.id)
+    _set_combo(dialog._outcome_combo, "achieved")
+    dialog._mutation_checks["K2N"].setChecked(True)
+    assert dialog.save() is None
+    assert "crimson" not in dialog._error_label.styleSheet()
+    palette_error = app_instance.active_palette.error
+    assert palette_error in dialog._error_label.styleSheet()
+    color = dialog._error_label.palette().color(QPalette.ColorRole.WindowText)
+    assert color.isValid()
