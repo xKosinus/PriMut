@@ -90,24 +90,85 @@ def _elide(text: str, limit: int = LABEL_LIMIT) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def layout(graph: PlanGraph) -> GraphLayout:
+def _ordered_columns(graph: PlanGraph) -> dict[int, list[GraphNode]]:
     """
-    Lay out the plan graph by round.
+    Order nodes within each round to reduce edge crossings (barycenter heuristic).
 
-    :param graph: the plan graph.
-    :return: the :class:`GraphLayout` (node boxes and edges).
+    Nodes in round ``r > 0`` are sorted by the mean row position of their
+    parents in round ``r - 1``; source nodes (round 0, e.g. reuse constructs)
+    are then sorted by the mean row of the nodes they lead to. Two sweeps make
+    the ordering stable for typical plan graphs. Ties break on kind then label.
     """
     columns: dict[int, list[GraphNode]] = {}
     for node in graph.nodes:
         columns.setdefault(node.round_number, []).append(node)
+    for round_number in columns:
+        columns[round_number] = sorted(
+            columns[round_number],
+            key=lambda n: (_KIND_ORDER.get(n.kind, 9), natural_sort_key(n.label), natural_sort_key(n.node_id)),
+        )
+    parent_map: dict[str, str] = {}
+    children_map: dict[str, list[str]] = {}
+    for step in graph.steps:
+        parent = step.parent_key if step.parent_key is not None else graph.root.key
+        parent_map[step.child_key] = parent
+        children_map.setdefault(parent, []).append(step.child_key)
+
+    def rows(round_number: int) -> dict[str, int]:
+        return {node.node_id: index for index, node in enumerate(columns.get(round_number, []))}
+
+    def _parent_barycentre(node: GraphNode, previous_rows: dict[str, int]) -> float:
+        """Return the row of the node's parent (or past the last row when unknown)."""
+        parent = parent_map.get(node.node_id)
+        if parent is None:
+            return float(len(previous_rows) + 1)
+        return float(previous_rows.get(parent, len(previous_rows) + 1))
+
+    rounds_sorted = sorted(columns)
+    for _sweep in range(2):
+        for round_number in rounds_sorted:
+            if round_number <= 0:
+                continue
+            current_rows = rows(round_number - 1)
+            columns[round_number] = sorted(
+                columns[round_number],
+                key=lambda n: (
+                    _parent_barycentre(n, current_rows),
+                    _KIND_ORDER.get(n.kind, 9),
+                    natural_sort_key(n.label),
+                    natural_sort_key(n.node_id),
+                ),
+            )
+        if 0 in columns:
+            next_rows = rows(1) if 1 in columns else {}
+            columns[0] = sorted(
+                columns[0],
+                key=lambda n: (
+                    sum(next_rows.get(child, len(next_rows) + 1) for child in children_map.get(n.node_id, []))
+                    / max(len(children_map.get(n.node_id, [])), 1)
+                    if children_map.get(n.node_id)
+                    else len(next_rows) + 1,
+                    _KIND_ORDER.get(n.kind, 9),
+                    natural_sort_key(n.label),
+                    natural_sort_key(n.node_id),
+                ),
+            )
+    return columns
+
+
+def layout(graph: PlanGraph) -> GraphLayout:
+    """
+    Lay out the plan graph by round, ordering nodes to avoid crossing arrows.
+
+    :param graph: the plan graph.
+    :return: the :class:`GraphLayout` (node boxes and edges).
+    """
+    columns = _ordered_columns(graph)
     max_round = max(columns, default=0)
     boxes: list[NodeBox] = []
     max_rows = 0
     for round_number in sorted(columns):
-        nodes = sorted(
-            columns[round_number],
-            key=lambda n: (_KIND_ORDER.get(n.kind, 9), natural_sort_key(n.label), natural_sort_key(n.node_id)),
-        )
+        nodes = columns[round_number]
         max_rows = max(max_rows, len(nodes))
         for row, node in enumerate(nodes):
             boxes.append(

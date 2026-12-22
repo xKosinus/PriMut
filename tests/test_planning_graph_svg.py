@@ -179,3 +179,49 @@ def test_node_frame_colour_follows_status() -> None:
         assert f'stroke="{colour}"' in svg, (status, colour)
     assert STATUS_COLOURS["planned"] != STATUS_COLOURS["achieved"] != STATUS_COLOURS["failed"]
     assert STATUS_COLOURS["skipped"] != STATUS_COLOURS["planned"]
+
+
+def test_layout_orders_nodes_to_avoid_crossing_edges() -> None:
+    from primut.planning.graph_svg import layout
+    from primut.planning.model import GraphNode, GraphStep, PlanGraph, VariantRef
+
+    # Two parents in round 0 (reuse nodes) with deliberately inverted label order:
+    # sorted by label, "A-parent" would sit above "B-parent", while its child
+    # "B-child" precedes "A-child" alphabetically -> edges would cross.
+    root = VariantRef("", "WT", (), "achieved", "root")
+    nodes = (
+        GraphNode("", "root", "WT", (), 0, "achieved"),
+        GraphNode("P1", "reuse", "A-parent", ("K2N",), 0, "achieved"),
+        GraphNode("P2", "reuse", "B-parent", ("M4G",), 0, "achieved"),
+        GraphNode("P1,M4G", "target", "B-child", ("K2N", "M4G"), 1, "planned"),
+        GraphNode("P2,R5A", "target", "A-child", ("M4G", "R5A"), 1, "planned"),
+    )
+    steps = (
+        GraphStep(1, 0, "P1", "P1,M4G", ("M4G",)),
+        GraphStep(1, 1, "P2", "P2,R5A", ("R5A",)),
+    )
+    graph = PlanGraph(
+        root=root,
+        nodes=nodes,
+        steps=steps,
+        rounds=(),
+        targets=(
+            VariantRef("P1,M4G", "B-child", ("K2N", "M4G"), "planned", "planned"),
+            VariantRef("P2,R5A", "A-child", ("M4G", "R5A"), "planned", "planned"),
+        ),
+    )
+    result = layout(graph)
+    boxes = {b.node_id: b for b in result.nodes}
+    crossings = 0
+    edges = result.edges
+    for i in range(len(edges)):
+        p1, c1, _ = edges[i]
+        for j in range(i + 1, len(edges)):
+            p2, c2, _ = edges[j]
+            if p1 == p2 or c1 == c2:
+                continue
+            dy_p = boxes[p1].y - boxes[p2].y
+            dy_c = boxes[c1].y - boxes[c2].y
+            if dy_p * dy_c < 0:
+                crossings += 1
+    assert crossings == 0, [(e, boxes[e[0]].y, boxes[e[1]].y) for e in edges]
