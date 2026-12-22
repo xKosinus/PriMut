@@ -375,3 +375,38 @@ def test_wizard_step1_fasta_upload_error_feedback(app_instance, qapp: QApplicati
     assert step._load_status.text()
     assert "no sequences" in step._load_status.text().lower() or "empty" in step._load_status.text().lower()
     assert step.sequence() == ""
+
+
+# -------------------------------------------- graphical mutation selector
+
+
+def test_mutations_step_graphical_selector_emits_mutation(app_instance, qapp: QApplication) -> None:
+    wizard = _wizard(app_instance)
+    wizard.base_sequence_step.set_sequence("ATGAAACTTATGCGAGTTGAGAGCTAA")
+    wizard._next.click()
+    wizard.plasmid_step.set_cds(name="gfp", start=0, end=27)
+    wizard._next.click()
+    assert wizard.current_step == 2
+    selector = wizard.mutations_step._selector
+    assert selector.sequence() != ""
+    assert selector._is_protein is True
+    # The protein of the CDS (27 bp, 9 codons) is shown (trailing stop stripped).
+    assert selector.sequence().rstrip("*") == "MKLMRVES"
+    # Clicking a residue and choosing a mutant appends the mutation to the target text.
+    wizard.mutations_step._selector.mutation_selected.emit("K2N")
+    assert wizard.mutations_step.mutations() == ["K2N"]
+    assert wizard.mutations_step.targets()[0].mutations == ("K2N",)
+    wizard.mutations_step._selector.mutation_selected.emit("M4G")
+    assert wizard.mutations_step.targets()[0].mutations == ("K2N", "M4G")
+
+
+def test_mutations_step_manual_entry_still_works(app_instance, qapp: QApplication) -> None:
+    wizard = _wizard(app_instance)
+    wizard.base_sequence_step.set_sequence("ATGAAACTTATGCGAGTTGAGAGCTAA")
+    wizard._next.click()
+    wizard.plasmid_step.set_cds(name="gfp", start=0, end=27)
+    wizard._next.click()
+    # Selecting a mutation then manually typing another variant still works.
+    wizard.mutations_step._selector.mutation_selected.emit("K2N")
+    wizard.mutations_step.set_mutations("V2: M4G")
+    assert [t.mutations for t in wizard.mutations_step.targets()] == [("M4G",)]

@@ -242,16 +242,55 @@ class PlasmidStep(WizardStep):
 
 
 class MutationsStep(WizardStep):
-    """Collects the desired target variants (optional at draft time)."""
+    """Collects the target variants: a graphical residue selector plus a manual target table."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        """Create the mutations step with the shared target table widget."""
+        """Create the mutations step with the graphical selector and the target table."""
         super().__init__(parent)
-        from primut.gui.pages.target_table import TargetTableWidget
+        from PySide6.QtWidgets import QScrollArea
 
-        self.target_table = TargetTableWidget(self)
+        from primut.gui.pages.target_table import TargetTableWidget
+        from primut.gui.widgets import SequenceView
+
         layout = QVBoxLayout(self)
-        layout.addWidget(self.target_table)
+        self._selector_label = QLabel("Click a residue in the target protein to add a mutation", self)
+        layout.addWidget(self._selector_label)
+        self._selector_scroll = QScrollArea(self)
+        self._selector_scroll.setWidgetResizable(True)
+        self._selector_scroll.setMinimumHeight(140)
+        self._selector = SequenceView(self._selector_scroll)
+        self._selector.setAccessibleName("Mutation selector")
+        self._selector.mutation_selected.connect(self._on_selector_mutation)
+        self._selector_scroll.setWidget(self._selector)
+        layout.addWidget(self._selector_scroll, stretch=1)
+        self.target_table = TargetTableWidget(self)
+        layout.addWidget(self.target_table, stretch=1)
+
+    def set_cds_sequence(self, sequence: str, table: int = 11) -> None:
+        """Translate the target CDS DNA and show it in the graphical residue selector."""
+        from primut.core.sequence import translate_dna_to_protein
+
+        dna = sequence.strip().upper()
+        try:
+            protein = translate_dna_to_protein(dna, table) if dna else ""
+        except ValueError:
+            protein = ""
+        self._selector.set_sequence(protein.rstrip("*"), True)
+        self._selector_scroll.setVisible(bool(protein))
+
+    def set_residue_scheme(self, scheme: str) -> None:
+        """Apply the configured residue colour scheme to the selector."""
+        self._selector.set_scheme(scheme)
+
+    def _on_selector_mutation(self, mutation: str) -> None:
+        """Append a picked mutation to the target list (the last variant line, or a new line)."""
+        lines = [line for line in self.target_table.text().splitlines() if line.strip()]
+        if lines:
+            if mutation not in lines[-1]:
+                lines[-1] = f"{lines[-1].strip()}, {mutation}"
+        else:
+            lines = [mutation]
+        self.target_table.set_text("\n".join(lines))
 
     def set_mutations(self, text: str) -> None:
         """Set the mutation text."""

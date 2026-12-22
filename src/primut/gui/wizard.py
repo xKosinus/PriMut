@@ -216,6 +216,8 @@ class NewPlanWizard(QDialog):
         """Show step ``index`` and refresh the buttons and title."""
         index = min(max(index, 0), self.last_index)
         self._stack.setCurrentIndex(index)
+        if index == 2:
+            self._update_mutation_selector()
         if index == self.last_index:
             self.review_step.set_lines(
                 [
@@ -234,6 +236,19 @@ class NewPlanWizard(QDialog):
         """Keep the CDS bounds in sync with the sequence length."""
         self.plasmid_step.set_sequence_length(len(self.base_sequence_step.sequence()))
         self._refresh()
+
+    def _update_mutation_selector(self) -> None:
+        """Feed the target CDS protein into the mutations step's graphical selector."""
+        sequence = self.base_sequence_step.sequence()
+        start = self.plasmid_step.start()
+        end = self.plasmid_step.end()
+        if sequence and 0 <= start < end <= len(sequence):
+            cds_dna = sequence[start:end]
+        else:
+            cds_dna = sequence
+        self.mutations_step.set_cds_sequence(cds_dna)
+        scheme = getattr(self._app.config_manager.get_config(), "residue_color_scheme", "classic")
+        self.mutations_step.set_residue_scheme(str(scheme or "classic"))
 
     def _plasmid_ref(self) -> PlasmidRef:
         """Return the planning reference for the base sequence entered so far."""
