@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from primut.protocol_model import Protocol, ProtocolMode, format_timestamp
+from primut.planning.model import ProtocolMode
+from primut.protocol_model import Protocol, format_timestamp
 
 _PAGE_WIDTH = 595.28
 _PAGE_HEIGHT = 841.89
@@ -108,21 +109,10 @@ def _build_lines(protocol: Protocol) -> list[_TextItem]:
         colony_note = "Colony-based protocol: use colonies directly as PCR template (Q5)."
         items.append(_TextItem(colony_note, font="F1", size=8, gap_after=4))
 
-    if protocol.existing_variants:
-        items.append(_TextItem("Pre-existing Variants in Databank", font="F2", size=_HEADING_SIZE, gap_after=4))
-        for ev in protocol.existing_variants:
-            items.append(
-                _TextItem(f"  {ev.existing_label:20s}  {ev.target_mutations}", font="F3", size=_MONO_SIZE, gap_after=1)
-            )
-        items.append(_TextItem("", gap_after=4))
-
     if protocol.is_empty:
-        message = (
-            "All input variants already exist in the databank."
-            if protocol.existing_variants
-            else "No variants were generated because no input variants were provided."
+        items.append(
+            _TextItem("No steps were planned for this plan version.", font="F1", size=_BASE_FONT_SIZE, gap_after=8)
         )
-        items.append(_TextItem(message, font="F1", size=_BASE_FONT_SIZE, gap_after=8))
         return items
 
     if protocol.final_variants:

@@ -25,11 +25,11 @@ from primut.planning.model import (
     PlanWarning,
     PlasmidRef,
     PrimerSettings,
+    ProtocolMode,
     TargetVariant,
     VariantRef,
 )
 from primut.planning.planner import plan
-from primut.protocol_model import ProtocolMode
 
 __all__ = [
     "AmendInput",

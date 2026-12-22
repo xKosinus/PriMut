@@ -15,11 +15,11 @@ from primut.planning.model import (
     PlannerInput,
     PlasmidRef,
     PrimerSettings,
+    ProtocolMode,
     TargetVariant,
     VariantRef,
 )
 from primut.planning.planner import plan
-from primut.protocol_model import ProtocolMode
 
 __all__ = ["BranchInput", "branch"]
 

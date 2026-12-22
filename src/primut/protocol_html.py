@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import html
 
-from primut.protocol_model import Protocol, ProtocolMode, format_timestamp
+from primut.planning.model import ProtocolMode
+from primut.protocol_model import Protocol, format_timestamp
 
 _CSS = """
 :root {
@@ -70,19 +71,6 @@ def _esc(text: str) -> str:
     return html.escape(text, quote=True)
 
 
-def _existing_table(protocol: Protocol) -> str:
-    """Render the pre-existing (databank-reused) variants table."""
-    rows = "".join(
-        f"<tr><td class='mono'>{_esc(ev.target_mutations)}</td><td class='mono'>{_esc(ev.existing_label)}</td></tr>"
-        for ev in protocol.existing_variants
-    )
-    return (
-        "<table><thead><tr><th>Targeted Mutations</th>"
-        "<th>Existing Variant Label</th></tr></thead>"
-        f"<tbody>{rows}</tbody></table>"
-    )
-
-
 def _final_variants_table(protocol: Protocol) -> str:
     """Render the final-variants overview table."""
     rows = "".join(
@@ -100,12 +88,13 @@ def _rounds_section(protocol: Protocol) -> str:
         rows = "".join(
             f"<tr><td class='mono'>{_esc(step.new_variant)}</td>"
             f"<td class='mono'>{_esc(step.parent_variant)}</td>"
-            f"<td class='mono'>{_esc(', '.join(step.mutations_added))}</td></tr>"
+            f"<td class='mono'>{_esc(', '.join(step.mutations_added))}</td>"
+            f"<td>{_esc(step.status)}</td></tr>"
             for step in rnd.steps
         )
         parts.append(
             "<table><thead><tr><th>New Variant</th><th>Parent Variant</th>"
-            f"<th>Mutations Added</th></tr></thead><tbody>{rows}</tbody></table>"
+            f"<th>Mutations Added</th><th>Status</th></tr></thead><tbody>{rows}</tbody></table>"
         )
     return "".join(parts)
 
@@ -143,17 +132,8 @@ def render_html(protocol: Protocol) -> str:
     sections: list[str] = []
     sections.append(_mode_note(protocol))
 
-    if protocol.existing_variants:
-        sections.append("<h2>Pre-existing Variants in Databank</h2>")
-        sections.append(_existing_table(protocol))
-
     if protocol.is_empty:
-        message = (
-            "All input variants already exist in the databank."
-            if protocol.existing_variants
-            else "No variants were generated because no input variants were provided."
-        )
-        sections.append(f"<div class='note'>{_esc(message)}</div>")
+        sections.append("<div class='note'>No steps were planned for this plan version.</div>")
     else:
         if protocol.final_variants:
             sections.append("<h2>Final Variants Overview</h2>")
@@ -164,6 +144,18 @@ def render_html(protocol: Protocol) -> str:
         sections.append(_all_variants_table(protocol))
 
     body = "\n".join(sections)
+    status_text = _esc(protocol.status or "—")
+    plasmid_text = _esc(protocol.base_plasmid_name) or "—"
+    cds_text = _esc(protocol.target_cds_name) or "—"
+    header_meta = (
+        f"Plan #{protocol.plan_id} v{protocol.plan_version} &middot; status {status_text} &middot; "
+        f'plasmid <span class="mono">{plasmid_text}</span> &middot; '
+        f'CDS <span class="mono">{cds_text}</span> &middot; '
+        f"Generated {_esc(format_timestamp(protocol.generated_at))} &middot; "
+        f'prefix <span class="mono">{_esc(protocol.variant_prefix) or "(none)"}</span> &middot; '
+        f"{len(protocol.final_variants)} final variant(s) &middot; "
+        f"{sum(len(r.steps) for r in protocol.rounds)} step(s)"
+    )
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -175,10 +167,7 @@ def render_html(protocol: Protocol) -> str:
 <body>
 <header class="doc">
 <h1>{_esc(protocol.title)}</h1>
-<p class="meta">Generated {_esc(format_timestamp(protocol.generated_at))} &middot;
-prefix <span class="mono">{_esc(protocol.variant_prefix) or "(none)"}</span> &middot;
-{len(protocol.final_variants)} final variant(s) &middot;
-{sum(len(r.steps) for r in protocol.rounds)} step(s)</p>
+<p class="meta">{header_meta}</p>
 </header>
 {body}
 <footer class="doc">

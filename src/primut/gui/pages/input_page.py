@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -308,45 +308,8 @@ class InputPage(ScrollableFrame):
         self._status_label.setText(f"Added mutation {mutation}.")
 
     def _run_workflow(self) -> None:
-        """Run the complete primer + protocol workflow (delegates to core)."""
-        # Sanitise the raw box content (strips a FASTA header, whitespace, and
-        # upper-cases) so a pasted plain DNA sequence cannot crash the workflow.
-        from primut.core.sequence import sanitize_sequence
-
-        dna = sanitize_sequence(self._dna_box.get_content(), alphabet="ACGT")
-        if not dna:
-            self._status_label.setText("No DNA sequence provided.")
-            return
-        self._status_label.setText("Running workflow…")
-        self.update()
-
-        def _work() -> Any:
-            from primut.core.build_order import BuildOrderPlanner
-            from primut.core.primer_design import PrimerGenerator
-            from primut.protocol import export_protocol
-
-            generator = PrimerGenerator()
-            lines = [line.strip() for line in self._mutations_box.get_content().splitlines() if line.strip()]
-            variant_input = [[m.strip() for m in line.split(",") if m.strip()] for line in lines]
-            all_mutations = [mut for v in variant_input for mut in v]
-            primer_sets = generator.generate_primers(dna, all_mutations)
-            planner = BuildOrderPlanner(
-                variant_input=variant_input,
-                max_mutations_per_step=self._max_muts_spin.value(),
-                variant_prefix=self._prefix_edit.text().strip(),
-                primer_sets=[ps.__dict__ for ps in primer_sets],
-                skip_databank=self._skip_databank_check.isChecked(),
-                mode=self._mode_combo.currentText(),
-            )
-            protocol = planner.plan()
-            out_dir = self._output_edit.text().strip() or "."
-            return export_protocol(protocol, out_dir, html=True, pdf=True, json=True)
-
-        self._app._run_in_background(
-            _work,
-            lambda _r: self._status_label.setText("Workflow complete. See the output directory."),
-            lambda exc: self._status_label.setText(f"Error: {exc}"),
-        )
+        """Legacy workflow entry: protocols are now created through the New Plan wizard."""
+        self._status_label.setText("Use the New Plan wizard (Dashboard → New Plan) to plan a mutagenesis campaign.")
 
     def _undo_last(self) -> None:
         """Undo the last change (databank/WT undo)."""

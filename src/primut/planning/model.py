@@ -11,9 +11,15 @@ Every type supports ``to_dict``/``from_dict`` round-trips so a whole
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field, fields
+from enum import StrEnum
 from typing import Any
 
-from primut.protocol_model import ProtocolMode
+
+class ProtocolMode(StrEnum):
+    """The protocol variant (standard or colony-based)."""
+
+    STANDARD = "standard"
+    COLONY_BASED = "colony_based"
 
 
 def _jsonable(value: Any) -> Any:

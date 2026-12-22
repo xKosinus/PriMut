@@ -176,7 +176,7 @@ def test_save_plan_graph_on_active_plan_creates_new_version(engine: Engine) -> N
     v1 = plan_io.get_version(engine, plan.id, 1)
     assert v1 is not None
     v1_steps = plan_io.list_steps(engine, v1.id)
-    from primut.protocol_model import ProtocolMode
+    from primut.planning.model import ProtocolMode
 
     new_graph = _graph(mode=ProtocolMode.COLONY_BASED)
     v2 = plan_io.save_plan_graph(engine, plan.id, new_graph)

@@ -90,11 +90,6 @@ class ProtocolPage(ScrollableFrame):
         if protocol is None:
             return
         lines: list[str] = [protocol.title, "=" * len(protocol.title), ""]
-        if protocol.existing_variants:
-            lines.append("Pre-existing variants:")
-            for ev in protocol.existing_variants:
-                lines.append(f"  {ev.existing_label}  →  {ev.target_mutations}")
-            lines.append("")
         for rnd in sorted(protocol.rounds, key=lambda r: r.round_number):
             lines.append(f"Round {rnd.round_number} ({len(rnd.steps)} step(s))")
             for step in rnd.steps:

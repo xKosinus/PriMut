@@ -39,13 +39,13 @@ from primut.planning.model import (
     PlannerInput,
     PlasmidRef,
     PrimerSettings,
+    ProtocolMode,
     TargetVariant,
     VariantRef,
 )
 from primut.planning.mutations import validate_targets
 from primut.planning.planner import plan
 from primut.planning.review import ReviewSummary, summarise
-from primut.protocol_model import ProtocolMode
 
 
 class GraphSvgWidget(QWidget):

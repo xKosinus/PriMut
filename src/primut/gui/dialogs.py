@@ -288,8 +288,7 @@ class RePlanDialog(QDialog):
         import json
 
         from primut.io import plan_io, plasmid_io, variant_io
-        from primut.planning.model import CDSRef, PlasmidRef, PrimerSettings, TargetVariant
-        from primut.protocol_model import ProtocolMode
+        from primut.planning.model import CDSRef, PlasmidRef, PrimerSettings, ProtocolMode, TargetVariant
 
         engine = self._app.engine
         plan = plan_io.get_plan(engine, self._plan_id)
@@ -562,8 +561,7 @@ class AmendDialog(QDialog):
         from primut.gui.pages.plan_detail_page import _descendants
         from primut.io import plan_io, plasmid_io, variant_io
         from primut.planning.amend import rank_restart_candidates
-        from primut.planning.model import CDSRef, PlasmidRef, PrimerSettings, TargetVariant
-        from primut.protocol_model import ProtocolMode
+        from primut.planning.model import CDSRef, PlasmidRef, PrimerSettings, ProtocolMode, TargetVariant
 
         engine = self._app.engine
         plan = plan_io.get_plan(engine, self._plan_id)
@@ -827,8 +825,7 @@ class BranchDialog(QDialog):
         from primut.io import plan_io, plasmid_io, variant_io
         from primut.io.db import get_session
         from primut.io.models import Variant
-        from primut.planning.model import CDSRef, PlasmidRef, PrimerSettings, TargetVariant
-        from primut.protocol_model import ProtocolMode
+        from primut.planning.model import CDSRef, PlasmidRef, PrimerSettings, ProtocolMode, TargetVariant
 
         engine = self._app.engine
         plan = plan_io.get_plan(engine, self._plan_id)

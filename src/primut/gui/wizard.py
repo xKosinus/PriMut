@@ -32,8 +32,7 @@ from primut.gui.pages.wizard_pages import (
     WizardStep,
 )
 from primut.io import plan_io, plasmid_io
-from primut.planning.model import CDSRef, PlasmidRef, PrimerSettings
-from primut.protocol_model import ProtocolMode
+from primut.planning.model import CDSRef, PlasmidRef, PrimerSettings, ProtocolMode
 
 if TYPE_CHECKING:
     from primut.gui.app import MutagenesisApp

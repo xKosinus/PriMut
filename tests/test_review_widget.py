@@ -17,11 +17,11 @@ def _inputs():
         PlannerInput,
         PlasmidRef,
         PrimerSettings,
+        ProtocolMode,
         TargetVariant,
         VariantRef,
     )
     from primut.planning.planner import plan
-    from primut.protocol_model import ProtocolMode
 
     plasmid = PlasmidRef("p", "pET", PLASMID_SEQ, "linear", 1, "hash")
     cds = CDSRef("gfp", 30, 30 + len(CDS), 1, 2)
@@ -137,8 +137,7 @@ def test_review_widget_set_plan_inputs_preserves_excluded_reuse(qapp) -> None:
 
 
 def test_review_widget_root_plans_from_fork(qapp) -> None:
-    from primut.planning.model import CDSRef, PlasmidRef, PrimerSettings, TargetVariant, VariantRef
-    from primut.protocol_model import ProtocolMode
+    from primut.planning.model import CDSRef, PlasmidRef, PrimerSettings, ProtocolMode, TargetVariant, VariantRef
 
     w = _widget()
     # Targets contain the fork K2N; root K2N makes the planner add only M4G.
