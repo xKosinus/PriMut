@@ -11,7 +11,9 @@ from typing import TYPE_CHECKING, Any
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QHBoxLayout,
+    QInputDialog,
     QLabel,
+    QLineEdit,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -20,6 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from primut.core import config as config_module
 from primut.gui.pages.review_widget import GraphSvgWidget
 from primut.gui.widgets import ScrollableFrame
 from primut.io import note_io, plan_io, plasmid_io, variant_io
@@ -96,6 +99,14 @@ class PlanDetailPage(ScrollableFrame):
         overview.addWidget(self._overview_inputs)
         overview.addWidget(self._overview_description)
         overview.addWidget(self._notes_label)
+        note_row = QHBoxLayout()
+        self._note_edit = QLineEdit(self._overview_tab)
+        self._note_edit.setPlaceholderText("Add a plan note…")
+        self._add_note_button = QPushButton("Add note", self._overview_tab)
+        self._add_note_button.clicked.connect(self._on_add_note_clicked)
+        note_row.addWidget(self._note_edit, 1)
+        note_row.addWidget(self._add_note_button)
+        overview.addLayout(note_row)
 
         actions = QHBoxLayout()
         self._replan_button = QPushButton("Re-plan", self._overview_tab)
@@ -175,6 +186,10 @@ class PlanDetailPage(ScrollableFrame):
         self._rounds_outcome_button.setEnabled(False)
         self._rounds_outcome_button.clicked.connect(self._on_rounds_outcome_clicked)
         rounds_header.addWidget(self._rounds_outcome_button)
+        self._rounds_note_button = QPushButton("Add note", self._rounds_tab)
+        self._rounds_note_button.setEnabled(False)
+        self._rounds_note_button.clicked.connect(self._on_rounds_note_clicked)
+        rounds_header.addWidget(self._rounds_note_button)
         rounds_layout.addLayout(rounds_header)
         self._rounds_table = QTableWidget(0, 6, self._rounds_tab)
         self._rounds_table.setHorizontalHeaderLabels(["Round", "Parent", "Child", "Mutations", "Primers", "Status"])
@@ -185,8 +200,10 @@ class PlanDetailPage(ScrollableFrame):
         self._tabs.addTab(self._rounds_tab, "Rounds")
 
         # Variants tab
-        self._variants_table = QTableWidget(0, 5, self)
-        self._variants_table.setHorizontalHeaderLabels(["Label", "Mutations", "Status", "Verification", "Source"])
+        self._variants_table = QTableWidget(0, 6, self)
+        self._variants_table.setHorizontalHeaderLabels(
+            ["Label", "Mutations", "Status", "Verification", "Source", "Notes"]
+        )
         self._tabs.addTab(self._variants_table, "Variants")
 
         # History tab
@@ -350,6 +367,7 @@ class PlanDetailPage(ScrollableFrame):
         self._amend_node_button.setEnabled(False)
         self._branch_button.setEnabled(True)
         self._branch_node_button.setEnabled(False)
+        self._add_note_button.setEnabled(True)
 
         # Rounds tab
         if graph is not None:
@@ -371,6 +389,7 @@ class PlanDetailPage(ScrollableFrame):
             self._rounds_status_label.setText("")
             self._rounds_table.setRowCount(0)
             self._rounds_outcome_button.setEnabled(False)
+            self._rounds_note_button.setEnabled(False)
 
         # Variants tab
         target_rows = plan_io.list_targets(engine, plan_id)
@@ -378,14 +397,24 @@ class PlanDetailPage(ScrollableFrame):
         for row_index, target in enumerate(target_rows):
             variant = variant_io.get_variant_by_id(engine, target.variant_id)
             if variant is None:
-                values = [f"#{target.variant_id}", "", "", "", ""]
+                values = [f"#{target.variant_id}", "", "", "", "", ""]
             else:
+                variant_notes = note_io.list_notes(engine, "variant", str(variant.id))
+                if variant_notes:
+                    notes_text = (
+                        variant_notes[0].body
+                        if len(variant_notes) == 1
+                        else f"{variant_notes[0].body} (+{len(variant_notes) - 1})"
+                    )
+                else:
+                    notes_text = ""
                 values = [
                     variant.label,
                     variant.mutations,
                     variant.status,
                     variant.verification,
                     variant.origin,
+                    notes_text,
                 ]
             for col, value in enumerate(values):
                 self._variants_table.setItem(row_index, col, QTableWidgetItem(value))
@@ -422,14 +451,36 @@ class PlanDetailPage(ScrollableFrame):
             history_text += "\n\nBranches:\n" + "\n".join(f"Branch: {b.name} ({b.status})" for b in branches)
         else:
             history_text += "\n\nBranches: none"
+        outcomes_text = "Outcomes: none"
+        current_version = plan_io.get_version(engine, plan_id, plan.current_version)
+        if current_version is not None and current_version.id is not None:
+            outcome_map = plan_io.list_step_outcomes(engine, current_version.id)
+            if outcome_map:
+                outcome_lines: list[str] = []
+                version_steps = plan_io.current_version_steps(engine, plan_id)
+                for step in version_steps:
+                    outcome = outcome_map.get(step.id or 0)
+                    if outcome is None:
+                        continue
+                    child = variant_io.get_variant_by_id(engine, step.child_variant_id)
+                    child_label = child.label if child is not None else str(step.child_variant_id)
+                    outcome_lines.append(
+                        f"Step {child_label}: {outcome.outcome} "
+                        f"(observed {outcome.observed_mutations or '—'}, clone {outcome.clone_label or '—'})"
+                    )
+                if outcome_lines:
+                    outcomes_text = "Outcomes:\n" + "\n".join(outcome_lines)
+        history_text += "\n\n" + outcomes_text
         self._history_label.setText(history_text)
         self.planChanged.emit(plan_id)
 
     # --------------------------------------------------------------- actions
 
     def _update_rounds_buttons(self) -> None:
-        """Enable the Rounds record-outcome button only when a row is selected."""
-        self._rounds_outcome_button.setEnabled(self._rounds_table.currentRow() >= 0 and bool(self._round_step_ids))
+        """Enable the Rounds row action buttons only when a row is selected."""
+        has_row = self._rounds_table.currentRow() >= 0 and bool(self._round_step_ids)
+        self._rounds_outcome_button.setEnabled(has_row)
+        self._rounds_note_button.setEnabled(has_row)
 
     def _open_outcome_dialog(self, step_id: int) -> None:
         """Open the outcome dialog for ``step_id`` and reload on accept."""
@@ -488,6 +539,41 @@ class PlanDetailPage(ScrollableFrame):
         """Open the branch dialog preselected on the selected graph node."""
         node_id = self._selected_node_id or self.selected_node()
         self._open_branch_dialog(node_id)
+
+    def _on_add_note_clicked(self) -> None:
+        """Add a plan note from the Overview note field."""
+        if self._plan_id is None:
+            return
+        body = self._note_edit.text().strip()
+        if not body:
+            return
+        note_io.add_note(
+            self._app.engine,
+            subject_type="plan",
+            subject_id=str(self._plan_id),
+            body=body,
+            author=config_module.default_author(self._app.config_manager),
+        )
+        self._note_edit.clear()
+        self.show_plan(self._plan_id)
+
+    def _on_rounds_note_clicked(self) -> None:
+        """Add a note to the Rounds tab's selected step."""
+        row = self._rounds_table.currentRow()
+        if not (0 <= row < len(self._round_step_ids) and self._round_step_ids[row]):
+            return
+        body, ok = QInputDialog.getText(self, "Add note", "Step note:")
+        if not ok or not body.strip():
+            return
+        note_io.add_note(
+            self._app.engine,
+            subject_type="step",
+            subject_id=str(self._round_step_ids[row]),
+            body=body.strip(),
+            author=config_module.default_author(self._app.config_manager),
+        )
+        if self._plan_id is not None:
+            self.show_plan(self._plan_id)
 
     def _on_record_outcome_clicked(self) -> None:
         """Open the outcome dialog for the first step needing an outcome."""

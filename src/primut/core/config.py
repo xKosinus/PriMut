@@ -35,6 +35,22 @@ class Config:
     # Directory for the plasmid editor's autosave/recovery file. Empty means
     # the editor's default (~/.primut/editor_recovery); see the Settings page.
     editor_autosave_dir: str = ""
+    # Author name recorded on notes; empty falls back to the OS user (default_author()).
+    author: str = ""
+
+
+def default_author(manager: ConfigManager | None = None) -> str:
+    """
+    Return the note author: the configured ``author`` or the OS user name.
+
+    :param manager: optional :class:`ConfigManager` (defaults to the user's config).
+    :return: a non-empty author string.
+    """
+    import getpass
+
+    config = (manager or ConfigManager()).get_config()
+    author = (config.author or "").strip()
+    return author or getpass.getuser()
 
 
 def _default_config_dir() -> Path:

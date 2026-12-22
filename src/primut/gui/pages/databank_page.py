@@ -80,10 +80,13 @@ class DatabankPage(ScrollableFrame):
             ("Print Labels", self._print_labels),
             ("Add Variants", self._add_variants),
             ("Edit Variants", self._edit_variants),
+            ("Add Note", self._add_note),
         ]:
             button = QPushButton(text)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(command)
+            if text == "Add Note":
+                self._add_note_button = button
             actions_layout.addWidget(button)
         actions_layout.addStretch(1)
         layout.addWidget(actions)
@@ -121,8 +124,15 @@ class DatabankPage(ScrollableFrame):
             elif self._app.is_variant_modified(variant.label):
                 badge.set_kind("modified")
             row_layout.addWidget(check)
+            from primut.io import note_io
+
+            variant_notes = note_io.list_notes(self._app.engine, "variant", str(variant.id)) if variant.id else []
+            notes_text = variant_notes[0].body if variant_notes else ""
+            notes_label = QLabel(f"Notes: {notes_text}" if notes_text else "Notes: —")
+            notes_label.setStyleSheet(f"color: {self._app.active_palette.fg_secondary};")
             row_layout.addWidget(label_widget, 1)
             row_layout.addWidget(mut_label)
+            row_layout.addWidget(notes_label)
             row_layout.addWidget(badge)
             self._list_layout.addWidget(row)
             self._rows.append(row)
@@ -186,6 +196,31 @@ class DatabankPage(ScrollableFrame):
         from primut.gui.dialogs import AddVariantsDialog
 
         AddVariantsDialog(self, self._app, self._refresh)
+
+    def _add_note(self) -> None:
+        """Add a note to the first selected variant."""
+        from PySide6.QtWidgets import QInputDialog
+
+        labels = self._selected_labels()
+        if not labels:
+            return
+        from primut.core import config as config_module
+        from primut.io import note_io, variant_io
+
+        variant = variant_io.get_variant(self._app.engine, labels[0])
+        if variant is None or variant.id is None:
+            return
+        body, ok = QInputDialog.getText(self, "Add note", f"Note for {variant.label}:")
+        if not ok or not body.strip():
+            return
+        note_io.add_note(
+            self._app.engine,
+            subject_type="variant",
+            subject_id=str(variant.id),
+            body=body.strip(),
+            author=config_module.default_author(self._app.config_manager),
+        )
+        self._refresh()
 
     def _edit_variants(self) -> None:
         """Open the variant editor dialog for the first selected variant."""

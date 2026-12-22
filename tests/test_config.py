@@ -49,3 +49,26 @@ class TestConfigManager:
         # The file should contain valid JSON
         data = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
         assert "output_dir" in data
+
+
+class TestAuthor:
+    def test_author_field_defaults_empty(self) -> None:
+        assert Config().author == ""
+
+    def test_author_round_trips(self, tmp_path: Path) -> None:
+        manager = ConfigManager(config_dir=tmp_path)
+        manager.save_config(Config(author="Alice"))
+        assert ConfigManager(config_dir=tmp_path).get_config().author == "Alice"
+
+    def test_default_author_uses_config_or_os_user(self, tmp_path: Path) -> None:
+        import getpass
+
+        from primut.core.config import default_author
+
+        manager = ConfigManager(config_dir=tmp_path)
+        manager.save_config(Config(author="Bob"))
+        assert default_author(manager) == "Bob"
+        empty_manager = ConfigManager(config_dir=tmp_path / "empty")
+        empty_manager.save_config(Config())
+        assert default_author(empty_manager) == getpass.getuser()
+        assert default_author() == getpass.getuser() or default_author()  # never empty
