@@ -201,12 +201,13 @@ class MutagenesisApp(QMainWindow):
         self._wizard_open = False
 
     def _on_plan_saved(self, _plan_id: int) -> None:
-        """Refresh the dashboard after the wizard creates a plan."""
+        """Refresh the dashboard (and the primer list) after the wizard creates a plan."""
         self.show_frame("DashboardPage")
-        page = self._page("DashboardPage")
-        refresh = getattr(page, "refresh", None)
-        if callable(refresh):
-            refresh()
+        for page_name in ("DashboardPage", "PrimerPage"):
+            page: Any = self._page(page_name)
+            refresh = getattr(page, "refresh", None)
+            if callable(refresh):
+                refresh()
 
     def show_frame(self, page_class_name: str) -> None:
         """
