@@ -26,11 +26,9 @@ class TestImports:
     def test_all_page_classes_exist(self) -> None:
         from primut.gui.pages import (
             DatabankPage,
-            InputPage,
             MutationExtractorPage,
             MutationFailurePage,
             PrimerPage,
-            ProtocolPage,
             SettingsPage,
             SlicePage,
             VariantProteinPage,
@@ -38,11 +36,9 @@ class TestImports:
         )
 
         for cls in (
-            InputPage,
             DatabankPage,
             WtProteinPage,
             VariantProteinPage,
-            ProtocolPage,
             PrimerPage,
             MutationExtractorPage,
             MutationFailurePage,
@@ -50,6 +46,28 @@ class TestImports:
             SettingsPage,
         ):
             assert hasattr(cls, "__init__")
+
+    def test_retired_legacy_pages_and_modules_removed(self) -> None:
+        import importlib
+
+        import pytest
+
+        import primut.gui.pages as pages
+
+        for name in ("InputPage", "ProtocolPage", "SelectionPage"):
+            assert not hasattr(pages, name)
+        for module in (
+            "primut.gui.pages.input_page",
+            "primut.gui.pages.protocol_page",
+            "primut.gui.pages.selection_page",
+            "primut.protocol",
+        ):
+            with pytest.raises(ModuleNotFoundError):
+                importlib.import_module(module)
+        from primut.gui.app import MutagenesisApp
+
+        page_names = {name for _label, name in MutagenesisApp.NAVIGATION}
+        assert not ({"InputPage", "ProtocolPage", "SelectionPage"} & page_names)
 
     def test_labels_imports(self) -> None:
         _import_module("primut.labels")

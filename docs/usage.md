@@ -151,9 +151,10 @@ tab shows notes; the databank has a Notes column and **Add Note** for the
 selected variant). The note author comes from the `author` field in the app
 config, falling back to the OS user name.
 
-The old static **Home / task-selection page (`SelectionPage`) is no longer the
-startup page**; it stays reachable from the sidebar until later phases replace
-it.
+The retired legacy pages (**Home / `SelectionPage`**, **User Input /
+`InputPage`**, **Protocol Results / `ProtocolPage`**) have been removed from
+the sidebar; their work is done by the dashboard, the New Plan wizard, the plan
+detail page, and the CLI.
 
 **Export tab.** The Export tab of the plan detail page writes the current
 version's protocol in any combination of formats: self-contained **HTML**,
@@ -180,9 +181,9 @@ built from the plan's relational rows.
   write the export set for a plan and print the paths.
 - `check-display` — diagnose whether a display is available for the GUI.
 
-The legacy `primer`, `protocol`, and `export` subcommands and the legacy
-protocol layer (the old `InputPage`/`ProtocolPage`/`SelectionPage` pages and
-`core/build_order.py`) have been removed.
+The legacy `primer`, `protocol`, and `export` subcommands, the legacy protocol
+layer (`core/build_order.py`, `protocol.py`), and the old `InputPage`,
+`ProtocolPage`, and `SelectionPage` pages have been removed.
 
 **Settings.** The Settings page stores the note **Author** (used by
 `default_author()`, falling back to the OS user name), offers **Back up

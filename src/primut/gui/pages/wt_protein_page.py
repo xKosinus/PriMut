@@ -60,11 +60,7 @@ class WtProteinPage(ScrollableFrame):
         self._refresh()
 
     def _get_wt_dna(self) -> str:
-        """Return the WT DNA sequence (from the input page if available)."""
-        input_page = self._app._page("InputPage")
-        dna_box = getattr(input_page, "_dna_box", None)
-        if dna_box is not None:
-            return dna_box.get_content()
+        """Return the WT DNA sequence (none unless a page provides one)."""
         return ""
 
     def _refresh(self) -> None:

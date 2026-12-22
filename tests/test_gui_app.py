@@ -38,10 +38,10 @@ def test_app_creates_window(qapp, app_instance) -> None:
 
 def test_navigation_switches_pages(app_instance) -> None:
     """show_frame switches the visible page and updates the nav buttons."""
-    app_instance.show_frame("InputPage")
-    assert app_instance._current_page_name() == "InputPage"
-    app_instance.show_frame("SelectionPage")
-    assert app_instance._current_page_name() == "SelectionPage"
+    app_instance.show_frame("DatabankPage")
+    assert app_instance._current_page_name() == "DatabankPage"
+    app_instance.show_frame("PrimerPage")
+    assert app_instance._current_page_name() == "PrimerPage"
 
 
 def test_editor_page_embeds_editor_widget(app_instance, tmp_path) -> None:
@@ -106,17 +106,6 @@ def test_svg_widget_emits_clicked(qapp) -> None:
     assert fired == [True]
 
 
-def test_selection_diagrams_are_module_selectors(app_instance) -> None:
-    """The selection page exposes three clickable diagram module selectors."""
-    from primut.gui.pages.selection_page import SelectionPage
-    from primut.gui.widgets import SvgImageWidget
-
-    page = app_instance._page("SelectionPage")
-    assert isinstance(page, SelectionPage)
-    diagrams = page.findChildren(SvgImageWidget)
-    assert len(diagrams) == 3
-
-
 def test_wrapping_label_height_tracks_width(qapp) -> None:
     """A WrappingLabel reports a taller hint at a narrower width (no clipping)."""
     from primut.gui.widgets import WrappingLabel
@@ -157,59 +146,6 @@ def test_slice_page_uses_horizontal_tm_sliders(app_instance, qapp) -> None:
     page._tm_min_slider.setValue(75)
     qapp.processEvents()
     assert page._tm_min_slider.value() <= page._tm_max_slider.value()
-
-
-def test_input_page_has_sequence_source_widgets(app_instance) -> None:
-    """The User Input page exposes upload, PDB, and UniProt sequence sources."""
-    from primut.gui.pages.input_page import InputPage
-
-    page = app_instance._page("InputPage")
-    assert isinstance(page, InputPage)
-    # The DNA box plus the new source widgets exist.
-    assert page._dna_box is not None
-    assert page._pdb_edit.text() == ""
-    assert page._uniprot_edit.text() == ""
-    # The upload and fetch buttons are present and enabled.
-    from PySide6.QtWidgets import QPushButton
-
-    buttons = [b.text() for b in page.findChildren(QPushButton)]
-    assert "Upload Sequence" in buttons
-    assert "Fetch" in buttons
-
-
-def test_input_page_apply_sequence_keeps_dna_and_shows_protein(app_instance, qapp) -> None:
-    """Applying a nucleotide sequence keeps the DNA but reports the protein."""
-    from primut.gui.pages.input_page import InputPage
-
-    page = app_instance._page("InputPage")
-    assert isinstance(page, InputPage)
-    page._apply_sequence(">wt\nATG AAA \nAGC TCT\nACG AGT", source="test")
-    qapp.processEvents()
-    # The DNA is kept (the workflow needs it) and the status shows the protein.
-    assert "ATG" in page._dna_box.get_content()
-    assert "protein" in page._status_label.text().lower()
-
-
-def test_input_page_apply_sequence_keeps_protein(app_instance, qapp) -> None:
-    """Applying a protein sequence stores it as-is."""
-    from primut.gui.pages.input_page import InputPage
-
-    page = app_instance._page("InputPage")
-    assert isinstance(page, InputPage)
-    page._apply_sequence("MKTLPVWY", source="test")
-    qapp.processEvents()
-    assert page._dna_box.get_content() == "MKTLPVWY"
-
-
-def test_input_page_fetch_requires_an_id(app_instance, qapp) -> None:
-    """Fetching with no PDB / UniProt id set shows a hint, not an error."""
-    from primut.gui.pages.input_page import InputPage
-
-    page = app_instance._page("InputPage")
-    assert isinstance(page, InputPage)
-    page._fetch_sequence()
-    qapp.processEvents()
-    assert "Enter" in page._status_label.text() or "PDB" in page._status_label.text()
 
 
 def test_settings_page_has_translation_table_combo(app_instance) -> None:
@@ -362,42 +298,3 @@ def test_sequence_view_hover_tooltip(qapp) -> None:
     view.mouseMoveEvent(ev)
     assert "position 1" in view.toolTip()
     assert "Met" in view.toolTip()
-
-
-def test_input_page_sequence_view_shows_on_load(app_instance, qapp) -> None:
-    """The sequence view is hidden until a sequence is loaded, then shown."""
-    from primut.gui.pages.input_page import InputPage
-
-    page = app_instance._page("InputPage")
-    assert isinstance(page, InputPage)
-    assert not page._sequence_view.isVisibleTo(page)
-    page._apply_sequence("MKTLPVWY", source="test")
-    qapp.processEvents()
-    # The widget is now visible to the page and holds the sequence.
-    assert page._sequence_view.isVisibleTo(page)
-    assert page._sequence_view.sequence() == "MKTLPVWY"
-
-
-def test_input_page_dna_loads_protein_into_view(app_instance, qapp) -> None:
-    """Loading DNA translates it and shows the protein in the sequence view."""
-    from primut.gui.pages.input_page import InputPage
-
-    page = app_instance._page("InputPage")
-    assert isinstance(page, InputPage)
-    page._apply_sequence("ATGAAAAGCTCTACGAGT", source="dna-test")
-    qapp.processEvents()
-    assert page._sequence_view._is_protein
-    assert page._sequence_view.sequence().startswith("MKS")
-
-
-def test_input_page_mutation_added_to_box(app_instance, qapp) -> None:
-    """A mutation picked in the sequence view is appended to the mutations box."""
-    from primut.gui.pages.input_page import InputPage
-
-    page = app_instance._page("InputPage")
-    assert isinstance(page, InputPage)
-    page._apply_sequence("MKTLPVWY", source="test")
-    qapp.processEvents()
-    page._on_mutation_selected("M1K")
-    qapp.processEvents()
-    assert "M1K" in page._mutations_box.get_content()

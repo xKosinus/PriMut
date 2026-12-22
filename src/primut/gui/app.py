@@ -45,12 +45,9 @@ class MutagenesisApp(QMainWindow):
     NAVIGATION: tuple[tuple[str, str], ...] = (
         ("Dashboard", "DashboardPage"),
         ("Plan", "PlanDetailPage"),
-        ("Home", "SelectionPage"),
-        ("User Input", "InputPage"),
         ("Variant Databank", "DatabankPage"),
         ("Wildtype Protein", "WtProteinPage"),
         ("Variant Proteins", "VariantProteinPage"),
-        ("Protocol Results", "ProtocolPage"),
         ("Primer", "PrimerPage"),
         ("Mutation Extractor", "MutationExtractorPage"),
         ("Mutation Eraser", "MutationFailurePage"),
@@ -215,7 +212,7 @@ class MutagenesisApp(QMainWindow):
         """
         Show the given page by its class name.
 
-        :param page_class_name: the page class name (e.g. ``"InputPage"``).
+        :param page_class_name: the page class name (e.g. ``"DashboardPage"``).
         """
         self._stack.setCurrentIndex(self._page_index(page_class_name))
         for name, button in self._nav_buttons.items():
@@ -347,7 +344,7 @@ class MutagenesisApp(QMainWindow):
         """
         Return the page widget for a page class name.
 
-        :param page_class_name: the page class name (e.g. ``"InputPage"``).
+        :param page_class_name: the page class name (e.g. ``"DashboardPage"``).
         :return: the page widget.
         :raises ValueError: if the page is not found.
         """
