@@ -154,9 +154,9 @@ def test_lifecycle_buttons_change_status(app_instance, qapp) -> None:
     page._activate_button.click()
     refreshed = plan_io.get_plan(app_instance.engine, plan.id)
     assert refreshed is not None and refreshed.status == "active"
-    # Record outcome is live for the active plan; Branch/Amend remain placeholders.
+    # Record outcome and Branch are live; Amend needs a failed/partial step.
     assert page._record_outcome_button.isEnabled() is True
-    assert page._branch_button.isEnabled() is False
+    assert page._branch_button.isEnabled() is True
     assert page._amend_button.isEnabled() is False
 
 

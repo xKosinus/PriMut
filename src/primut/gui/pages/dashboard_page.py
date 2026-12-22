@@ -171,6 +171,11 @@ class DashboardPage(ScrollableFrame):
                     )
                 else:
                     subtitle = f"{plan.status}  ·  {achieved}/{total} steps"
+                if plan.parent_plan_id is not None:
+                    parent = plan_io.get_plan(self._app.engine, plan.parent_plan_id)
+                    if parent is not None:
+                        subtitle += f"  ·  branch of {parent.name}"
+                self._rows[-1]["subtitle"] = subtitle
                 self._cards_layout.addWidget(
                     self._build_card(
                         plan.name,

@@ -61,6 +61,7 @@ class PlanDetailPage(ScrollableFrame):
         self._replan_dialog: Any = None
         self._outcome_dialog: Any = None
         self._amend_dialog: Any = None
+        self._branch_dialog: Any = None
         self._round_step_ids: list[int] = []
         self._failed_nodes: dict[str, int] = {}
         self._selected_node_id: str | None = None
@@ -126,7 +127,7 @@ class PlanDetailPage(ScrollableFrame):
         self._record_outcome_button.clicked.connect(self._on_record_outcome_clicked)
         self._branch_button = QPushButton("Branch…", self._overview_tab)
         self._branch_button.setEnabled(False)
-        self._branch_button.setToolTip("Available in a later task")
+        self._branch_button.clicked.connect(self._on_branch_clicked)
         self._amend_button = QPushButton("Amend…", self._overview_tab)
         self._amend_button.setEnabled(False)
         self._amend_button.clicked.connect(self._on_amend_clicked)
@@ -149,10 +150,17 @@ class PlanDetailPage(ScrollableFrame):
         self._amend_node_button = QPushButton("Amend from here", self._graph_tab)
         self._amend_node_button.setEnabled(False)
         self._amend_node_button.clicked.connect(self._on_amend_node_clicked)
+        self._branch_node_button = QPushButton("Branch from here", self._graph_tab)
+        self._branch_node_button.setEnabled(False)
+        self._branch_node_button.clicked.connect(self._on_branch_node_clicked)
         graph_layout.addWidget(self._graph_placeholder)
         graph_layout.addWidget(self.graph_widget, stretch=1)
         graph_layout.addWidget(self._node_details)
-        graph_layout.addWidget(self._amend_node_button)
+        node_actions = QHBoxLayout()
+        node_actions.addWidget(self._amend_node_button)
+        node_actions.addWidget(self._branch_node_button)
+        node_actions.addStretch(1)
+        graph_layout.addLayout(node_actions)
         self._tabs.addTab(self._graph_tab, "Graph")
 
         # Rounds tab
@@ -245,6 +253,7 @@ class PlanDetailPage(ScrollableFrame):
             self._amend_button,
             self._branch_button,
             self._amend_node_button,
+            self._branch_node_button,
         ):
             button.setEnabled(False)
         self._failed_nodes = {}
@@ -339,6 +348,8 @@ class PlanDetailPage(ScrollableFrame):
                     self._failed_nodes[variant_key(list(child_mutations))] = failed_step.id
         self._amend_button.setEnabled(plan.status in ("active", "paused") and bool(self._failed_nodes))
         self._amend_node_button.setEnabled(False)
+        self._branch_button.setEnabled(True)
+        self._branch_node_button.setEnabled(False)
 
         # Rounds tab
         if graph is not None:
@@ -458,6 +469,26 @@ class PlanDetailPage(ScrollableFrame):
         if node_id is not None and node_id in self._failed_nodes:
             self._open_amend_dialog(self._failed_nodes[node_id])
 
+    def _open_branch_dialog(self, fork_variant_key: str | None = None) -> None:
+        """Open the branch dialog (optionally preselected on a fork node) and reload on accept."""
+        if self._plan_id is None:
+            return
+        from primut.gui.dialogs import BranchDialog
+
+        dialog = BranchDialog(self._app, self._plan_id, fork_variant_key=fork_variant_key, parent=self)
+        self._branch_dialog = dialog
+        dialog.accepted.connect(lambda: self.show_plan(self._plan_id) if self._plan_id is not None else None)
+        dialog.show()
+
+    def _on_branch_clicked(self) -> None:
+        """Open the branch dialog for the current plan."""
+        self._open_branch_dialog()
+
+    def _on_branch_node_clicked(self) -> None:
+        """Open the branch dialog preselected on the selected graph node."""
+        node_id = self._selected_node_id or self.selected_node()
+        self._open_branch_dialog(node_id)
+
     def _on_record_outcome_clicked(self) -> None:
         """Open the outcome dialog for the first step needing an outcome."""
         if self._plan_id is None:
@@ -489,6 +520,7 @@ class PlanDetailPage(ScrollableFrame):
             f"{node.label}\nMutations: {mutations}\nRound: {node.round_number}\nStatus: {node.status}"
         )
         self._amend_node_button.setEnabled(node.node_id in self._failed_nodes)
+        self._branch_node_button.setEnabled(True)
 
     def _set_status(self, status: str) -> None:
         """Change the plan's lifecycle status and reload."""

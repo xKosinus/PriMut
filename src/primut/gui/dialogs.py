@@ -762,3 +762,301 @@ class AmendDialog(QDialog):
             return None
         self.accept()
         return version, amendment
+
+
+class BranchDialog(QDialog):
+    """Branch a new plan from a fork construct with new targets."""
+
+    def __init__(self, app: Any, plan_id: int, fork_variant_key: str | None = None, parent: Any = None) -> None:
+        """Load the parent plan, fork options, target table, and review preview."""
+        super().__init__(parent)
+        self._app = app
+        self._plan_id = plan_id
+        self._graph: Any = None
+        self._plan: Any = None
+        self._plasmid: Any = None
+        self._cds: Any = None
+        self._settings: Any = None
+        self._mode: Any = None
+        self._label_prefix = ""
+        self._excluded_reuse: tuple[str, ...] = ()
+        self._max_primer_groups = 1
+        self._available: tuple[Any, ...] = ()
+        self._parent_targets: list[Any] = []
+        self.setWindowTitle("Branch plan")
+        self.resize(960, 680)
+        from primut.gui.pages.review_widget import ReviewWidget
+        from primut.gui.pages.target_table import TargetTableWidget
+
+        self._fork_combo = QComboBox(self)
+        self._name_edit = QLineEdit(self)
+        self.target_table = TargetTableWidget(self)
+        self._use_parent_button = QPushButton("Use parent targets", self)
+        self._use_parent_button.clicked.connect(self._use_parent_targets)
+        self.review = ReviewWidget(self, palette=getattr(app, "active_palette", None))
+        self._error_label = QLabel(self)
+        self._error_label.setStyleSheet("color: crimson;")
+        self._error_label.setWordWrap(True)
+        self._replan_button = QPushButton("Preview", self)
+        self._replan_button.clicked.connect(self._on_replan_clicked)
+        form = QFormLayout()
+        form.addRow("Fork construct", self._fork_combo)
+        form.addRow("Plan name", self._name_edit)
+        layout = QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addWidget(self.target_table)
+        row = QHBoxLayout()
+        row.addWidget(self._use_parent_button)
+        row.addStretch(1)
+        row.addWidget(self._replan_button)
+        layout.addLayout(row)
+        layout.addWidget(self._error_label)
+        layout.addWidget(self.review, stretch=1)
+        buttons = QDialogButtonBox(self)
+        save_button = buttons.addButton("Branch", QDialogButtonBox.ButtonRole.AcceptRole)
+        buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
+        save_button.clicked.connect(self._on_save_clicked)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self._load()
+        self._preselect(fork_variant_key)
+        self._fork_combo.currentIndexChanged.connect(self._on_replan_clicked)
+        self.target_table.targetsChanged.connect(self._on_replan_clicked)
+
+    def _load(self) -> None:
+        """Load the plan inputs, fork options, and parent targets."""
+        import json
+
+        from sqlmodel import select
+
+        from primut.core.mutation import variant_key
+        from primut.io import plan_io, plasmid_io, variant_io
+        from primut.io.db import get_session
+        from primut.io.models import Variant
+        from primut.planning.model import CDSRef, PlasmidRef, PrimerSettings, TargetVariant
+        from primut.protocol_model import ProtocolMode
+
+        engine = self._app.engine
+        plan = plan_io.get_plan(engine, self._plan_id)
+        if plan is None:
+            return
+        self._plan = plan
+        plasmid = plasmid_io.get_plasmid(engine, plan.base_plasmid_id)
+        cds_rows = plasmid_io.list_cds(engine, plan.base_plasmid_id)
+        cds_row = next((row for row in cds_rows if row.id == plan.target_cds_id), None)
+        if plasmid is None or cds_row is None:
+            return
+        self._plasmid = PlasmidRef(
+            key="",
+            name=plasmid.name,
+            sequence=plasmid.sequence,
+            topology=plasmid.topology,
+            plasmid_id=plasmid.id,
+            sequence_hash=plasmid.sequence_hash,
+        )
+        self._cds = CDSRef(
+            name=cds_row.name, start=cds_row.start, end=cds_row.end, strand=cds_row.strand, cds_id=cds_row.id
+        )
+        self._name_edit.setText(f"{plan.name} branch")
+        targets: list[TargetVariant] = []
+        for row in plan_io.list_targets(engine, self._plan_id):
+            variant = variant_io.get_variant_by_id(engine, row.variant_id)
+            if variant is None:
+                continue
+            mutations = tuple(m.strip() for m in variant.mutations.split(",") if m.strip())
+            targets.append(TargetVariant(label=variant.label, mutations=mutations))
+        self._parent_targets = targets
+        stored = json.loads(plan.settings_json or "{}")
+        self._settings = PrimerSettings.from_dict(stored.get("primer_settings", {}))
+        mode_value = stored.get("mode", "standard")
+        try:
+            self._mode = ProtocolMode(mode_value)
+        except ValueError:
+            self._mode = ProtocolMode.STANDARD
+        self._label_prefix = str(stored.get("label_prefix", ""))
+        self._excluded_reuse = tuple(str(x) for x in stored.get("excluded_reuse", []))
+        self._max_primer_groups = int(stored.get("max_primer_groups_per_step", 1))
+        self._available = tuple(
+            plan_io.list_available_constructs(engine, base_plasmid_id=plan.base_plasmid_id, cds_id=plan.target_cds_id)
+        )
+        self._fork_combo.blockSignals(True)
+        self._fork_combo.clear()
+        self._fork_combo.addItem("Base plasmid (WT)", None)
+        with get_session(engine) as session:
+            rows = list(
+                session.exec(
+                    select(Variant).where(
+                        (Variant.plasmid_id == plan.base_plasmid_id) | (Variant.cds_id == plan.target_cds_id)
+                    )
+                ).all()
+            )
+        rows.sort(key=lambda variant: variant.id or 0)
+        for variant in rows:
+            if not (variant.status in ("achieved", "salvage") or variant.verification != "none"):
+                continue
+            mutations = tuple(m.strip() for m in (variant.mutations or "").split(",") if m.strip())
+            key = variant_key(list(mutations)) if mutations else ""
+            label = f"{variant.label} ({', '.join(mutations) or 'WT'})"
+            self._fork_combo.addItem(label, variant.id)
+            self._fork_combo.setItemData(self._fork_combo.count() - 1, key, Qt.ItemDataRole.UserRole + 1)
+        self._fork_combo.blockSignals(False)
+
+    def _preselect(self, fork_variant_key: str | None) -> None:
+        """Preselect the fork matching ``fork_variant_key`` if present."""
+        if not fork_variant_key:
+            return
+        for index in range(self._fork_combo.count()):
+            key = self._fork_combo.itemData(index, Qt.ItemDataRole.UserRole + 1)
+            if key == fork_variant_key:
+                self._fork_combo.setCurrentIndex(index)
+                return
+
+    def fork_options(self) -> list[str]:
+        """Return the fork combo labels."""
+        return [self._fork_combo.itemText(i) for i in range(self._fork_combo.count())]
+
+    def selected_fork_id(self) -> int | None:
+        """Return the selected fork variant id (``None`` for the base plasmid)."""
+        data = self._fork_combo.currentData()
+        return int(data) if isinstance(data, int) else None
+
+    def name(self) -> str:
+        """Return the new plan name."""
+        text = self._name_edit.text().strip()
+        if text:
+            return text
+        return f"{self._plan.name} branch" if self._plan is not None else "branch"
+
+    def graph(self) -> Any:
+        """Return the previewed branch graph (``None`` before a successful preview)."""
+        return self._graph
+
+    def _use_parent_targets(self) -> None:
+        """Copy the parent plan's targets into the target table."""
+        self.target_table.set_targets(list(self._parent_targets))
+
+    def _fork_ref(self) -> Any:
+        """Return the planning VariantRef for the selected fork (or the WT root)."""
+        from primut.core.mutation import variant_key
+        from primut.io import variant_io
+        from primut.planning.model import VariantRef
+
+        fork_id = self.selected_fork_id()
+        if fork_id is None:
+            return VariantRef("", "WT", (), "achieved", "root")
+        variant = variant_io.get_variant_by_id(self._app.engine, fork_id)
+        if variant is None:
+            return VariantRef("", "WT", (), "achieved", "root")
+        mutations = tuple(m.strip() for m in (variant.mutations or "").split(",") if m.strip())
+        return VariantRef(
+            key=variant_key(list(mutations)) if mutations else "",
+            label=variant.label,
+            mutations=mutations,
+            status=variant.status,
+            source="databank",
+        )
+
+    def _build_graph(self) -> Any:
+        """Run the pure branch algorithm from the current dialog state."""
+        from primut.planning.branch import BranchInput, branch
+
+        if self._plasmid is None or self._cds is None:
+            msg = "parent plan has no plasmid or CDS"
+            raise ValueError(msg)
+        inp = BranchInput(
+            plasmid=self._plasmid,
+            cds=self._cds,
+            fork=self._fork_ref(),
+            targets=tuple(self.target_table.targets()),
+            available=self._available,
+            settings=self._settings,
+            max_primer_groups_per_step=self._max_primer_groups,
+            mode=self._mode,
+            label_prefix=self._label_prefix,
+        )
+        return branch(inp)
+
+    def _on_replan_clicked(self) -> None:
+        """Re-run the branch preview."""
+        self.replan()
+
+    def replan(self) -> Any:
+        """Validate targets and preview the branch graph."""
+        from primut.planning.model import PrimerSettings
+
+        if self._plasmid is None or self._cds is None:
+            self._graph = None
+            return None
+        self.review.set_plan_inputs(
+            self._plasmid,
+            self._cds,
+            self.target_table.targets(),
+            self._available,
+            self._settings or PrimerSettings(),
+            self._mode,
+            self._label_prefix,
+            self._excluded_reuse,
+            root=self._fork_ref(),
+        )
+        graph = self.review.replan()
+        if graph is None:
+            self._graph = None
+            self._error_label.setText(self.review._error_label.text())
+            return None
+        self._error_label.setText("")
+        self._graph = graph
+        return graph
+
+    def _on_save_clicked(self) -> None:
+        """Save the branch via the Branch button."""
+        self.save()
+
+    def save(self) -> Any:
+        """Create the branch plan and close, or show an error and return ``None``."""
+        import json
+
+        from primut.io import plan_io
+
+        if self._plan is None:
+            return None
+        try:
+            graph = self._build_graph()
+        except ValueError as error:
+            self._error_label.setText(str(error))
+            return None
+        self.review.set_plan_inputs(
+            self._plasmid,
+            self._cds,
+            self.target_table.targets(),
+            self._available,
+            self._settings,
+            self._mode,
+            self._label_prefix,
+            self._excluded_reuse,
+            root=self._fork_ref(),
+        )
+        self.review.replan()
+        settings = {
+            "max_primer_groups_per_step": self._max_primer_groups,
+            "mode": self._mode.value if hasattr(self._mode, "value") else str(self._mode),
+            "label_prefix": self._label_prefix,
+            "primer_settings": (self._settings.to_dict() if self._settings is not None else {}),
+            "excluded_reuse": list(self._excluded_reuse),
+        }
+        try:
+            plan = plan_io.create_branch_plan(
+                self._app.engine,
+                parent_plan_id=self._plan_id,
+                fork_variant_id=self.selected_fork_id(),
+                name=self.name(),
+                graph=graph,
+                settings_json=json.dumps(settings),
+                description=self._plan.description or "",
+                plan_note=self.review.plan_note(),
+            )
+        except ValueError as error:
+            self._error_label.setText(str(error))
+            return None
+        self._graph = graph
+        self.accept()
+        return plan
