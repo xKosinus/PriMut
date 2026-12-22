@@ -127,7 +127,7 @@ def _validate_one_group(
         msg = f"mutation conflict in target {target_label!r}: position {first} has more than one mutation"
         raise ValueError(msg)
     plan_mutations: list[PlanMutation] = []
-    translated = list(protein)
+    last_codon = len(protein)
     for mutation in sorted(group, key=lambda m: m[1]):
         _original, position, new_aa = mutation
         codon_index = position - 1
@@ -144,7 +144,15 @@ def _validate_one_group(
             mutant_codon = override
         else:
             mutant_codon = "TAA" if new_aa == "*" else best_codon(new_aa, wt_codon)
-        translated[codon_index] = GENETIC_CODE.get(mutant_codon, "X")
+        # Only stops *introduced* by a mutation are premature; stops already present
+        # in the wild-type translation (e.g. from wide CDS bounds) are not flagged.
+        if (
+            GENETIC_CODE.get(mutant_codon, "X") == "*"
+            and GENETIC_CODE.get(wt_codon, "X") != "*"
+            and position != last_codon
+        ):
+            msg = f"mutation in target {target_label!r} introduces a premature stop codon"
+            raise ValueError(msg)
         plan_mutations.append(
             PlanMutation(
                 mutation=mutation_to_string(mutation),
@@ -155,9 +163,6 @@ def _validate_one_group(
                 resulting_codon=mutant_codon,
             )
         )
-    if "*" in translated[:-1]:
-        msg = f"mutation in target {target_label!r} introduces a premature stop codon"
-        raise ValueError(msg)
     return plan_mutations
 
 

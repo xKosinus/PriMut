@@ -119,3 +119,32 @@ def test_validate_targets_rejects_bad_codon_override() -> None:
 
     with pytest.raises(ValueError, match="override"):
         validate_targets([TargetVariant("", ("K2N",), codon_overrides={2: "TTT"})], _plasmid(), _cds())
+
+
+def test_validate_targets_does_not_flag_existing_stops() -> None:
+    # A wild-type translation that already contains an internal stop (e.g. a wide
+    # CDS window across a terminator) must not make every point mutation trigger
+    # the "introduces a premature stop codon" error.
+    from primut.io.plasmid_io import sequence_hash
+    from primut.planning.model import CDSRef, PlasmidRef, TargetVariant
+    from primut.planning.mutations import validate_targets
+
+    seq = "ATGAAATAAAAATAG"  # M K * K *  -> internal stop at codon 3, K at codon 4
+    plasmid = PlasmidRef("p", "pET", seq, "linear", 1, sequence_hash(seq))
+    cds = CDSRef("gfp", 0, len(seq), 1, 2)
+    targets, mutations, warnings = validate_targets([TargetVariant("", ("K4N",))], plasmid, cds)
+    assert mutations and mutations[0].mutation == "K4N"
+
+
+def test_validate_targets_still_rejects_internal_stop_mutation() -> None:
+    import pytest
+
+    from primut.io.plasmid_io import sequence_hash
+    from primut.planning.model import CDSRef, PlasmidRef, TargetVariant
+    from primut.planning.mutations import validate_targets
+
+    seq = "AGCTAGCTAGCTAGCTAGCTAGCTAGCTAG" + "ATGAAACTTATGCGAGTTGAGAGCTAA" + "AGCTAGCTAGCTAGCTAGCTAGCTAGCTAG"
+    plasmid = PlasmidRef("p", "pET", seq, "linear", 1, sequence_hash(seq))
+    cds = CDSRef("gfp", 30, 57, 1, 2)
+    with pytest.raises(ValueError, match="stop"):
+        validate_targets([TargetVariant("", ("K2*",))], plasmid, cds)
