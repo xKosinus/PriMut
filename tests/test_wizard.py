@@ -444,3 +444,69 @@ def test_wizard_next_on_last_step_invalid_targets_shows_feedback(app_instance, q
     wizard._next.click()
     assert plan_io.list_plans(app_instance.engine) == []
     assert wizard.feedback_text()
+
+
+# ------------------------------------------- GenBank upload + editor CDS pick
+
+
+def _write_genbank_with_cds(path, name: str = "pET-GFP", cds_name: str = "gfp") -> None:
+    from Bio import SeqIO
+    from Bio.Seq import Seq
+    from Bio.SeqFeature import FeatureLocation, SeqFeature
+    from Bio.SeqRecord import SeqRecord
+
+    flank = "AGCTAGCTAGCTAGCTAGCTAGCTAGCTAG"
+    cds = "ATGAAACTTATGCGAGTTGAGAGCTAA"
+    record = SeqRecord(
+        Seq(flank + cds + flank),
+        id=name,
+        name=name,
+        description="test",
+        features=[
+            SeqFeature(FeatureLocation(30, 57), type="CDS", qualifiers={"label": cds_name}),
+            SeqFeature(FeatureLocation(5, 15), type="misc_feature", qualifiers={"label": "ori"}),
+        ],
+        annotations={"molecule_type": "DNA", "topology": "circular"},
+    )
+    SeqIO.write(record, str(path), "genbank")
+
+
+def test_wizard_genbank_upload_fills_sequence_and_preselects_cds(
+    app_instance, qapp: QApplication, monkeypatch, tmp_path
+) -> None:
+    from PySide6.QtWidgets import QFileDialog
+
+    gb = tmp_path / "p.gb"
+    _write_genbank_with_cds(gb)
+    wizard = _wizard(app_instance)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_a, **_k: (str(gb), ""))
+    wizard.base_sequence_step._gb_button.click()
+    assert wizard.base_sequence_step.plasmid_name() == "pET-GFP"
+    assert len(wizard.base_sequence_step.sequence()) == 87
+    wizard._next.click()
+    assert wizard.current_step == 1
+    assert wizard.plasmid_step.cds_name() == "gfp"
+    assert (wizard.plasmid_step.start(), wizard.plasmid_step.end()) == (30, 57)
+    assert wizard.plasmid_step.topology() == "circular"
+    assert wizard.plasmid_step._editor.document() is not None
+
+
+def test_wizard_step2_click_gene_in_editor_selects_cds(app_instance, qapp: QApplication, monkeypatch, tmp_path) -> None:
+    from primut_plasmid_editor.model.annotations import Annotation
+    from PySide6.QtWidgets import QFileDialog
+
+    gb = tmp_path / "p.gb"
+    _write_genbank_with_cds(gb)
+    wizard = _wizard(app_instance)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_a, **_k: (str(gb), ""))
+    wizard.base_sequence_step._gb_button.click()
+    wizard._next.click()
+    assert wizard.current_step == 1
+    # Clicking the "ori" feature in the editor picks it as the target region.
+    wizard.plasmid_step._editor.annotationActivated.emit(
+        Annotation(id="ori", name="ori", segments=[wizard.plasmid_step._document.annotations[1].segments[0]])
+    )
+    assert wizard.plasmid_step.cds_name() == "ori"
+    assert (wizard.plasmid_step.start(), wizard.plasmid_step.end()) == (5, 15)
+    wizard._next.click()
+    assert wizard.current_step == 2

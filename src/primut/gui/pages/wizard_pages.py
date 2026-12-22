@@ -9,8 +9,9 @@ wizard persists everything on Finish.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
@@ -69,11 +70,15 @@ def _sequence_error(text: str) -> str:
 
 
 class BaseSequenceStep(WizardStep):
-    """Collects the plan name, plasmid name, and base sequence."""
+    """Collects the plan name, plasmid name, and base sequence (raw sequence, FASTA, or GenBank)."""
+
+    documentLoaded = Signal(object)
+    """Emitted with the editor :class:`PlasmidDocument` when a GenBank plasmid file is loaded."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         """Create the base-sequence step."""
         super().__init__(parent)
+        self._document: Any = None
         self._plasmid_name = QLineEdit(self)
         self._plasmid_name.setPlaceholderText("e.g. pET28a-GFP")
         self._sequence = QPlainTextEdit(self)
@@ -97,11 +102,51 @@ class BaseSequenceStep(WizardStep):
         self._fasta_button.setAccessibleName("Load FASTA file")
         self._fasta_button.clicked.connect(self._load_fasta_file)
         button_row.addWidget(self._fasta_button)
+        self._gb_button = QPushButton("Load GenBank plasmid…", self)
+        self._gb_button.setAccessibleName("Load GenBank plasmid")
+        self._gb_button.clicked.connect(self._load_genbank_file)
+        button_row.addWidget(self._gb_button)
         button_row.addStretch(1)
         layout.addLayout(button_row)
         self._load_status = QLabel(self)
         self._load_status.setWordWrap(True)
         layout.addWidget(self._load_status)
+
+    def _load_genbank_file(self) -> None:
+        """Pick a GenBank/editor plasmid file, load it as the base plasmid, and show load status."""
+        from primut_plasmid_editor.io import open_document
+
+        path, _selected = QFileDialog.getOpenFileName(
+            self,
+            "Load GenBank plasmid",
+            "",
+            "GenBank/editor files (*.gb *.gbk *.genbank *.fasta *.fa *.fna *.dna *.json);;All files (*)",
+        )
+        if not path:
+            return
+        try:
+            document = open_document(path)
+        except Exception as error:
+            self._load_status.setStyleSheet("color: crimson;")
+            self._load_status.setText(f"Could not load {Path(path).name}: {error}")
+            return
+        self.set_loaded_document(document)
+        self._load_status.setStyleSheet("")
+        self._load_status.setText(
+            f"Loaded {Path(path).name}: {document.name} ({len(document.sequence)} bp, {document.topology}), "
+            f"{len(document.annotations)} annotation(s)"
+        )
+
+    def set_loaded_document(self, document: Any) -> None:
+        """Set the sequence/plasmid name/topology from an editor document and notify listeners."""
+        self._document = document
+        self._plasmid_name.setText(document.name)
+        self._sequence.setPlainText(document.sequence)
+        self.documentLoaded.emit(document)
+
+    def loaded_document(self) -> Any:
+        """Return the editor document loaded from a GenBank file (or ``None``)."""
+        return self._document
 
     def _load_fasta_file(self) -> None:
         """Pick a FASTA file, fill the sequence (and plasmid name when empty), and show load status."""
@@ -121,6 +166,7 @@ class BaseSequenceStep(WizardStep):
         self._sequence.setPlainText(f">{header}\n{sequence}")
         if not self._plasmid_name.text().strip():
             self._plasmid_name.setText(header.strip())
+        self._document = None
         self._load_status.setStyleSheet("")
         self._load_status.setText(f"Loaded {Path(path).name} ({len(sequence)} bp)")
 
@@ -179,14 +225,44 @@ class PlasmidStep(WizardStep):
         layout.addLayout(form)
         self._hint = QLabel(
             "Set the target CDS coordinates as 0-based half-open start..end inside the base sequence "
-            "(the end defaults to the sequence length).",
+            "(the end defaults to the sequence length), or click a gene/CDS in the plasmid editor below.",
             self,
         )
         self._hint.setWordWrap(True)
         layout.addWidget(self._hint)
-        layout.addStretch(1)
+        from primut_plasmid_editor import PlasmidEditorWidget
+
+        self._document: Any = None
+        self._editor = PlasmidEditorWidget()
+        self._editor.setMinimumHeight(180)
+        self._editor.annotationActivated.connect(self._on_editor_annotation)
+        layout.addWidget(self._editor, stretch=1)
+        self._selection_label = QLabel("", self)
+        self._selection_label.setWordWrap(True)
+        layout.addWidget(self._selection_label)
 
         self._sequence_length = 0
+
+    def set_document(self, document: Any) -> None:
+        """Show an editor document (GenBank plasmid or sequence) and preselect its target/first CDS."""
+        self._document = document
+        self._editor.set_document(document)
+        self._sequence_length = len(document.sequence)
+        if document.cds_annotations:
+            cds = document.target_cds or document.cds_annotations[0]
+            self.set_cds(name=cds.name, start=cds.start, end=cds.end)
+            self._selection_label.setText(
+                f"Selected from GenBank: {cds.name} ({cds.start}..{cds.end}) — click another gene to change"
+            )
+        else:
+            self._selection_label.setText("No CDS annotation found: click a gene in the editor or set the coordinates.")
+
+    def _on_editor_annotation(self, annotation: Any) -> None:
+        """Use the gene/CDS annotation clicked in the editor as the target CDS."""
+        if not annotation or not annotation.segments:
+            return
+        self.set_cds(name=annotation.name, start=annotation.start, end=annotation.end)
+        self._selection_label.setText(f"Selected in editor: {annotation.name} ({annotation.start}..{annotation.end})")
 
     def set_sequence_length(self, length: int) -> None:
         """Record the base sequence length used for bounds validation."""

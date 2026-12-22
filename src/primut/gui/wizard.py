@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from PySide6.QtCore import Signal
 from PySide6.QtGui import QKeySequence, QShortcut
@@ -111,6 +111,7 @@ class NewPlanWizard(QDialog):
         (_make_shortcut(self, self.finish))
         buttons.rejected.connect(self.reject)
 
+        self.base_sequence_step.documentLoaded.connect(self._on_document_loaded)
         self.base_sequence_step._sequence.textChanged.connect(self._on_sequence_changed)
         self.base_sequence_step._plasmid_name.textChanged.connect(self._refresh)
         self.plasmid_step._cds_name.textChanged.connect(self._refresh)
@@ -219,6 +220,8 @@ class NewPlanWizard(QDialog):
         """Show step ``index`` and refresh the buttons and title."""
         index = min(max(index, 0), self.last_index)
         self._stack.setCurrentIndex(index)
+        if index == 1:
+            self._update_plasmid_editor()
         if index == 2:
             self._update_mutation_selector()
         if index == self.last_index:
@@ -239,6 +242,33 @@ class NewPlanWizard(QDialog):
         """Keep the CDS bounds in sync with the sequence length."""
         self.plasmid_step.set_sequence_length(len(self.base_sequence_step.sequence()))
         self._refresh()
+
+    def _on_document_loaded(self, document: Any) -> None:
+        """Push a GenBank plasmid document into the plasmid step and apply its topology."""
+        self.plasmid_step.set_topology(document.topology)
+        self.plasmid_step.set_document(document)
+        self._refresh()
+
+    def _update_plasmid_editor(self) -> None:
+        """Show the GenBank plasmid (or the typed sequence) in the plasmid step's editor."""
+        document = self.base_sequence_step.loaded_document()
+        if document is None:
+            sequence = self.base_sequence_step.sequence()
+            if sequence and self.base_sequence_step.is_valid():
+                from primut_plasmid_editor import PlasmidDocument
+
+                topology = cast(
+                    "Literal['circular', 'linear']",
+                    "linear" if self.plasmid_step.topology() == "linear" else "circular",
+                )
+                document = PlasmidDocument.from_sequence(
+                    self.base_sequence_step.plasmid_name(), sequence, topology=topology
+                )
+            else:
+                return
+        if self.plasmid_step._document is not document:
+            if self.plasmid_step._document is None or self.plasmid_step._document.sequence != document.sequence:
+                self.plasmid_step.set_document(document)
 
     def _update_mutation_selector(self) -> None:
         """Feed the target CDS protein into the mutations step's graphical selector."""
