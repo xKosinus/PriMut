@@ -1,0 +1,312 @@
+diff --git a/packages/primut-plasmid-editor/src/primut_plasmid_editor/view/circular.py b/packages/primut-plasmid-editor/src/primut_plasmid_editor/view/circular.py
+index c0fef24..6e5c52f 100644
+--- a/packages/primut-plasmid-editor/src/primut_plasmid_editor/view/circular.py
++++ b/packages/primut-plasmid-editor/src/primut_plasmid_editor/view/circular.py
+@@ -25,7 +25,7 @@ from primut_plasmid_editor.model.selection import Selection
+ from primut_plasmid_editor.render import arc_viewport as arc_viewport_module
+ from primut_plasmid_editor.render.annotation_colors import annotation_colour_map
+ from primut_plasmid_editor.render.arc_viewport import AngularViewport
+-from primut_plasmid_editor.render.labels import LabelRequest
++from primut_plasmid_editor.render.labels import LabelRequest, layout_labels
+ from primut_plasmid_editor.render.layout import (
+     CircularGeometry,
+     widened_radius,
+@@ -522,6 +522,9 @@ class CircularMapView(QWidget):
+ 
+     def _paint_labels(self, painter: QPainter, theme: EditorTheme) -> None:
+         """Draw annotation names outside the ring with leader lines, dropping off-widget labels."""
++        if self._arc_viewport.is_fit:
++            self._paint_fitted_labels(painter, theme)
++            return
+         requests = self.label_requests()
+         if not requests:
+             return
+@@ -539,6 +542,44 @@ class CircularMapView(QWidget):
+             painter.drawLine(QPointF(request.anchor_x, request.anchor_y), QPointF(line_end_x, y + 7))
+             painter.drawText(QRectF(x, y, label_width, 14), _ALIGN_LEFT_CENTER, request.text)
+ 
++    def _paint_fitted_labels(self, painter: QPainter, theme: EditorTheme) -> None:
++        """Name every annotation on the fitted map, skipping labels that would collide."""
++        document = self._document
++        if document is None or not document.sequence:
++            return
++        geometry = self._geometry()
++        length = len(document.sequence)
++        requests = []
++        for annotation in document.annotations:
++            first = annotation.segments[0]
++            point = geometry.point_for((first.start + first.end) / 2, length, geometry.radius + 34.0)
++            if point is not None:
++                requests.append(LabelRequest(annotation.name, point[0], point[1], priority=-annotation.length))
++        metrics = self.fontMetrics()
++        advance = max(metrics.averageCharWidth(), 1) + 1
++        # Labels on the left half grow leftwards, away from the ring.
++        shifted = [
++            r
++            if r.anchor_x >= geometry.center_x
++            else LabelRequest(r.text, r.anchor_x - len(r.text) * advance, r.anchor_y, r.priority)
++            for r in requests
++        ]
++        placed = layout_labels(shifted, (self.width(), self.height()), float(advance))
++        for index, (x, y) in placed.items():
++            anchor = requests[index]
++            width = len(anchor.text) * advance + 4.0
++            on_right = anchor.anchor_x >= geometry.center_x
++            angle = math.atan2(anchor.anchor_x - geometry.center_x, geometry.center_y - anchor.anchor_y)
++            ring = geometry.radius + 10.0
++            painter.setPen(theme.axis)
++            painter.drawLine(
++                QPointF(geometry.center_x + ring * math.sin(angle), geometry.center_y - ring * math.cos(angle)),
++                QPointF(x if on_right else x + width, y + 7),
++            )
++            painter.setPen(theme.foreground)
++            side = Qt.AlignmentFlag.AlignLeft if on_right else Qt.AlignmentFlag.AlignRight
++            painter.drawText(QRectF(x, y, width, 14), side | Qt.AlignmentFlag.AlignVCenter, anchor.text)
++
+     def _clip_sweep(self, start_angle: float, span: float) -> list[tuple[float, float]]:
+         """Clip an arc to the drawn sweep, leaving a seam gap at the window ends."""
+         if self._arc_viewport.is_fit:
+@@ -716,7 +757,9 @@ class CircularMapView(QWidget):
+         span = selection_arc_span(selection.start, selection.end, length)
+         if start_angle is None or span <= 0:
+             return
+-        self._paint_arc(painter, geometry, start_angle, span, geometry.radius, _SELECTION_WIDTH, theme.selection, None)
++        tint = QColor(theme.selection)
++        tint.setAlpha(90)
++        self._paint_arc(painter, geometry, start_angle, span, geometry.radius, _SELECTION_WIDTH, tint, None)
+ 
+     def _paint_overlay(self, painter: QPainter, geometry: CircularGeometry, length: int, theme: EditorTheme) -> None:
+         """
+diff --git a/packages/primut-plasmid-editor/src/primut_plasmid_editor/view/sequence.py b/packages/primut-plasmid-editor/src/primut_plasmid_editor/view/sequence.py
+index 3f0fb8e..31572f4 100644
+--- a/packages/primut-plasmid-editor/src/primut_plasmid_editor/view/sequence.py
++++ b/packages/primut-plasmid-editor/src/primut_plasmid_editor/view/sequence.py
+@@ -21,18 +21,20 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+ from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QMouseEvent, QPaintDevice, QPainter, QPen
+ from PySide6.QtWidgets import QWidget
+ 
++from primut_plasmid_editor.model.annotations import Annotation
+ from primut_plasmid_editor.model.document import PlasmidDocument
+ from primut_plasmid_editor.model.overlay import EditorOverlay
+ from primut_plasmid_editor.model.selection import Selection
+ from primut_plasmid_editor.model.translation import translation_row_entries
++from primut_plasmid_editor.render.annotation_colors import annotation_colour_map
+ from primut_plasmid_editor.render.palette import EditorTheme
+ from primut_plasmid_editor.render.sequence_layout import BASES_PER_ROW_CHOICES, SequenceLayout
+ 
+ #: Number of bases drawn on each text row (the default density).
+ _BASES_PER_ROW = BASES_PER_ROW_CHOICES[0]
+ 
+-#: Left padding (pixels) before the first base letter.
+-_LEFT = 8.0
++#: Width (pixels) of the position-number gutter before the first base letter.
++_LEFT = 64.0
+ 
+ #: Top padding (pixels) above the first row.
+ _TOP = 4.0
+@@ -41,7 +43,11 @@ _TOP = 4.0
+ _ALIGN_LEFT_CENTER = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+ 
+ #: Per-kind annotation band opacity (0-255) for the full-row background bands.
+-_BAND_ALPHA: dict[str, int] = {"feature": 40, "primer": 80, "cds": 110}
++_BAND_ALPHA: dict[str, int] = {"feature": 30, "primer": 60, "cds": 40}
++
++#: Opacity (0-255) of the selection highlight, plain and annotation-coloured.
++_SELECTION_ALPHA = 64
++_HIGHLIGHT_ALPHA = 95
+ 
+ #: Opacity (0-255) of the mutation codon background highlight.
+ _MUTATION_ALPHA = 110
+@@ -81,6 +87,7 @@ class SequenceView(QWidget):
+         self._theme: EditorTheme = EditorTheme()
+         self._selection: Selection | None = None
+         self._caret: int = -1
++        self._highlight: Annotation | None = None
+         self._overlay: EditorOverlay | None = None
+         self._translation_visible: bool = False
+         self._translation_frames: list[int] = list(_DEFAULT_TRANSLATION_FRAMES)
+@@ -187,6 +194,21 @@ class SequenceView(QWidget):
+         self._selection = selection
+         self.update()
+ 
++    def set_highlight(self, annotation: Annotation | None) -> None:
++        """Tint every segment of ``annotation`` in its map colour (``None`` clears it)."""
++        self._highlight = annotation
++        self.update()
++
++    def scroll_to(self, position: int) -> None:
++        """Ask the host to scroll so the row of ``position`` sits near the top."""
++        row = max(self._layout.row_for_position(position) - 2, 0)
++        self.scrollRequested.emit(row * self._layout.row_pitch)
++
++    def _colour_for(self, annotation: Annotation, colour_map: dict[str, str | None]) -> QColor:
++        """Return the same colour the map views use for ``annotation``."""
++        colour = annotation.color or colour_map.get(annotation.name)
++        return QColor(colour) if colour else self._theme.color_for(annotation.kind)
++
+     def set_caret(self, position: int) -> None:
+         """Move the caret to ``position``, scroll it into view, and repaint."""
+         self._caret = position
+@@ -374,8 +396,9 @@ class SequenceView(QWidget):
+         first_row, last_row = self._layout.visible_rows(self._scroll_offset + clip.top(), clip.height(), length)
+ 
+         # Annotation bands behind the text.
++        colour_map = annotation_colour_map(document.annotations)
+         for annotation in document.annotations:
+-            color = QColor(annotation.color) if annotation.color else theme.color_for(annotation.kind)
++            color = self._colour_for(annotation, colour_map)
+             alpha = _BAND_ALPHA.get(annotation.kind, _BAND_ALPHA["feature"])
+             for segment in annotation.segments:
+                 self._paint_band(painter, segment.start, segment.end, alpha, color, first_row, last_row)
+@@ -384,8 +407,12 @@ class SequenceView(QWidget):
+         if self._overlay is not None:
+             self._paint_overlay(painter, metrics, length, theme, width, first_row, last_row)
+ 
+-        # Selection highlight, if any.
+-        if self._selection is not None:
++        # Clicked annotation (all segments), else the plain selection.
++        if self._highlight is not None:
++            color = self._colour_for(self._highlight, colour_map)
++            for segment in self._highlight.segments:
++                self._paint_band(painter, segment.start, segment.end, _HIGHLIGHT_ALPHA, color, first_row, last_row)
++        elif self._selection is not None:
+             self._paint_selection(painter, metrics, length, theme, first_row, last_row)
+ 
+         # CDS spans (drawn in a distinct font colour over the stronger CDS band).
+@@ -419,6 +446,12 @@ class SequenceView(QWidget):
+         row_start = row * self._bases_per_row
+         row_text = sequence[row_start : (row + 1) * self._bases_per_row]
+         advance = metrics.horizontalAdvance("A")
++        painter.setPen(theme.axis)
++        painter.drawText(
++            QRectF(0, row_top, _LEFT - 10, self.ROW_HEIGHT),
++            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
++            str(row_start + 1),
++        )
+         spans = cds_spans or []
+         if spans:
+             cursor = 0
+@@ -568,7 +601,7 @@ class SequenceView(QWidget):
+             return
+         start, end = selection.normalized(length=length, circular=False)
+         highlight = QColor(theme.selection)
+-        highlight.setAlpha(64)
++        highlight.setAlpha(_SELECTION_ALPHA)
+         last = math.ceil(end / self._bases_per_row)
+         if last_row is not None:
+             last = min(last, last_row)
+diff --git a/packages/primut-plasmid-editor/src/primut_plasmid_editor/widgets/editor.py b/packages/primut-plasmid-editor/src/primut_plasmid_editor/widgets/editor.py
+index 05844d0..9a266a9 100644
+--- a/packages/primut-plasmid-editor/src/primut_plasmid_editor/widgets/editor.py
++++ b/packages/primut-plasmid-editor/src/primut_plasmid_editor/widgets/editor.py
+@@ -108,6 +108,8 @@ class PlasmidEditorWidget(QWidget):
+         self._stack: UndoStack | None = None
+         self._theme: EditorTheme = EditorTheme()
+         self._selection: Selection | None = None
++        self._highlight_id: str | None = None
++        self._pending_scroll: int | None = None
+         self._overlay: EditorOverlay | None = None
+         self._read_only = False
+         self._path: Path | None = None
+@@ -287,6 +289,7 @@ class PlasmidEditorWidget(QWidget):
+         """Move the selection and caret to the zero-length selection at ``position``."""
+         length = len(self._document.sequence) if self._document is not None else 0
+         position = min(max(position, 0), length)
++        self._highlight_id = None
+         self._selection = Selection(position, position)
+         self._refresh_views()
+         self._refresh_status()
+@@ -309,6 +312,7 @@ class PlasmidEditorWidget(QWidget):
+         # read as a full-length selection).
+         if min(start, end) > length or max(start, end) < 0:
+             clamped_start = clamped_end
++        self._highlight_id = None
+         self._selection = Selection(clamped_start, clamped_end)
+         self._refresh_views()
+         self._refresh_status()
+@@ -645,6 +649,7 @@ class PlasmidEditorWidget(QWidget):
+ 
+     def _on_view_selection(self, selection: Selection) -> None:
+         """Forward a view selection change and mirror it into all views."""
++        self._highlight_id = None
+         self._selection = selection
+         self._refresh_views()
+         self._refresh_status()
+@@ -725,6 +730,7 @@ class PlasmidEditorWidget(QWidget):
+ 
+     def clear_selection(self) -> None:
+         """Clear the current selection in every view."""
++        self._highlight_id = None
+         self._selection = None
+         self._refresh_views()
+         self._refresh_status()
+@@ -788,14 +794,30 @@ class PlasmidEditorWidget(QWidget):
+         )
+         if self._tabs.currentIndex() == 2:
+             QTimer.singleShot(0, self._refresh_sequence_viewport)
++            QTimer.singleShot(0, self._apply_pending_scroll)
+ 
+     def _refresh_sequence_viewport(self) -> None:
+         """Tell the sequence view how tall its visible window is (for caret scrolling)."""
+         self._sequence_view.set_viewport_height(self._sequence_scroll.viewport().height())
+ 
++    def _apply_pending_scroll(self) -> None:
++        """Scroll the sequence view to the last clicked annotation, once."""
++        if self._pending_scroll is None:
++            return
++        self._sequence_view.scroll_to(self._pending_scroll)
++        self._pending_scroll = None
++
+     def _on_annotation_activated(self, annotation: Annotation) -> None:
+-        """Show the activated annotation in the inspector and relay the signal."""
++        """Select the clicked annotation's bases, show it in the inspector, and relay the signal."""
++        first = annotation.segments[0]
++        self.select_range(first.start, first.end)
++        self._highlight_id = annotation.id
++        self._refresh_views()
+         self._inspector.set_annotation(annotation)
++        # Scroll now if the sequence is visible, otherwise when its tab opens.
++        self._pending_scroll = first.start
++        if self._tabs.currentWidget() is self._sequence_scroll:
++            self._apply_pending_scroll()
+         self.annotationActivated.emit(annotation)
+ 
+     def _on_note_changed(self, notes: str) -> None:
+@@ -851,6 +873,8 @@ class PlasmidEditorWidget(QWidget):
+         self._minimap.set_viewport(self._linear_view.viewport)
+         self._sequence_view.set_viewport_height(self._sequence_scroll.viewport().height())
+         self._sequence_view.set_caret(self._selection.start if self._selection else -1)
++        highlight = self._document.get_annotation(self._highlight_id) if self._highlight_id else None
++        self._sequence_view.set_highlight(highlight)
+         self._protein_view.set_document(self._document)
+         # Re-resolve the inspected annotation: edits and undo replace the document.
+         inspected = self._inspector.current_annotation
+diff --git a/packages/primut-plasmid-editor/tests/test_editor_integration.py b/packages/primut-plasmid-editor/tests/test_editor_integration.py
+index e042e76..b0b52a1 100644
+--- a/packages/primut-plasmid-editor/tests/test_editor_integration.py
++++ b/packages/primut-plasmid-editor/tests/test_editor_integration.py
+@@ -144,3 +144,24 @@ def test_editor_delete_selection_confirms(qapp: QApplication, monkeypatch: pytes
+     editor.delete_selection()
+     assert editor.document() is not None
+     assert len(editor.document().sequence) == 90  # type: ignore[union-attr]
++
++
++def test_clicking_an_annotation_selects_its_bases(qapp, tmp_path) -> None:
++    """Activating an annotation selects it and tints it in the sequence view."""
++    from primut_plasmid_editor import PlasmidEditorWidget
++    from primut_plasmid_editor.model.annotations import Annotation, Segment
++    from primut_plasmid_editor.model.document import PlasmidDocument
++
++    feature = Annotation(id="f", name="ori", segments=[Segment(120, 180)])
++    document = PlasmidDocument.from_sequence("p", "ACGT" * 100).model_copy(update={"annotations": [feature]})
++    editor = PlasmidEditorWidget(tmp_path)
++    editor.set_document(document)
++    selections = []
++    editor.selectionChanged.connect(selections.append)
++
++    editor._circular_view.annotationActivated.emit(feature)
++
++    assert (selections[-1].start, selections[-1].end) == (120, 180)
++    assert editor._sequence_view._highlight == feature
++    editor.clear_selection()
++    assert editor._sequence_view._highlight is None
