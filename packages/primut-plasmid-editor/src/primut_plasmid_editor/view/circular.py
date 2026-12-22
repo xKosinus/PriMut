@@ -25,7 +25,7 @@ from primut_plasmid_editor.model.selection import Selection
 from primut_plasmid_editor.render import arc_viewport as arc_viewport_module
 from primut_plasmid_editor.render.annotation_colors import annotation_colour_map
 from primut_plasmid_editor.render.arc_viewport import AngularViewport
-from primut_plasmid_editor.render.labels import LabelRequest
+from primut_plasmid_editor.render.labels import LabelRequest, layout_labels
 from primut_plasmid_editor.render.layout import (
     CircularGeometry,
     widened_radius,
@@ -522,6 +522,9 @@ class CircularMapView(QWidget):
 
     def _paint_labels(self, painter: QPainter, theme: EditorTheme) -> None:
         """Draw annotation names outside the ring with leader lines, dropping off-widget labels."""
+        if self._arc_viewport.is_fit:
+            self._paint_fitted_labels(painter, theme)
+            return
         requests = self.label_requests()
         if not requests:
             return
@@ -538,6 +541,44 @@ class CircularMapView(QWidget):
                 line_end_x = x + label_width
             painter.drawLine(QPointF(request.anchor_x, request.anchor_y), QPointF(line_end_x, y + 7))
             painter.drawText(QRectF(x, y, label_width, 14), _ALIGN_LEFT_CENTER, request.text)
+
+    def _paint_fitted_labels(self, painter: QPainter, theme: EditorTheme) -> None:
+        """Name every annotation on the fitted map, skipping labels that would collide."""
+        document = self._document
+        if document is None or not document.sequence:
+            return
+        geometry = self._geometry()
+        length = len(document.sequence)
+        requests = []
+        for annotation in document.annotations:
+            first = annotation.segments[0]
+            point = geometry.point_for((first.start + first.end) / 2, length, geometry.radius + 34.0)
+            if point is not None:
+                requests.append(LabelRequest(annotation.name, point[0], point[1], priority=-annotation.length))
+        metrics = self.fontMetrics()
+        advance = max(metrics.averageCharWidth(), 1) + 1
+        # Labels on the left half grow leftwards, away from the ring.
+        shifted = [
+            r
+            if r.anchor_x >= geometry.center_x
+            else LabelRequest(r.text, r.anchor_x - len(r.text) * advance, r.anchor_y, r.priority)
+            for r in requests
+        ]
+        placed = layout_labels(shifted, (self.width(), self.height()), float(advance))
+        for index, (x, y) in placed.items():
+            anchor = requests[index]
+            width = len(anchor.text) * advance + 4.0
+            on_right = anchor.anchor_x >= geometry.center_x
+            angle = math.atan2(anchor.anchor_x - geometry.center_x, geometry.center_y - anchor.anchor_y)
+            ring = geometry.radius + 10.0
+            painter.setPen(theme.axis)
+            painter.drawLine(
+                QPointF(geometry.center_x + ring * math.sin(angle), geometry.center_y - ring * math.cos(angle)),
+                QPointF(x if on_right else x + width, y + 7),
+            )
+            painter.setPen(theme.foreground)
+            side = Qt.AlignmentFlag.AlignLeft if on_right else Qt.AlignmentFlag.AlignRight
+            painter.drawText(QRectF(x, y, width, 14), side | Qt.AlignmentFlag.AlignVCenter, anchor.text)
 
     def _clip_sweep(self, start_angle: float, span: float) -> list[tuple[float, float]]:
         """Clip an arc to the drawn sweep, leaving a seam gap at the window ends."""
@@ -716,7 +757,9 @@ class CircularMapView(QWidget):
         span = selection_arc_span(selection.start, selection.end, length)
         if start_angle is None or span <= 0:
             return
-        self._paint_arc(painter, geometry, start_angle, span, geometry.radius, _SELECTION_WIDTH, theme.selection, None)
+        tint = QColor(theme.selection)
+        tint.setAlpha(90)
+        self._paint_arc(painter, geometry, start_angle, span, geometry.radius, _SELECTION_WIDTH, tint, None)
 
     def _paint_overlay(self, painter: QPainter, geometry: CircularGeometry, length: int, theme: EditorTheme) -> None:
         """

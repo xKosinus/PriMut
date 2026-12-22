@@ -144,3 +144,24 @@ def test_editor_delete_selection_confirms(qapp: QApplication, monkeypatch: pytes
     editor.delete_selection()
     assert editor.document() is not None
     assert len(editor.document().sequence) == 90  # type: ignore[union-attr]
+
+
+def test_clicking_an_annotation_selects_its_bases(qapp, tmp_path) -> None:
+    """Activating an annotation selects it and tints it in the sequence view."""
+    from primut_plasmid_editor import PlasmidEditorWidget
+    from primut_plasmid_editor.model.annotations import Annotation, Segment
+    from primut_plasmid_editor.model.document import PlasmidDocument
+
+    feature = Annotation(id="f", name="ori", segments=[Segment(120, 180)])
+    document = PlasmidDocument.from_sequence("p", "ACGT" * 100).model_copy(update={"annotations": [feature]})
+    editor = PlasmidEditorWidget(tmp_path)
+    editor.set_document(document)
+    selections = []
+    editor.selectionChanged.connect(selections.append)
+
+    editor._circular_view.annotationActivated.emit(feature)
+
+    assert (selections[-1].start, selections[-1].end) == (120, 180)
+    assert editor._sequence_view._highlight == feature
+    editor.clear_selection()
+    assert editor._sequence_view._highlight is None

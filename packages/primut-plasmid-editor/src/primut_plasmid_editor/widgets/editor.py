@@ -108,6 +108,8 @@ class PlasmidEditorWidget(QWidget):
         self._stack: UndoStack | None = None
         self._theme: EditorTheme = EditorTheme()
         self._selection: Selection | None = None
+        self._highlight_id: str | None = None
+        self._pending_scroll: int | None = None
         self._overlay: EditorOverlay | None = None
         self._read_only = False
         self._path: Path | None = None
@@ -287,6 +289,7 @@ class PlasmidEditorWidget(QWidget):
         """Move the selection and caret to the zero-length selection at ``position``."""
         length = len(self._document.sequence) if self._document is not None else 0
         position = min(max(position, 0), length)
+        self._highlight_id = None
         self._selection = Selection(position, position)
         self._refresh_views()
         self._refresh_status()
@@ -309,6 +312,7 @@ class PlasmidEditorWidget(QWidget):
         # read as a full-length selection).
         if min(start, end) > length or max(start, end) < 0:
             clamped_start = clamped_end
+        self._highlight_id = None
         self._selection = Selection(clamped_start, clamped_end)
         self._refresh_views()
         self._refresh_status()
@@ -645,6 +649,7 @@ class PlasmidEditorWidget(QWidget):
 
     def _on_view_selection(self, selection: Selection) -> None:
         """Forward a view selection change and mirror it into all views."""
+        self._highlight_id = None
         self._selection = selection
         self._refresh_views()
         self._refresh_status()
@@ -725,6 +730,7 @@ class PlasmidEditorWidget(QWidget):
 
     def clear_selection(self) -> None:
         """Clear the current selection in every view."""
+        self._highlight_id = None
         self._selection = None
         self._refresh_views()
         self._refresh_status()
@@ -788,14 +794,30 @@ class PlasmidEditorWidget(QWidget):
         )
         if self._tabs.currentIndex() == 2:
             QTimer.singleShot(0, self._refresh_sequence_viewport)
+            QTimer.singleShot(0, self._apply_pending_scroll)
 
     def _refresh_sequence_viewport(self) -> None:
         """Tell the sequence view how tall its visible window is (for caret scrolling)."""
         self._sequence_view.set_viewport_height(self._sequence_scroll.viewport().height())
 
+    def _apply_pending_scroll(self) -> None:
+        """Scroll the sequence view to the last clicked annotation, once."""
+        if self._pending_scroll is None:
+            return
+        self._sequence_view.scroll_to(self._pending_scroll)
+        self._pending_scroll = None
+
     def _on_annotation_activated(self, annotation: Annotation) -> None:
-        """Show the activated annotation in the inspector and relay the signal."""
+        """Select the clicked annotation's bases, show it in the inspector, and relay the signal."""
+        first = annotation.segments[0]
+        self.select_range(first.start, first.end)
+        self._highlight_id = annotation.id
+        self._refresh_views()
         self._inspector.set_annotation(annotation)
+        # Scroll now if the sequence is visible, otherwise when its tab opens.
+        self._pending_scroll = first.start
+        if self._tabs.currentWidget() is self._sequence_scroll:
+            self._apply_pending_scroll()
         self.annotationActivated.emit(annotation)
 
     def _on_note_changed(self, notes: str) -> None:
@@ -851,6 +873,8 @@ class PlasmidEditorWidget(QWidget):
         self._minimap.set_viewport(self._linear_view.viewport)
         self._sequence_view.set_viewport_height(self._sequence_scroll.viewport().height())
         self._sequence_view.set_caret(self._selection.start if self._selection else -1)
+        highlight = self._document.get_annotation(self._highlight_id) if self._highlight_id else None
+        self._sequence_view.set_highlight(highlight)
         self._protein_view.set_document(self._document)
         # Re-resolve the inspected annotation: edits and undo replace the document.
         inspected = self._inspector.current_annotation

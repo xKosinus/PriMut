@@ -21,18 +21,20 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QMouseEvent, QPaintDevice, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
+from primut_plasmid_editor.model.annotations import Annotation
 from primut_plasmid_editor.model.document import PlasmidDocument
 from primut_plasmid_editor.model.overlay import EditorOverlay
 from primut_plasmid_editor.model.selection import Selection
 from primut_plasmid_editor.model.translation import translation_row_entries
+from primut_plasmid_editor.render.annotation_colors import annotation_colour_map
 from primut_plasmid_editor.render.palette import EditorTheme
 from primut_plasmid_editor.render.sequence_layout import BASES_PER_ROW_CHOICES, SequenceLayout
 
 #: Number of bases drawn on each text row (the default density).
 _BASES_PER_ROW = BASES_PER_ROW_CHOICES[0]
 
-#: Left padding (pixels) before the first base letter.
-_LEFT = 8.0
+#: Width (pixels) of the position-number gutter before the first base letter.
+_LEFT = 64.0
 
 #: Top padding (pixels) above the first row.
 _TOP = 4.0
@@ -41,7 +43,11 @@ _TOP = 4.0
 _ALIGN_LEFT_CENTER = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
 
 #: Per-kind annotation band opacity (0-255) for the full-row background bands.
-_BAND_ALPHA: dict[str, int] = {"feature": 40, "primer": 80, "cds": 110}
+_BAND_ALPHA: dict[str, int] = {"feature": 30, "primer": 60, "cds": 40}
+
+#: Opacity (0-255) of the selection highlight, plain and annotation-coloured.
+_SELECTION_ALPHA = 64
+_HIGHLIGHT_ALPHA = 95
 
 #: Opacity (0-255) of the mutation codon background highlight.
 _MUTATION_ALPHA = 110
@@ -81,6 +87,7 @@ class SequenceView(QWidget):
         self._theme: EditorTheme = EditorTheme()
         self._selection: Selection | None = None
         self._caret: int = -1
+        self._highlight: Annotation | None = None
         self._overlay: EditorOverlay | None = None
         self._translation_visible: bool = False
         self._translation_frames: list[int] = list(_DEFAULT_TRANSLATION_FRAMES)
@@ -186,6 +193,21 @@ class SequenceView(QWidget):
         """Set (or clear) the selection highlight, and repaint."""
         self._selection = selection
         self.update()
+
+    def set_highlight(self, annotation: Annotation | None) -> None:
+        """Tint every segment of ``annotation`` in its map colour (``None`` clears it)."""
+        self._highlight = annotation
+        self.update()
+
+    def scroll_to(self, position: int) -> None:
+        """Ask the host to scroll so the row of ``position`` sits near the top."""
+        row = max(self._layout.row_for_position(position) - 2, 0)
+        self.scrollRequested.emit(row * self._layout.row_pitch)
+
+    def _colour_for(self, annotation: Annotation, colour_map: dict[str, str | None]) -> QColor:
+        """Return the same colour the map views use for ``annotation``."""
+        colour = annotation.color or colour_map.get(annotation.name)
+        return QColor(colour) if colour else self._theme.color_for(annotation.kind)
 
     def set_caret(self, position: int) -> None:
         """Move the caret to ``position``, scroll it into view, and repaint."""
@@ -374,8 +396,9 @@ class SequenceView(QWidget):
         first_row, last_row = self._layout.visible_rows(self._scroll_offset + clip.top(), clip.height(), length)
 
         # Annotation bands behind the text.
+        colour_map = annotation_colour_map(document.annotations)
         for annotation in document.annotations:
-            color = QColor(annotation.color) if annotation.color else theme.color_for(annotation.kind)
+            color = self._colour_for(annotation, colour_map)
             alpha = _BAND_ALPHA.get(annotation.kind, _BAND_ALPHA["feature"])
             for segment in annotation.segments:
                 self._paint_band(painter, segment.start, segment.end, alpha, color, first_row, last_row)
@@ -384,8 +407,12 @@ class SequenceView(QWidget):
         if self._overlay is not None:
             self._paint_overlay(painter, metrics, length, theme, width, first_row, last_row)
 
-        # Selection highlight, if any.
-        if self._selection is not None:
+        # Clicked annotation (all segments), else the plain selection.
+        if self._highlight is not None:
+            color = self._colour_for(self._highlight, colour_map)
+            for segment in self._highlight.segments:
+                self._paint_band(painter, segment.start, segment.end, _HIGHLIGHT_ALPHA, color, first_row, last_row)
+        elif self._selection is not None:
             self._paint_selection(painter, metrics, length, theme, first_row, last_row)
 
         # CDS spans (drawn in a distinct font colour over the stronger CDS band).
@@ -419,6 +446,12 @@ class SequenceView(QWidget):
         row_start = row * self._bases_per_row
         row_text = sequence[row_start : (row + 1) * self._bases_per_row]
         advance = metrics.horizontalAdvance("A")
+        painter.setPen(theme.axis)
+        painter.drawText(
+            QRectF(0, row_top, _LEFT - 10, self.ROW_HEIGHT),
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+            str(row_start + 1),
+        )
         spans = cds_spans or []
         if spans:
             cursor = 0
@@ -568,7 +601,7 @@ class SequenceView(QWidget):
             return
         start, end = selection.normalized(length=length, circular=False)
         highlight = QColor(theme.selection)
-        highlight.setAlpha(64)
+        highlight.setAlpha(_SELECTION_ALPHA)
         last = math.ceil(end / self._bases_per_row)
         if last_row is not None:
             last = min(last, last_row)
