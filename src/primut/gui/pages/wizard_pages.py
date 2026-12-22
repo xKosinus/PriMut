@@ -359,14 +359,8 @@ class MutationsStep(WizardStep):
         self._selector.set_scheme(scheme)
 
     def _on_selector_mutation(self, mutation: str) -> None:
-        """Append a picked mutation to the target list (the last variant line, or a new line)."""
-        lines = [line for line in self.target_table.text().splitlines() if line.strip()]
-        if lines:
-            if mutation not in lines[-1]:
-                lines[-1] = f"{lines[-1].strip()}, {mutation}"
-        else:
-            lines = [mutation]
-        self.target_table.set_text("\n".join(lines))
+        """Add a mutation picked in the graphical selector to the new (pending) target row."""
+        self.target_table.append_mutation(mutation)
 
     def set_mutations(self, text: str) -> None:
         """Set the mutation text."""

@@ -510,3 +510,17 @@ def test_wizard_step2_click_gene_in_editor_selects_cds(app_instance, qapp: QAppl
     assert (wizard.plasmid_step.start(), wizard.plasmid_step.end()) == (5, 15)
     wizard._next.click()
     assert wizard.current_step == 2
+
+
+def test_wizard_step3_add_row_collects_editor_mutations(app_instance, qapp: QApplication) -> None:
+    wizard = _wizard(app_instance)
+    wizard.base_sequence_step.set_sequence("ATGAAACTTATGCGAGTTGAGAGCTAA")
+    wizard._next.click()
+    wizard.plasmid_step.set_cds(name="gfp", start=0, end=27)
+    wizard._next.click()
+    step = wizard.mutations_step
+    step.target_table.set_text("K2N")
+    step.target_table._add_button.click()
+    step._selector.mutation_selected.emit("M4G")
+    step._selector.mutation_selected.emit("R5A")
+    assert [t.mutations for t in step.targets()] == [("K2N",), ("M4G", "R5A")]

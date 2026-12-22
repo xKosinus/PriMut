@@ -47,3 +47,18 @@ def test_targets_changed_signal_emitted(qapp: QApplication) -> None:
     widget.targetsChanged.connect(lambda: got.append(1))
     widget.set_text("K2N")
     assert got
+
+
+def test_add_row_then_append_mutation_fills_new_row(qapp: QApplication) -> None:
+    from primut.gui.pages.target_table import TargetTableWidget
+    from primut.planning.model import TargetVariant
+
+    widget = TargetTableWidget()
+    widget.set_text("K2N")
+    widget._add_button.click()
+    assert widget._table.rowCount() == 2
+    assert widget.targets() == [TargetVariant("", ("K2N",))]
+    widget.append_mutation("M4G")
+    assert widget.targets() == [TargetVariant("", ("K2N",)), TargetVariant("", ("M4G",))]
+    widget.append_mutation("R5A")
+    assert widget.targets()[1].mutations == ("M4G", "R5A")

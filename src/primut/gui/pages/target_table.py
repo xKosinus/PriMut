@@ -29,6 +29,8 @@ class TargetTableWidget(QWidget):
         super().__init__(parent)
         self._targets: list[TargetVariant] = []
         self._errors: list[str] = []
+        self._lines: list[str] = []
+        self._pending_line: int | None = None
         self._updating = False
         self._text = QPlainTextEdit(self)
         self._text.setPlaceholderText(
@@ -37,13 +39,13 @@ class TargetTableWidget(QWidget):
         self._text.setMinimumHeight(120)
         self._table = QTableWidget(0, 2, self)
         self._table.setHorizontalHeaderLabels(["Label", "Mutations"])
-        add_button = QPushButton("Add row", self)
-        remove_button = QPushButton("Remove row", self)
-        add_button.clicked.connect(self._add_row)
-        remove_button.clicked.connect(self._remove_row)
+        self._add_button = QPushButton("Add row", self)
+        self._remove_button = QPushButton("Remove row", self)
+        self._add_button.clicked.connect(self._add_row)
+        self._remove_button.clicked.connect(self._remove_row)
         buttons = QHBoxLayout()
-        buttons.addWidget(add_button)
-        buttons.addWidget(remove_button)
+        buttons.addWidget(self._add_button)
+        buttons.addWidget(self._remove_button)
         buttons.addStretch(1)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -57,7 +59,7 @@ class TargetTableWidget(QWidget):
     # --------------------------------------------------------------- parsing
 
     def _parse(self) -> None:
-        """Re-parse the pasted text into targets or errors."""
+        """Re-parse the paste lines into targets or errors."""
         try:
             self._targets = parse_target_list(self._text.toPlainText())
             self._errors = []
@@ -69,12 +71,14 @@ class TargetTableWidget(QWidget):
         """Handle a paste-text edit."""
         if self._updating:
             return
+        self._lines = self._text.toPlainText().splitlines()
+        self._pending_line = None
         self._parse()
         self._fill_table()
         self.targetsChanged.emit()
 
     def _on_item_changed(self, _item: QTableWidgetItem) -> None:
-        """Apply a table edit back to the paste text."""
+        """Apply a table edit back to the paste text (blank rows are kept while empty)."""
         if self._updating:
             return
         rows: list[str] = []
@@ -83,29 +87,59 @@ class TargetTableWidget(QWidget):
             mutations_item = self._table.item(row, 1)
             label = label_item.text().strip() if label_item is not None else ""
             mutations = mutations_item.text().strip() if mutations_item is not None else ""
-            if not mutations:
+            if not mutations and not label:
+                rows.append("")
                 continue
             rows.append(f"{label}: {mutations}" if label else mutations)
         self._updating = True
         self._text.setPlainText("\n".join(rows))
         self._updating = False
+        self._lines = list(rows)
         self._parse()
         self.targetsChanged.emit()
 
     def _fill_table(self) -> None:
-        """Mirror the parsed targets into the table."""
+        """Mirror the raw lines (including pending empty rows) into the editable table."""
         self._updating = True
-        self._table.setRowCount(len(self._targets))
-        for row, target in enumerate(self._targets):
-            self._table.setItem(row, 0, QTableWidgetItem(target.label))
-            self._table.setItem(row, 1, QTableWidgetItem(",".join(target.mutations)))
+        self._table.setRowCount(len(self._lines))
+        for row, line in enumerate(self._lines):
+            try:
+                parsed = parse_target_list(line) if line.strip() else []
+            except ValueError:
+                parsed = []
+            label = parsed[0].label if parsed else ""
+            mutations = ",".join(parsed[0].mutations) if parsed else line.strip()
+            self._table.setItem(row, 0, QTableWidgetItem(label))
+            self._table.setItem(row, 1, QTableWidgetItem(mutations))
         self._updating = False
 
     def _add_row(self) -> None:
-        """Append an empty row to the table and text."""
-        self._updating = True
-        lines = [line for line in self._text.toPlainText().splitlines() if line.strip()]
+        """Append a new empty target row; mutations picked afterwards go into this row."""
+        lines = list(self._lines) if self._lines else self._text.toPlainText().splitlines()
         lines.append("")
+        self._lines = lines
+        self._pending_line = len(lines) - 1
+        self._updating = True
+        self._text.setPlainText("\n".join(lines))
+        self._updating = False
+        self._parse()
+        self._fill_table()
+        self.targetsChanged.emit()
+
+    def append_mutation(self, mutation: str) -> None:
+        """Append a picked mutation to the pending (new) row, or the last variant line."""
+        lines = list(self._lines) if self._lines else self._text.toPlainText().splitlines()
+        index = self._pending_line if self._pending_line is not None and self._pending_line < len(lines) else None
+        if index is None:
+            non_empty = [i for i, line in enumerate(lines) if line.strip()]
+            index = non_empty[-1] if non_empty else len(lines)
+            if index == len(lines):
+                lines.append("")
+        current = lines[index].strip()
+        if mutation not in [token.strip() for token in current.split(",") if token.strip()]:
+            lines[index] = f"{current}, {mutation}" if current else mutation
+        self._lines = lines
+        self._updating = True
         self._text.setPlainText("\n".join(lines))
         self._updating = False
         self._parse()
@@ -119,10 +153,17 @@ class TargetTableWidget(QWidget):
             row = self._table.rowCount() - 1
         if row < 0:
             return
+        lines = list(self._lines) if self._lines else self._text.toPlainText().splitlines()
+        if 0 <= row < len(lines):
+            del lines[row]
+        self._lines = lines
+        self._pending_line = None
         self._updating = True
-        self._table.removeRow(row)
+        self._text.setPlainText("\n".join(lines))
         self._updating = False
-        self._on_item_changed(QTableWidgetItem())
+        self._parse()
+        self._fill_table()
+        self.targetsChanged.emit()
 
     # -------------------------------------------------------------- readback
 
@@ -132,7 +173,11 @@ class TargetTableWidget(QWidget):
 
     def set_text(self, text: str) -> None:
         """Set the paste text and re-parse."""
+        self._lines = text.splitlines()
+        self._pending_line = None
+        self._updating = True
         self._text.setPlainText(text)
+        self._updating = False
         self._parse()
         self._fill_table()
         self.targetsChanged.emit()
