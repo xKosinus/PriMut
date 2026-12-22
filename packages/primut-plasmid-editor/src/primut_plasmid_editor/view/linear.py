@@ -19,9 +19,16 @@ from primut_plasmid_editor.model.document import PlasmidDocument
 from primut_plasmid_editor.model.enzymes import Cutsite
 from primut_plasmid_editor.model.overlay import EditorOverlay
 from primut_plasmid_editor.model.selection import Selection
+from primut_plasmid_editor.render.annotation_colors import annotation_colour_map
 from primut_plasmid_editor.render.labels import LabelRequest, layout_labels
 from primut_plasmid_editor.render.layout import LinearGeometry
 from primut_plasmid_editor.render.palette import EditorTheme
+from primut_plasmid_editor.render.residue_colors import (
+    DEFAULT_SCHEME,
+    amino_acid_color,
+    base_color,
+    text_color,
+)
 from primut_plasmid_editor.render.viewport import Viewport
 from primut_plasmid_editor.view.interaction import SelectionGestureMixin
 from primut_plasmid_editor.view.tracks import TrackVisibility, hit_test_linear
@@ -51,6 +58,12 @@ _NOTE_PIN = 3.0
 
 #: Vertical length (pixels) of a cutsite tick drawn just above the ruler.
 _CUTSITE_TICK = 8.0
+
+#: Residue lanes (colourised DNA bases and translated amino acids) below the tracks.
+_RESIDUE_TOP = _NOTE_BOTTOM + 8.0
+_RESIDUE_HEIGHT = 16.0
+_PROTEIN_TOP = _RESIDUE_TOP + _RESIDUE_HEIGHT + 4.0
+_RESIDUE_BOTTOM = _PROTEIN_TOP + _RESIDUE_HEIGHT
 
 #: Alignment flags: left-center and center (Qt.AlignmentFlag).
 _ALIGN_LEFT_CENTER = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
@@ -82,6 +95,22 @@ def _bar_arrow_points(x0: float, x1: float, mid_y: float, strand: int, size: flo
     else:
         tip_x, base_x = x0, x0 + size
     return [(tip_x, mid_y), (base_x, mid_y - _BAR_WIDTH / 2), (base_x, mid_y + _BAR_WIDTH / 2)]
+
+
+def _reverse_complement(sequence: str) -> str:
+    """Return the reverse complement of a DNA sequence."""
+    from Bio.Seq import Seq
+
+    return str(Seq(sequence).reverse_complement())
+
+
+def _translate_codon(codon: str) -> str:
+    """Translate one DNA codon to its single-letter amino acid (``X`` when unknown)."""
+    from Bio.Seq import Seq
+
+    if len(codon) != 3:
+        return ""
+    return str(Seq(codon).translate(table=1))
 
 
 def _track_for_y(y: float) -> str | None:
@@ -128,6 +157,9 @@ class LinearMapView(QWidget):
         self._viewport = Viewport.fit(1)
         self._pan_origin_x: float | None = None
         self._gestures = SelectionGestureMixin()
+        self._residue_scheme: str = DEFAULT_SCHEME
+        self._rendered_bases: int = 0
+        self._rendered_amino_acids: int = 0
 
     @property
     def overlay(self) -> EditorOverlay | None:
@@ -152,18 +184,47 @@ class LinearMapView(QWidget):
         self.update()
         self.viewportChanged.emit(self._viewport)
 
+    def content_height(self) -> float:
+        """Return the vertical extent needed by the tracks and residue lanes."""
+        return _RESIDUE_BOTTOM - _TOP
+
+    def residue_scheme(self) -> str:
+        """Return the residue colour scheme name in use."""
+        return self._residue_scheme
+
+    def set_residue_scheme(self, scheme: str) -> None:
+        """Set the residue colour scheme (bases and translated amino acids) and repaint."""
+        self._residue_scheme = scheme
+        self.update()
+
+    def residue_colours(self) -> dict[str, str]:
+        """Return the base colour map (``A``/``C``/``G``/``T``) for the current scheme."""
+        return {base: base_color(base, self._residue_scheme) for base in ("A", "C", "G", "T")}
+
+    def rendered_bases(self) -> int:
+        """Return the number of bases drawn in the last residue lane paint."""
+        return self._rendered_bases
+
+    def rendered_amino_acids(self) -> int:
+        """Return the number of translated amino acids drawn in the last paint."""
+        return self._rendered_amino_acids
+
+    def content_offset_y(self) -> float:
+        """Return the top offset that vertically centres the tracks in the widget."""
+        return max(0.0, (self.height() - self.content_height()) / 2)
+
     def label_requests(self) -> list[LabelRequest]:
         """
         Return the labels that should be drawn for the current window.
 
-        Nothing is returned when the viewport is fitted or below
-        :data:`LABEL_ZOOM_THRESHOLD`; annotations outside the window are skipped.
+        Annotations outside the visible window are skipped; labels are shown at
+        every zoom level (collision-free placement drops ones that do not fit).
         """
         document = self._document
-        if document is None or self._viewport.zoom < LABEL_ZOOM_THRESHOLD:
+        if document is None:
             return []
         geometry = self._geometry()
-        top, bottom = _FEATURE_TOP, _FEATURE_BOTTOM
+        offset = self.content_offset_y()
         requests: list[LabelRequest] = []
         for annotation in self._visible_annotations():
             if annotation.kind == "primer":
@@ -173,7 +234,9 @@ class LinearMapView(QWidget):
             else:
                 top, bottom = _FEATURE_TOP, _FEATURE_BOTTOM
             middle = (annotation.start + annotation.end) / 2
-            requests.append(LabelRequest(annotation.name, geometry.x_for(middle), (top + bottom) / 2, priority=0))
+            requests.append(
+                LabelRequest(annotation.name, geometry.x_for(middle), (top + bottom) / 2 + offset, priority=0)
+            )
         return requests
 
     def zoom(self, anchor_x: float, factor: float) -> None:
@@ -261,7 +324,7 @@ class LinearMapView(QWidget):
             self._pan_origin_x = event.position().x()
             return
         shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
-        self._activate_at(event.position().x(), event.position().y(), shift=shift)
+        self._activate_at(event.position().x(), event.position().y() - self.content_offset_y(), shift=shift)
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
         """Double-click selects the whole annotation under the cursor."""
@@ -363,13 +426,21 @@ class LinearMapView(QWidget):
             return
         geometry = self._geometry()
         length = len(document.sequence)
+        painter.save()
+        painter.translate(0.0, self.content_offset_y())
 
         # Ruler: baseline and adaptive ticks.
         self._paint_ruler(painter, geometry, length, theme)
 
         # Annotation tracks: features, primers, CDS (only those inside the window).
+        colour_map = annotation_colour_map(document.annotations)
         for annotation in self._visible_annotations():
-            color = QColor(annotation.color) if annotation.color else theme.color_for(annotation.kind)
+            colour_hex = colour_map.get(annotation.name, annotation.color)
+            color = (
+                QColor(theme.primer if annotation.strand > 0 else theme.feature)
+                if colour_hex is None
+                else QColor(colour_hex)
+            )
             if annotation.kind == "primer":
                 top, bottom = _PRIMER_TOP, _PRIMER_BOTTOM
             elif annotation.kind == "cds":
@@ -391,8 +462,12 @@ class LinearMapView(QWidget):
         if self._show_cutsites:
             self._paint_cutsites(painter, geometry, length, theme)
 
-        # Annotation labels, when zoomed in far enough to have room.
+        # Colourised DNA bases and translated amino acids below the tracks.
+        self._paint_residues(painter, geometry, document, length, theme)
+
+        # Annotation labels with leader lines.
         self._paint_labels(painter, theme)
+        painter.restore()
 
     def _paint_ruler(self, painter: QPainter, geometry: LinearGeometry, length: int, theme: EditorTheme) -> None:
         """Draw the ruler baseline, adaptive ticks, and their labels for the visible span."""
@@ -464,8 +539,91 @@ class LinearMapView(QWidget):
             painter.setBrush(QBrush(self._theme.background))
             painter.drawPolygon(points)
 
+    def _paint_residues(
+        self, painter: QPainter, geometry: LinearGeometry, document: PlasmidDocument, length: int, theme: EditorTheme
+    ) -> None:
+        """
+        Draw colourised DNA bases and the translated amino acids for the visible window.
+
+        The base lane colours each visible base (a letter when there is room,
+        otherwise a colour strip sampled per pixel) using the residue colour
+        scheme; the protein lane below shows the translation of the visible
+        window in the target CDS frame/strand (or frame 0) as colour-coded
+        amino-acid letters.
+        """
+        sequence = document.sequence.upper()
+        start, end = self._viewport.visible_range()
+        first = max(0, int(start))
+        last = min(length, int(end) + 1)
+        pixels_per_base = geometry.width / max(end - start, 1e-9)
+        self._rendered_bases = 0
+        if pixels_per_base >= 1.0:
+            cell = max(pixels_per_base, 1.5)
+            for position in range(first, last):
+                colour = QColor(base_color(sequence[position], self._residue_scheme))
+                x = geometry.x_for(position)
+                painter.fillRect(QRectF(x, _RESIDUE_TOP, cell, _RESIDUE_HEIGHT), QBrush(colour))
+                if pixels_per_base >= 8.0:
+                    painter.setPen(QColor(text_color(colour.name())))
+                    painter.drawText(QRectF(x, _RESIDUE_TOP, cell, _RESIDUE_HEIGHT), _ALIGN_CENTER, sequence[position])
+                self._rendered_bases += 1
+        else:
+            # Too dense for one rect per base: sample per pixel and merge runs.
+            span = max(end - start, 1e-9)
+            width_px = max(1, int(geometry.width))
+            run_colour: QColor | None = None
+            run_start = 0
+            for px in range(width_px):
+                position = min(length - 1, int(start + px * span / width_px))
+                colour = QColor(base_color(sequence[position], self._residue_scheme))
+                if run_colour is None:
+                    run_colour, run_start = colour, px
+                elif colour != run_colour:
+                    painter.fillRect(
+                        QRectF(geometry.left + run_start, _RESIDUE_TOP, px - run_start, _RESIDUE_HEIGHT),
+                        QBrush(run_colour),
+                    )
+                    run_colour, run_start = colour, px
+            if run_colour is not None:
+                painter.fillRect(
+                    QRectF(geometry.left + run_start, _RESIDUE_TOP, width_px - run_start, _RESIDUE_HEIGHT),
+                    QBrush(run_colour),
+                )
+            self._rendered_bases = last - first
+
+        # Protein lane: translate only the visible window in the target CDS frame (or frame 0).
+        target = document.target_cds
+        frame, strand = (target.frame, target.strand) if target is not None else (0, 1)
+        display_offset = 0 if strand > 0 else length - last
+        window_seq = (
+            sequence[first:last]
+            if strand > 0
+            else _reverse_complement(sequence[max(0, length - last) : length - first])
+        )
+        cell = max(pixels_per_base * 3.0, 2.0)
+        count = 0
+        for codon_start in range(0, len(window_seq) - frame - 2, 3):
+            codon = window_seq[codon_start + frame : codon_start + frame + 3]
+            residue = _translate_codon(codon)
+            if not residue or residue == "*":
+                continue
+            absolute = (first if strand > 0 else length - (last - (first + codon_start))) + display_offset * 0
+            x = (
+                geometry.x_for(first + codon_start)
+                if strand > 0
+                else geometry.x_for(length - (last - (first + codon_start)) - 3)
+            )
+            colour = QColor(amino_acid_color(residue, self._residue_scheme))
+            painter.fillRect(QRectF(x, _PROTEIN_TOP, cell, _RESIDUE_HEIGHT), QBrush(colour))
+            painter.setPen(QColor(text_color(colour.name())))
+            painter.drawText(QRectF(x, _PROTEIN_TOP, cell, _RESIDUE_HEIGHT), _ALIGN_CENTER, residue)
+            count += 1
+            _ = absolute
+        self._rendered_amino_acids = count
+        _ = theme
+
     def _paint_labels(self, painter: QPainter, theme: EditorTheme) -> None:
-        """Draw annotation names above their bars, dropping colliding labels."""
+        """Draw annotation names with leader lines, dropping colliding labels."""
         requests = self.label_requests()
         if not requests:
             return
@@ -474,6 +632,7 @@ class LinearMapView(QWidget):
         painter.setPen(theme.foreground)
         for index, (x, y) in placed.items():
             request = requests[index]
+            painter.drawLine(QPointF(request.anchor_x, request.anchor_y), QPointF(x + 2.0, y + 11.0))
             painter.drawText(QRectF(x, y, self.width() - x, 14), _ALIGN_LEFT_CENTER, request.text)
 
     def _paint_overlay(self, painter: QPainter, geometry: LinearGeometry, length: int, theme: EditorTheme) -> None:

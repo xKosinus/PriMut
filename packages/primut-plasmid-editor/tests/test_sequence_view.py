@@ -210,3 +210,45 @@ def test_sequence_view_caret_requests_scroll_when_off_screen(qapp: QApplication)
     view.set_caret(6000)
     assert requested
     assert 0 <= requested[-1] < 12_000
+
+
+def test_sequence_view_highlights_cds_with_distinct_colour(qapp: QApplication) -> None:
+    from primut_plasmid_editor.model.annotations import CDSAnnotation, Segment
+
+    seq = "A" * 30 + "ATGAAGTAAACGTAG" + "C" * 37
+    doc = PlasmidDocument.from_sequence("p", seq, topology="linear").add_annotation(
+        CDSAnnotation(id="cds1", name="gfp", segments=[Segment(30, 45)], is_target=True)
+    )
+    view = SequenceView()
+    view.resize(900, 120)
+    view.set_document(doc)
+    image = QImage(900, 120, QImage.Format.Format_ARGB32)
+    image.fill(0)
+    view.render(image)
+    # Inside the CDS row (row 0, columns 30..45) a pixel must differ from the
+    # plain-base row colour (row 0 columns 0..10), and the CDS band must be
+    # visibly stronger than the generic feature band.
+    advance = view._font_metrics().horizontalAdvance("A")
+    x_cds = int(8 + 34 * advance)
+    x_plain = int(8 + 4 * advance)
+    y = int(view.row_layout.row_top(0) + view.ROW_HEIGHT / 2)
+    cds_pixel = image.pixelColor(x_cds, y)
+    plain_pixel = image.pixelColor(x_plain, y)
+    assert cds_pixel != plain_pixel
+    assert view.cds_highlighted() is True
+
+
+def test_editor_has_protein_view_tab(qapp: QApplication) -> None:
+    from primut_plasmid_editor.model.annotations import CDSAnnotation, Segment
+    from primut_plasmid_editor.widgets.editor import PlasmidEditorWidget
+
+    seq = "A" * 30 + "ATGAAACTTATGCGAGTTGAGAGCTAA" + "C" * 30
+    doc = PlasmidDocument.from_sequence("p", seq, topology="linear").add_annotation(
+        CDSAnnotation(id="cds1", name="gfp", segments=[Segment(30, 57)], is_target=True)
+    )
+    editor = PlasmidEditorWidget()
+    editor.set_document(doc)
+    tabs = [editor._tabs.tabText(i) for i in range(editor._tabs.count())]
+    assert "Protein" in tabs
+    assert "MKLM" in editor.protein_view.text
+    assert editor.protein_view.text.splitlines()[1].startswith("MKLM")

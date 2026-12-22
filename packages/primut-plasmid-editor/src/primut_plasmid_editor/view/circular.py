@@ -23,6 +23,7 @@ from primut_plasmid_editor.model.enzymes import Cutsite
 from primut_plasmid_editor.model.overlay import EditorOverlay, PrimerMark
 from primut_plasmid_editor.model.selection import Selection
 from primut_plasmid_editor.render import arc_viewport as arc_viewport_module
+from primut_plasmid_editor.render.annotation_colors import annotation_colour_map
 from primut_plasmid_editor.render.arc_viewport import AngularViewport
 from primut_plasmid_editor.render.labels import LabelRequest, layout_labels
 from primut_plasmid_editor.render.layout import (
@@ -430,8 +431,9 @@ class CircularMapView(QWidget):
         self._paint_ticks(painter, geometry, length, theme)
 
         # Annotation arcs: features on the backbone, primers just inside, CDS emphasized.
+        colour_map = annotation_colour_map(document.annotations)
         for annotation in document.annotations:
-            color = QColor(annotation.color) if annotation.color else theme.color_for(annotation.kind)
+            color = self._annotation_color(annotation, colour_map, theme)
             if annotation.kind == "primer":
                 band_radius, band_width = radius - _PRIMER_INSET, _PRIMER_WIDTH
             elif annotation.kind == "cds":
@@ -465,6 +467,14 @@ class CircularMapView(QWidget):
             last = int(self._arc_viewport.start + self._arc_viewport.span)
             painter.drawText(QRectF(0, 0, width, height), _ALIGN_CENTER, f"{first + 1}-{last} bp")
         self._paint_labels(painter, theme)
+
+    @staticmethod
+    def _annotation_color(annotation: Annotation, colour_map: dict[str, str | None], theme: EditorTheme) -> QColor:
+        """Return the annotation colour (explicit colour, per-gene palette, or theme fallback)."""
+        colour_hex = colour_map.get(annotation.name, annotation.color)
+        if colour_hex is None:
+            return QColor(theme.primer if annotation.strand > 0 else theme.feature)
+        return QColor(colour_hex)
 
     def _paint_labels(self, painter: QPainter, theme: EditorTheme) -> None:
         """Draw annotation names with leader lines, dropping colliding labels."""
@@ -566,8 +576,9 @@ class CircularMapView(QWidget):
         # Annotation lanes: features, primers, CDS.
         lanes = {"feature": 0, "primer": 1, "cds": 2}
         lane_base = 54.0
+        colour_map = annotation_colour_map(document.annotations)
         for annotation in document.annotations:
-            color = QColor(annotation.color) if annotation.color else theme.color_for(annotation.kind)
+            color = self._annotation_color(annotation, colour_map, theme)
             lane = lanes.get(annotation.kind, 0)
             lane_top = lane_base + lane * (_BAND_LANE + _BAND_GAP)
             for segment in annotation.segments:

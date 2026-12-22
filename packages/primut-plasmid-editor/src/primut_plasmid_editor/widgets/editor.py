@@ -58,6 +58,7 @@ from primut_plasmid_editor.widgets.enzyme_dialog import EnzymeDialog
 from primut_plasmid_editor.widgets.find_bar import FindBar
 from primut_plasmid_editor.widgets.inspector import InspectorPanel
 from primut_plasmid_editor.widgets.orf_dialog import ORFDialog
+from primut_plasmid_editor.widgets.protein_view import ProteinView
 from primut_plasmid_editor.widgets.status_bar import StatusBar
 from primut_plasmid_editor.widgets.toolbar import EditorToolBar
 
@@ -115,6 +116,7 @@ class PlasmidEditorWidget(QWidget):
         self._circular_view = CircularMapView()
         self._linear_view = LinearMapView()
         self._sequence_view = SequenceView()
+        self._protein_view = ProteinView()
         self._toolbar = EditorToolBar(self)
         self._status = StatusBar()
         self._inspector = InspectorPanel()
@@ -134,6 +136,7 @@ class PlasmidEditorWidget(QWidget):
         self._sequence_scroll.setWidgetResizable(True)
         self._sequence_scroll.setWidget(self._sequence_view)
         self._tabs.addTab(self._sequence_scroll, "Sequence")
+        self._tabs.addTab(self._protein_view, "Protein")
         self._tabs.currentChanged.connect(self._on_tab_changed)
 
         self._minimap = MinimapView()
@@ -649,6 +652,19 @@ class PlasmidEditorWidget(QWidget):
 
     # ------------------------------------------------------------- view zoom
 
+    def set_residue_scheme(self, scheme: str) -> None:
+        """Set the residue colour scheme used by the linear view's base/protein lanes."""
+        self._linear_view.set_residue_scheme(scheme)
+
+    def residue_scheme(self) -> str:
+        """Return the residue colour scheme used by the linear view."""
+        return self._linear_view.residue_scheme()
+
+    @property
+    def protein_view(self) -> ProteinView:
+        """Return the read-only protein view of the CDS translations."""
+        return self._protein_view
+
     def _active_view(self) -> object:
         """Return the view widget shown in the current tab."""
         widget = self._tabs.currentWidget()
@@ -835,6 +851,7 @@ class PlasmidEditorWidget(QWidget):
         self._minimap.set_viewport(self._linear_view.viewport)
         self._sequence_view.set_viewport_height(self._sequence_scroll.viewport().height())
         self._sequence_view.set_caret(self._selection.start if self._selection else -1)
+        self._protein_view.set_document(self._document)
         # Re-resolve the inspected annotation: edits and undo replace the document.
         inspected = self._inspector.current_annotation
         if inspected is not None:

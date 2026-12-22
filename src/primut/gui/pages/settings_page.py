@@ -300,6 +300,10 @@ class SettingsPage(ScrollableFrame):
         config = self._app.config_manager.get_config()
         config.residue_color_scheme = str(value)
         self._app.config_manager.save_config(config)
+        editor_page = self._app._page("EditorPage")
+        editor = getattr(editor_page, "editor", None)
+        if editor is not None:
+            editor.set_residue_scheme(str(value))
 
     # ------------------------------------------------------------------
     # Plasmid editor autosave

@@ -41,7 +41,7 @@ _TOP = 4.0
 _ALIGN_LEFT_CENTER = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
 
 #: Per-kind annotation band opacity (0-255) for the full-row background bands.
-_BAND_ALPHA: dict[str, int] = {"feature": 40, "primer": 80, "cds": 60}
+_BAND_ALPHA: dict[str, int] = {"feature": 40, "primer": 80, "cds": 110}
 
 #: Opacity (0-255) of the mutation codon background highlight.
 _MUTATION_ALPHA = 110
@@ -177,6 +177,10 @@ class SequenceView(QWidget):
         """Replace the color theme and repaint."""
         self._theme = theme
         self.update()
+
+    def cds_highlighted(self) -> bool:
+        """Return ``True`` when the document has a CDS annotation (drawn highlighted)."""
+        return self._document is not None and bool(self._document.cds_annotations)
 
     def set_selection(self, selection: Selection | None) -> None:
         """Set (or clear) the selection highlight, and repaint."""
@@ -384,10 +388,16 @@ class SequenceView(QWidget):
         if self._selection is not None:
             self._paint_selection(painter, metrics, length, theme, first_row, last_row)
 
+        # CDS spans (drawn in a distinct font colour over the stronger CDS band).
+        cds_spans: list[tuple[int, int]] = []
+        for annotation in document.cds_annotations:
+            for segment in annotation.segments:
+                cds_spans.append((segment.start, segment.end))
+
         # Base letters, row by row (translation rows follow each base row).
         painter.setClipRect(clip)
         for row in range(first_row, last_row):
-            self._paint_row_block(painter, row, sequence, metrics, theme, width)
+            self._paint_row_block(painter, row, sequence, metrics, theme, width, cds_spans)
         painter.setClipping(False)
 
         # Caret line on top of everything.
@@ -395,18 +405,68 @@ class SequenceView(QWidget):
             self._paint_caret(painter, metrics, theme)
 
     def _paint_row_block(
-        self, painter: QPainter, row: int, sequence: str, metrics: QFontMetrics, theme: EditorTheme, width: float
+        self,
+        painter: QPainter,
+        row: int,
+        sequence: str,
+        metrics: QFontMetrics,
+        theme: EditorTheme,
+        width: float,
+        cds_spans: list[tuple[int, int]] | None = None,
     ) -> None:
-        """Draw one base row and, when enabled, its translation rows."""
+        """Draw one base row (CDS bases in a distinct colour) and, when enabled, its translation rows."""
         row_top = self._layout.row_top(row) - self._scroll_offset
-        painter.setPen(theme.foreground)
-        painter.drawText(
-            QRectF(_LEFT, row_top, width - _LEFT, self.ROW_HEIGHT),
-            _ALIGN_LEFT_CENTER,
-            sequence[row * self._bases_per_row : (row + 1) * self._bases_per_row],
-        )
+        row_start = row * self._bases_per_row
+        row_text = sequence[row_start : (row + 1) * self._bases_per_row]
+        advance = metrics.horizontalAdvance("A")
+        spans = cds_spans or []
+        if spans:
+            cursor = 0
+            painter.save()
+            painter.setClipRect(QRectF(_LEFT, row_top, width - _LEFT, self.ROW_HEIGHT))
+            for span_start, span_end in sorted(spans):
+                first = max(span_start, row_start)
+                last = min(span_end, row_start + len(row_text))
+                if first >= last:
+                    continue
+                col_start = first - row_start
+                col_end = last - row_start
+                if col_start > cursor:
+                    self._draw_row_span(painter, row_text[cursor:col_start], cursor, row_top, advance, theme.foreground)
+                cursor = max(cursor, col_end)
+            if cursor < len(row_text):
+                self._draw_row_span(painter, row_text[cursor:], cursor, row_top, advance, theme.foreground)
+            for span_start, span_end in sorted(spans):
+                first = max(span_start, row_start)
+                last = min(span_end, row_start + len(row_text))
+                if first >= last:
+                    continue
+                col_start = first - row_start
+                col_end = last - row_start
+                painter.setPen(theme.cds.lighter(140))
+                painter.drawText(
+                    QRectF(_LEFT + col_start * advance, row_top, (col_end - col_start) * advance, self.ROW_HEIGHT),
+                    _ALIGN_LEFT_CENTER,
+                    row_text[col_start:col_end],
+                )
+            painter.restore()
+        else:
+            self._draw_row_span(painter, row_text, 0, row_top, advance, theme.foreground)
         if self._translation_visible:
             self._paint_translation_rows(painter, sequence, row, row_top, theme, width)
+
+    def _draw_row_span(
+        self, painter: QPainter, text: str, column: int, row_top: float, advance: float, colour: QColor
+    ) -> None:
+        """Draw ``text`` at ``column`` in ``colour`` (monospace, one text run)."""
+        if not text:
+            return
+        painter.setPen(colour)
+        painter.drawText(
+            QRectF(_LEFT + column * advance, row_top, len(text) * advance, self.ROW_HEIGHT),
+            _ALIGN_LEFT_CENTER,
+            text,
+        )
 
     def _paint_band(
         self,

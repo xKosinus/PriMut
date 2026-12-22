@@ -295,7 +295,7 @@ def test_linear_labels_appear_when_zoomed(qapp: QApplication) -> None:
     view = LinearMapView()
     view.resize(600, 200)
     view.set_document(doc)
-    assert view.label_requests() == []
+    assert [r.text for r in view.label_requests()] == ["GFP"]
     view.set_viewport(Viewport(start=80.0, span=250.0, length=1000))
     assert [r.text for r in view.label_requests()] == ["GFP"]
 
@@ -309,3 +309,64 @@ def test_linear_labels_skip_annotations_outside_window(qapp: QApplication) -> No
     view.set_document(doc)
     view.set_viewport(Viewport(start=0.0, span=100.0, length=1000))
     assert view.label_requests() == []
+
+
+def test_linear_labels_visible_at_fit_zoom(qapp: QApplication) -> None:
+    doc = PlasmidDocument.from_sequence("p", "A" * 500, topology="linear").add_annotation(
+        Annotation(id="f", name="GFP", segments=[Segment(100, 200)])
+    )
+    view = LinearMapView()
+    view.resize(660, 200)
+    view.set_document(doc)
+    assert [r.text for r in view.label_requests()] == ["GFP"]
+
+
+def test_linear_view_centres_content_vertically(qapp: QApplication) -> None:
+    doc = PlasmidDocument.from_sequence("p", "A" * 500, topology="linear")
+    view = LinearMapView()
+    view.resize(660, 400)
+    view.set_document(doc)
+    assert view.content_offset_y() > 0
+    assert view.content_offset_y() == (400 - view.content_height()) / 2
+
+
+def test_linear_view_leader_lines_for_labels(qapp: QApplication) -> None:
+    doc = PlasmidDocument.from_sequence("p", "A" * 500, topology="linear").add_annotation(
+        Annotation(id="f", name="GFP", segments=[Segment(100, 200)])
+    )
+    view = LinearMapView()
+    view.resize(660, 200)
+    view.set_document(doc)
+    lines: list[tuple[float, float]] = []
+
+    class RecordingPainter:
+        def setPen(self, *_args: object) -> None: ...
+        def drawLine(self, p1: QPointF, p2: QPointF) -> None:
+            lines.append((p1.x(), p2.x()))
+
+        def drawText(self, *_args: object) -> None: ...
+
+    view._paint_labels(RecordingPainter(), view._theme)  # type: ignore[arg-type]
+    assert lines
+
+
+def test_linear_view_colourised_bases_and_translated_amino_acids(qapp: QApplication) -> None:
+    from primut_plasmid_editor.view import linear as linear_module
+
+    doc = PlasmidDocument.from_sequence("p", "ATGAAACTTATGCGAGTTGAGAGCTAA", topology="linear")
+    view = LinearMapView()
+    view.resize(900, 400)
+    view.set_document(doc)
+    assert view.residue_scheme() == "classic"
+    assert linear_module._RESIDUE_TOP > linear_module._CDS_BOTTOM
+    assert view.content_height() >= linear_module._RESIDUE_HEIGHT * 2
+    colours = view.residue_colours()
+    assert colours["A"] != colours["T"]
+    image = QImage(900, 400, QImage.Format.Format_ARGB32)
+    image.fill(0)
+    view.paint_to(image)
+    assert view.rendered_bases() == len(doc.sequence)
+    assert view.rendered_amino_acids() >= 8
+    view.set_residue_scheme("deuteranopia_safe")
+    assert view.residue_scheme() == "deuteranopia_safe"
+    assert view.residue_colours()["A"] == "#4cc9f0"

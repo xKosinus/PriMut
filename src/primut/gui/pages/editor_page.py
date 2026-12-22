@@ -30,6 +30,8 @@ class EditorPage(QWidget):
         self.app = app
         configured = self._configured_autosave_dir()
         self.editor = PlasmidEditorWidget(configured)
+        residue_scheme = getattr(self.app.config_manager.get_config(), "residue_color_scheme", "classic")
+        self.editor.set_residue_scheme(residue_scheme or "classic")
 
         header = QHBoxLayout()
         header.addWidget(QLabel("Plasmid Editor", self))
