@@ -2036,6 +2036,67 @@ def list_steps(engine: Engine, plan_version_id: int) -> list[PlanStep]:
         )
 
 
+def _apply_in_cds(sequence: str, mutations: list[str], cds: CodingSequence | None) -> str:
+    """Apply protein-level ``mutations`` to the codons of ``cds`` inside the full ``sequence``."""
+    from primut.core.mutation import apply_mutations, parse_mutation
+    from primut.core.sequence import reverse_complement
+
+    parsed = [parse_mutation(m) for m in mutations]
+    if not parsed:
+        return sequence
+    if cds is None or not 0 <= cds.start < cds.end <= len(sequence):
+        return sequence  # unknown or wrapping CDS: leave the sequence unchanged
+    region = sequence[cds.start : cds.end]
+    if cds.strand < 0:
+        region = reverse_complement(region)
+    region = apply_mutations(region, parsed, 0)
+    if cds.strand < 0:
+        region = reverse_complement(region)
+    return sequence[: cds.start] + region + sequence[cds.end :]
+
+
+def step_template_sequences(engine: Engine, plan_id: int) -> tuple[dict[int, str], bool]:
+    """
+    Return the parent-construct sequence of every step of a plan's current version.
+
+    The parent construct is the variant's stored DNA when present, otherwise the
+    plan's base plasmid with the parent's mutations applied inside the target
+    CDS. First-round steps use the base plasmid.
+
+    :param engine: the database engine.
+    :param plan_id: the plan id.
+    :return: ``({step_id: parent sequence}, base plasmid is circular)``.
+    """
+    with get_session(engine) as session:
+        plan = session.get(MutagenesisPlan, plan_id)
+        plasmid = session.get(Plasmid, plan.base_plasmid_id) if plan is not None else None
+        if plan is None or plasmid is None:
+            return {}, False
+        cds = session.get(CodingSequence, plan.target_cds_id)
+        version = session.exec(
+            select(PlanVersion).where(PlanVersion.plan_id == plan_id, PlanVersion.version == plan.current_version)
+        ).first()
+        if version is None:
+            return {}, False
+        steps = session.exec(select(PlanStep).where(PlanStep.plan_version_id == version.id)).all()
+        by_parent: dict[int | None, str] = {None: plasmid.sequence}
+        result: dict[int, str] = {}
+        for step in steps:
+            if step.id is None:
+                continue
+            if step.parent_variant_id not in by_parent:
+                parent = session.get(Variant, step.parent_variant_id) if step.parent_variant_id is not None else None
+                if parent is not None and parent.dna:
+                    sequence = parent.dna
+                elif parent is not None:
+                    sequence = _apply_in_cds(plasmid.sequence, _canonical_list(parent.mutations), cds)
+                else:
+                    sequence = plasmid.sequence
+                by_parent[step.parent_variant_id] = sequence
+            result[step.id] = by_parent[step.parent_variant_id]
+        return result, plasmid.topology == "circular"
+
+
 def update_step_primers(engine: Engine, step_id: int, primers: tuple[Any, ...] | list[Any]) -> PlanStep | None:
     """
     Replace the primer pairs stored on a plan step (manual primer edits).

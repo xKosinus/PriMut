@@ -83,7 +83,7 @@ def test_extend_restores_the_trimmed_base_on_both_strands(app_instance, qapp) ->
 
 def test_extend_without_known_template_reports_an_error(app_instance, qapp) -> None:
     _plan, _page, editor = _open(app_instance)
-    editor._template = ""
+    editor._templates = {}
     editor.add_base("5prime")
     assert "Cannot determine" in editor._status.text()
     assert not editor.dirty
@@ -150,4 +150,127 @@ def test_saving_refreshes_the_primer_page(app_instance, qapp) -> None:
     editor.remove_base("3prime")
     editor.save()
     assert page._table.item(0, 3).text() == original[:-1]
+    editor.close()
+
+
+def _planned_two_rounds(app_instance):
+    """Plan K2N (round 1) and K2N+V4D (round 2, parent K2N)."""
+    from primut.io import plan_io
+    from primut.planning.model import CDSRef, PlannerInput, PlasmidRef, TargetVariant
+    from primut.planning.planner import plan
+    from tests.test_primer_page import PLASMID_SEQ
+
+    graph = plan(
+        PlannerInput(
+            base_plasmid=PlasmidRef("p", "pET", PLASMID_SEQ, "linear", 1, "hash"),
+            target_cds=CDSRef("gfp", 30, 57, 1, 2),
+            targets=(TargetVariant("a", ("K2N",)), TargetVariant("b", ("K2N", "V4D"))),
+        )
+    )
+    return plan_io.create_planned_draft(
+        app_instance.engine,
+        name="P2",
+        plasmid_name="pET",
+        sequence=PLASMID_SEQ,
+        topology="linear",
+        cds_name="gfp",
+        cds_start=30,
+        cds_end=57,
+        graph=graph,
+    )
+
+
+def _differences(primer: str, template: str) -> set[int]:
+    from primut.planning.primer_edit import mutated_positions
+
+    return mutated_positions(primer, template)
+
+
+def test_templates_are_the_parent_constructs(app_instance, qapp) -> None:
+    from primut.core.sequence import GENETIC_CODE
+    from primut.io import plan_io
+    from tests.test_primer_page import PLASMID_SEQ
+
+    plan = _planned_two_rounds(app_instance)
+    templates, circular = plan_io.step_template_sequences(app_instance.engine, plan.id)
+    steps = sorted(plan_io.current_version_steps(app_instance.engine, plan.id), key=lambda s: s.round_number)
+    assert circular is False
+    assert templates[steps[0].id] == PLASMID_SEQ  # round 1: parent is the base plasmid
+    parent = templates[steps[1].id]
+    assert len(parent) == len(PLASMID_SEQ)
+    # Round 2: the parent carries K2N inside the CDS (starts at 30, codon 2 = 33..36) and nowhere else.
+    changed = [i for i, (a, b) in enumerate(zip(PLASMID_SEQ, parent, strict=True)) if a != b]
+    assert changed
+    assert all(33 <= i < 36 for i in changed)
+    assert GENETIC_CODE[parent[33:36]] == "N"
+
+
+def test_marks_are_the_differences_to_the_parent_construct(app_instance, qapp) -> None:
+    from primut.io import plan_io
+
+    plan = _planned_two_rounds(app_instance)
+    page = app_instance._page("PrimerPage")
+    page.refresh()
+    templates, _ = plan_io.step_template_sequences(app_instance.engine, plan.id)
+    assert page._rows
+    for row in page._rows:
+        assert row.mutated, row.name
+        assert set(row.mutated) == _differences(row.sequence, templates[row.step_id])
+
+
+def test_table_cell_carries_the_marks_and_paints_red(app_instance, qapp) -> None:
+    from PySide6.QtGui import QColor
+
+    from primut.gui.pages.primer_page import MUTATED_ROLE
+
+    _planned_two_rounds(app_instance)
+    page = app_instance._page("PrimerPage")
+    page.resize(1300, 500)
+    page.show()
+    page.refresh()
+    item = page._table.item(0, 3)
+    assert tuple(item.data(MUTATED_ROLE)) == page._rows[0].mutated
+    qapp.processEvents()
+    image = page._table.viewport().grab().toImage()
+    red = QColor(app_instance.active_palette.error).rgb()
+    pixels = {image.pixel(x, y) for x in range(image.width()) for y in range(0, 60)}
+    assert red in pixels
+    page.hide()
+
+
+def test_editor_marks_follow_the_edit(app_instance, qapp) -> None:
+    _plan = _planned_two_rounds(app_instance)
+    page = app_instance._page("PrimerPage")
+    page.refresh()
+    page.open_editor(0)
+    editor = page._editor
+    base = editor.mutated_indices(0)
+    assert base
+    assert len(editor._sequence.extraSelections()) == len(base)
+    assert f"{len(base)} base(s) differ from parent" in editor._info.text()
+    # Change one base that currently matches the parent: one more red letter.
+    seq = editor.sequence_of(0)
+    position = next(i for i in range(5, len(seq)) if i not in base)
+    flipped = seq[:position] + ("A" if seq[position] != "A" else "C") + seq[position + 1 :]
+    editor._sequence.setPlainText(flipped)
+    assert len(editor._sequence.extraSelections()) == len(base) + 1
+    editor.reset_current()
+    assert len(editor._sequence.extraSelections()) == len(base)
+    editor.close()
+
+
+def test_editor_uses_the_parent_for_the_next_base(app_instance, qapp) -> None:
+    from primut.io import plan_io
+    from primut.planning.primer_edit import next_template_base
+
+    plan = _planned_two_rounds(app_instance)
+    page = app_instance._page("PrimerPage")
+    page.refresh()
+    templates, _ = plan_io.step_template_sequences(app_instance.engine, plan.id)
+    page.open_editor(len(page._rows) - 1)  # a round-2 primer
+    editor = page._editor
+    index = editor.current_index
+    seq = editor.sequence_of(index)
+    expected = next_template_base(seq, "5prime", templates[editor._rows[index].step_id])
+    assert editor._left_next.text() == f"Next: {expected}"
     editor.close()

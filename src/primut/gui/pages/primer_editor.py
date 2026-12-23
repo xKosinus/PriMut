@@ -15,7 +15,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QKeySequence, QShortcut
+from PySide6.QtGui import QBrush, QColor, QFont, QKeySequence, QShortcut, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -30,11 +30,12 @@ from PySide6.QtWidgets import (
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
-from primut.planning.primer_edit import apply_primer_edit, next_template_base
+from primut.planning.primer_edit import apply_primer_edit, mutated_positions, next_template_base
 
 if TYPE_CHECKING:
     from primut.gui.pages.primer_page import PrimerRow
@@ -58,7 +59,7 @@ class PrimerEditorDialog(QDialog):
         plan_id: int,
         rows: list[PrimerRow],
         pairs: dict[int, tuple[PrimerPair, ...]],
-        template: str,
+        templates: dict[int, str],
         *,
         circular: bool = False,
         initial: int = 0,
@@ -71,7 +72,7 @@ class PrimerEditorDialog(QDialog):
         :param plan_id: the plan whose steps are edited.
         :param rows: one :class:`PrimerRow` per primer (forward/reverse) with step ids.
         :param pairs: ``{step_id: stored primer pairs}``.
-        :param template: the template plasmid sequence used to look up next bases.
+        :param templates: ``{step_id: parent construct sequence}``, used to look up next bases and mutations.
         :param circular: whether the template is circular.
         :param initial: index into ``rows`` to show first.
         """
@@ -83,7 +84,7 @@ class PrimerEditorDialog(QDialog):
         self._rows = list(rows)
         self._original = dict(pairs)
         self._draft = dict(pairs)
-        self._template = template
+        self._templates = dict(templates)
         self._circular = circular
         self._current = -1
         self._loading = False
@@ -216,6 +217,14 @@ class PrimerEditorDialog(QDialog):
     def _pair(self, index: int) -> PrimerPair:
         row = self._rows[index]
         return self._draft[row.step_id][row.pair_index]  # type: ignore[index]
+
+    def _template_for(self, index: int) -> str:
+        """Return the parent construct sequence of list row ``index`` (empty if unknown)."""
+        return self._templates.get(self._rows[index].step_id, "")  # type: ignore[arg-type]
+
+    def mutated_indices(self, index: int) -> set[int]:
+        """Return the primer positions of row ``index`` that differ from its parent construct."""
+        return mutated_positions(self.sequence_of(index), self._template_for(index), circular=self._circular)
 
     def sequence_of(self, index: int) -> str:
         """Return the draft sequence of list row ``index``."""
@@ -390,18 +399,42 @@ class PrimerEditorDialog(QDialog):
         gc = pair.forward_gc if fwd else pair.reverse_gc
         tm_text = f"{tm:.1f} °C" if tm > 0 else "0.0 °C (primer3 unavailable)"
         edited = "  ·  edited (not saved)" if self.is_edited(index) else ""
-        self._info.setText(f"Tm {tm_text}  ·  GC {gc:.1f} %  ·  {len(seq)} bp{edited}")
-        left = next_template_base(seq, "5prime", self._template, circular=self._circular)
-        right = next_template_base(seq, "3prime", self._template, circular=self._circular)
+        mutated = self.mutated_indices(index)
+        diff = f"  ·  {len(mutated)} base(s) differ from parent (red)" if mutated else ""
+        self._info.setText(f"Tm {tm_text}  ·  GC {gc:.1f} %  ·  {len(seq)} bp{diff}{edited}")
+        self._mark_mutations(mutated)
+        left = next_template_base(seq, "5prime", self._template_for(index), circular=self._circular)
+        right = next_template_base(seq, "3prime", self._template_for(index), circular=self._circular)
         self._left_next.setText(f"Next: {left}" if left else "Next: —")
         self._right_next.setText(f"Next: {right}" if right else "Next: —")
         self._save_btn.setEnabled(self.dirty)
         self._reset_btn.setEnabled(self.is_edited(index))
 
+    def _mark_mutations(self, positions: set[int]) -> None:
+        """Show the bases at ``positions`` (indices into the primer) in bold error red."""
+        selections: list[QTextEdit.ExtraSelection] = []
+        fmt = QTextCharFormat()
+        fmt.setForeground(QColor(self._app.active_palette.error))
+        fmt.setFontWeight(QFont.Weight.Bold)
+        index = -1
+        for offset, char in enumerate(self._sequence.toPlainText()):
+            if char.isspace():
+                continue
+            index += 1
+            if index in positions:
+                cursor = self._sequence.textCursor()
+                cursor.setPosition(offset)
+                cursor.setPosition(offset + 1, QTextCursor.MoveMode.KeepAnchor)
+                selection = QTextEdit.ExtraSelection()
+                selection.cursor = cursor
+                selection.format = fmt
+                selections.append(selection)
+        self._sequence.setExtraSelections(selections)
+
     def add_base(self, end: str) -> None:
         """Extend the current primer at ``end`` with the next template base."""
         seq = self.sequence_of(self._current)
-        base = next_template_base(seq, end, self._template, circular=self._circular)  # type: ignore[arg-type]
+        base = next_template_base(seq, end, self._template_for(self._current), circular=self._circular)  # type: ignore[arg-type]
         if not base:
             self._say("Cannot determine the next base from the template.", "error")
             return

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from html import escape
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QBrush, QColor, QFont
+from PySide6.QtGui import QAbstractTextDocumentLayout, QBrush, QColor, QFont, QPalette, QTextDocument
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -16,6 +17,9 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QStackedWidget,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTableWidget,
     QTableWidgetItem,
     QWidget,
@@ -54,6 +58,60 @@ _COL_GC = 6
 _TABLE_MIN_HEIGHT = 320
 
 
+#: Item data role holding the primer positions that differ from the parent construct.
+MUTATED_ROLE = Qt.ItemDataRole.UserRole + 1
+
+
+class MutationDelegate(QStyledItemDelegate):
+    """Paint a primer sequence with the mutated bases in bold error red."""
+
+    def __init__(self, parent: QWidget, error_colour: str) -> None:
+        """
+        Create the delegate.
+
+        :param parent: the owning widget.
+        :param error_colour: CSS colour used for mutated bases.
+        """
+        super().__init__(parent)
+        self._error = error_colour
+
+    def set_error_colour(self, colour: str) -> None:
+        """Change the colour used for mutated bases (theme switch)."""
+        self._error = colour
+
+    def _document(self, option: QStyleOptionViewItem, text: str, mutated: set[int], colour: str) -> QTextDocument:
+        spans = "".join(
+            f'<span style="color:{self._error};font-weight:bold">{escape(c)}</span>' if i in mutated else escape(c)
+            for i, c in enumerate(text)
+        )
+        document = QTextDocument()
+        document.setDefaultFont(option.font)
+        document.setDocumentMargin(0)
+        document.setHtml(f'<span style="color:{colour};white-space:pre">{spans}</span>')
+        return document
+
+    def paint(self, painter: Any, option: QStyleOptionViewItem, index: Any) -> None:
+        """Paint the cell; fall back to the default for rows without marks."""
+        mutated = set(index.data(MUTATED_ROLE) or ())
+        if not mutated:
+            super().paint(painter, option, index)
+            return
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        text = opt.text
+        opt.text = ""
+        style = opt.widget.style() if opt.widget else None
+        if style is not None:
+            style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
+        selected = bool(opt.state & QStyle.StateFlag.State_Selected)
+        group = QPalette.ColorRole.HighlightedText if selected else QPalette.ColorRole.Text
+        document = self._document(opt, text, mutated, opt.palette.color(group).name())
+        painter.save()
+        painter.translate(opt.rect.left() + 4, opt.rect.top() + (opt.rect.height() - document.size().height()) / 2)
+        document.documentLayout().draw(painter, QAbstractTextDocumentLayout.PaintContext())
+        painter.restore()
+
+
 @dataclass(frozen=True)
 class PrimerRow:
     """One primer (forward or reverse) as shown in the tabular overview."""
@@ -69,6 +127,7 @@ class PrimerRow:
     step_id: int | None = None
     pair_index: int = 0
     side: str = ""
+    mutated: tuple[int, ...] = ()
 
 
 def gc_band(gc: float) -> str:
@@ -145,6 +204,8 @@ class PrimerPage(ScrollableFrame):
         self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._table.verticalHeader().setVisible(False)
+        self._mutation_delegate = MutationDelegate(self._table, self._app.active_palette.error)
+        self._table.setItemDelegateForColumn(_COL_SEQUENCE, self._mutation_delegate)
         self._table.cellDoubleClicked.connect(lambda row, _col: self.open_editor(row))
         self._table.setMinimumHeight(_TABLE_MIN_HEIGHT)
         header = self._table.horizontalHeader()
@@ -297,8 +358,30 @@ class PrimerPage(ScrollableFrame):
         self._primer_count_value = count
         if not graph.steps:
             lines.append("This plan has no planned steps (no primers needed).")
-        self._set_rows(rows)
+        self._set_rows(self._mark_mutations(rows))
         self._list.set_content("\n".join(lines))
+
+    def _mark_mutations(self, rows: list[PrimerRow]) -> list[PrimerRow]:
+        """Return ``rows`` with the bases that differ from each step's parent construct marked."""
+        from primut.io import plan_io
+        from primut.planning.primer_edit import mutated_positions
+
+        plan_id = self._plan_combo.currentData()
+        try:
+            templates, circular = plan_io.step_template_sequences(self._app.engine, int(plan_id))
+        except Exception:
+            return rows
+        return [
+            replace(
+                row,
+                mutated=tuple(
+                    sorted(mutated_positions(row.sequence, templates.get(row.step_id, ""), circular=circular))
+                ),
+            )
+            if row.step_id is not None
+            else row
+            for row in rows
+        ]
 
     @staticmethod
     def _rows_for_pair(
@@ -368,7 +451,7 @@ class PrimerPage(ScrollableFrame):
         from PySide6.QtWidgets import QMessageBox
 
         from primut.gui.pages.primer_editor import PrimerEditorDialog
-        from primut.io import plan_io, plasmid_io
+        from primut.io import plan_io
         from primut.planning.primer_design import step_primers_from_json
 
         editable = [r for r in self._rows if r.step_id is not None]
@@ -381,8 +464,7 @@ class PrimerPage(ScrollableFrame):
             row = selected[0] if selected else 0
         start = self._rows[row] if 0 <= row < len(self._rows) else editable[0]
         initial = editable.index(start) if start in editable else 0
-        plan = plan_io.get_plan(self._app.engine, int(plan_id))
-        plasmid = plasmid_io.get_plasmid(self._app.engine, plan.base_plasmid_id) if plan is not None else None
+        templates, circular = plan_io.step_template_sequences(self._app.engine, int(plan_id))
         pairs = {
             step.id: step_primers_from_json(step.primer_set_json)[0]
             for step in plan_io.current_version_steps(self._app.engine, int(plan_id))
@@ -394,8 +476,8 @@ class PrimerPage(ScrollableFrame):
             int(plan_id),
             editable,
             pairs,
-            plasmid.sequence if plasmid is not None else "",
-            circular=plasmid is not None and plasmid.topology == "circular",
+            templates,
+            circular=circular,
             initial=initial,
         )
         dialog.saved.connect(self.refresh)
@@ -406,6 +488,7 @@ class PrimerPage(ScrollableFrame):
         """Fill the tabular view; the GC cell is coloured by band and always shows its number."""
         self._rows = rows
         palette = self._app.active_palette
+        self._mutation_delegate.set_error_colour(palette.error)
         band_colors = {"optimal": palette.success, "acceptable": palette.warning, "warning": palette.error}
         bold = QFont()
         bold.setBold(True)
@@ -428,6 +511,9 @@ class PrimerPage(ScrollableFrame):
                 item = QTableWidgetItem(value)
                 if col == _COL_SEQUENCE:
                     item.setFont(mono)
+                    item.setData(MUTATED_ROLE, list(row.mutated))
+                    if row.mutated:
+                        item.setToolTip(f"{len(row.mutated)} base(s) differ from the parent construct (red)")
                 if col == _COL_GC:
                     band = gc_band(row.gc)
                     item.setBackground(QBrush(QColor(band_colors[band])))
