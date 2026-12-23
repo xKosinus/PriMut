@@ -63,6 +63,7 @@ class PrimerGenerator:
     MAX_PRIMER_LEN = 45
     MAX_MUT_NT = 6
     MERGE_DIST_NT = 21
+    MIN_FLANK_AFTER_MUTATION = 2
 
     def __init__(self, flank_size_bases: int = 30) -> None:
         """
@@ -251,6 +252,41 @@ class PrimerGenerator:
     # Primer extension
     # ------------------------------------------------------------------
 
+    def _required_primer_reach(
+        self,
+        seq_len: int,
+        codon_starts: list[int],
+        overlap_start: int,
+        overlap_end: int,
+    ) -> tuple[int, int] | None:
+        """
+        Return how far the primers must extend so that no mutation codon is left out.
+
+        Mutations inside the overlap are in both primers. A mutation downstream of the overlap has to be
+        in the forward primer, followed by ``MIN_FLANK_AFTER_MUTATION`` template bases; one upstream of
+        the overlap has to be in the reverse primer, preceded by as many bases.
+
+        :param seq_len: length of the template.
+        :param codon_starts: start indices of the mutation codons.
+        :param overlap_start: start of the overlap window.
+        :param overlap_end: end of the overlap window.
+        :return: ``(forward_end, reverse_start)`` template indices the primers must reach, or ``None``
+            if that needs a primer longer than ``MAX_PRIMER_LEN`` or runs off the template.
+        """
+        flank = self.MIN_FLANK_AFTER_MUTATION
+        forward_end = overlap_end
+        reverse_start = overlap_start
+        for start in codon_starts:
+            if start >= overlap_end:
+                forward_end = max(forward_end, start + 3 + flank)
+            elif start < overlap_start:
+                reverse_start = min(reverse_start, start - flank)
+        if forward_end > seq_len or reverse_start < 0:
+            return None
+        if forward_end - overlap_start > self.MAX_PRIMER_LEN or overlap_end - reverse_start > self.MAX_PRIMER_LEN:
+            return None
+        return forward_end, reverse_start
+
     def _extend_primer_one_base(
         self,
         mutated_seq: str,
@@ -338,7 +374,9 @@ class PrimerGenerator:
         for group in mutation_groups:
             split_groups = mut.split_by_max_nt_changes(template, group, self.MAX_MUT_NT, flank_codons)
             previous_group: list[Mutation] = []
-            for sub_group in split_groups:
+            pending = list(split_groups)
+            while pending:
+                sub_group = pending.pop(0)
                 codon_starts = [((m[1] - 1) + flank_codons) * 3 for m in sub_group]
                 codon_ends = [s + 3 for s in codon_starts]
                 all_applied = previous_group + sub_group
@@ -347,15 +385,26 @@ class PrimerGenerator:
                 overlap_start, overlap_end, _ = self._find_optimal_overlap(mutated_seq, codon_starts, codon_ends)
                 overlap_seq = mutated_seq[overlap_start:overlap_end]
 
+                # Mutations outside the overlap must still sit inside one primer's extension, with at
+                # least MIN_FLANK_AFTER_MUTATION template bases after the codon for annealing.
+                reach = self._required_primer_reach(len(mutated_seq), codon_starts, overlap_start, overlap_end)
+                if reach is None:
+                    if len(sub_group) > 1:
+                        # Cannot reach every mutation within MAX_PRIMER_LEN: design one pair per mutation.
+                        pending[:0] = [[m] for m in sub_group]
+                        continue
+                    reach = (overlap_end, overlap_start)
+                required_fwd_end, required_rev_start = reach
+
                 # --- Forward primer ---
                 fwd_start = overlap_end
-                fwd_end = min(len(mutated_seq), overlap_end + self.MIN_EXTENSION_LEN)
+                fwd_end = max(min(len(mutated_seq), overlap_end + self.MIN_EXTENSION_LEN), required_fwd_end)
                 fwd_primer = overlap_seq + mutated_seq[fwd_start:fwd_end]
                 fwd_tm = calculate_tm(fwd_primer)
 
                 # --- Reverse primer ---
                 rev_end = overlap_start
-                rev_start = max(0, rev_end - self.MIN_EXTENSION_LEN)
+                rev_start = min(max(0, rev_end - self.MIN_EXTENSION_LEN), required_rev_start)
                 rev_template = mutated_seq[rev_start:rev_end]
                 rev_primer = reverse_complement(overlap_seq) + reverse_complement(rev_template)
                 rev_tm = calculate_tm(rev_primer)

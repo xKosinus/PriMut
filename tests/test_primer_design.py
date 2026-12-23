@@ -134,3 +134,74 @@ class TestBareCdsTemplate:
         gen = PrimerGenerator(flank_size_bases=30)
         primer_sets = gen.generate_primers(template_dna, ["K2N"])
         assert len(primer_sets) >= 1
+
+
+class TestMutationCoverage:
+    """Every mutation of a pair must sit inside at least one primer, with two bases after it."""
+
+    flank_codons = 10
+
+    @staticmethod
+    def _template(seed: int, n_codons: int = 120) -> str:
+        import random
+
+        from primut.core.sequence import GENETIC_CODE
+
+        rng = random.Random(seed)  # noqa: S311
+        sense = [c for c, aa in GENETIC_CODE.items() if aa != "*"]
+        flank = "".join(rng.choice("ACGT") for _ in range(30))
+        cds = "ATG" + "".join(rng.choice(sense) for _ in range(n_codons - 2)) + "TAA"
+        return flank + cds + flank
+
+    def _mutation(self, template: str, position: int, offset: int) -> str:
+        from primut.core.sequence import GENETIC_CODE
+
+        start = (position - 1 + self.flank_codons) * 3
+        old = GENETIC_CODE[template[start : start + 3]]
+        new = "ACDEFGHIKLMNPQRSTVWY"[(position + offset) % 20]
+        if new == old:
+            new = "W" if old != "W" else "Y"
+        return f"{old}{position}{new}"
+
+    def _uncovered(self, template: str, primer_sets: list[PrimerSet]) -> list[str]:
+        from primut.core.mutation import apply_mutations
+
+        missing: list[str] = []
+        applied: list[str] = []
+        for ps in primer_sets:
+            applied += ps.mutations
+            mutated = apply_mutations(template, [parse_mutation(m) for m in applied], self.flank_codons)
+            overlap_start = mutated.find(ps.overlap_sequence)
+            overlap_end = overlap_start + ps.overlap_length
+            fwd_end = overlap_start + ps.forward_length
+            rev_start = overlap_end - ps.reverse_length
+            for m in ps.mutations:
+                start = (parse_mutation(m)[1] - 1 + self.flank_codons) * 3
+                in_fwd = overlap_start <= start and start + 3 + 2 <= fwd_end
+                in_rev = rev_start <= start - 2 and start + 3 <= overlap_end
+                if not (in_fwd or in_rev):
+                    missing.append(m)
+        return missing
+
+    @pytest.mark.parametrize("distance", [1, 2, 3, 5, 6, 7])
+    def test_two_mutations_always_covered(self, distance: int) -> None:
+        gen = PrimerGenerator(flank_size_bases=30)
+        for seed in range(30):
+            template = self._template(seed)
+            position = 20 + seed
+            muts = [self._mutation(template, position, seed), self._mutation(template, position + distance, seed + 3)]
+            sets = gen.generate_primers(template, muts)
+            assert self._uncovered(template, sets) == [], (seed, muts)
+            assert all(ps.forward_length <= gen.MAX_PRIMER_LEN for ps in sets)
+            assert all(ps.reverse_length <= gen.MAX_PRIMER_LEN for ps in sets)
+
+    def test_three_mutations_spread_over_group_covered(self) -> None:
+        gen = PrimerGenerator(flank_size_bases=30)
+        for seed in range(30):
+            template = self._template(seed)
+            position = 30 + seed
+            muts = [self._mutation(template, position + d, seed + d) for d in (0, 4, 7)]
+            sets = gen.generate_primers(template, muts)
+            assert self._uncovered(template, sets) == [], (seed, muts)
+            covered = {m for ps in sets for m in ps.mutations}
+            assert covered == set(muts)
