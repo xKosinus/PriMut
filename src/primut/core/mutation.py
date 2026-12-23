@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 
-from primut.core.sequence import GENETIC_CODE, best_codon
+from primut.core.sequence import GENETIC_CODE, best_codon, reverse_complement
 
 #: A single parsed mutation: (original_amino_acid, 1-based coding position, new_amino_acid).
 Mutation = tuple[str, int, str]
@@ -151,6 +151,40 @@ def _create_mutated_sequence(
         # Only write back as many bases as actually fit in the window.
         mutated[idx:end] = list(new_codon[: end - idx])
     return "".join(mutated)
+
+
+def apply_mutations_in_cds(
+    sequence: str,
+    mutations: list[Mutation],
+    cds_start: int,
+    cds_end: int,
+    strand: int = 1,
+    codon_overrides: dict[int, str] | None = None,
+) -> str:
+    """
+    Return the full plasmid ``sequence`` with protein-level ``mutations`` applied inside a CDS.
+
+    Mutation positions count codons from the start of the CDS, so they must not be
+    applied to the whole plasmid (that would count from its first base). Minus-strand
+    CDSs are mutated in coding orientation and written back.
+
+    :param sequence: the full plasmid sequence.
+    :param mutations: parsed mutations (codon positions relative to the CDS).
+    :param cds_start: 0-based inclusive start of the CDS on the plus strand.
+    :param cds_end: 0-based exclusive end of the CDS on the plus strand.
+    :param strand: ``1`` (plus) or ``-1`` (minus).
+    :param codon_overrides: optional per-position mutant codon overrides.
+    :return: the mutated plasmid sequence (unchanged when there are no mutations or the CDS is invalid).
+    """
+    if not mutations or not 0 <= cds_start < cds_end <= len(sequence):
+        return sequence
+    region = sequence[cds_start:cds_end]
+    if strand < 0:
+        region = reverse_complement(region)
+    region = apply_mutations(region, mutations, 0, codon_overrides=codon_overrides)
+    if strand < 0:
+        region = reverse_complement(region)
+    return sequence[:cds_start] + region + sequence[cds_end:]
 
 
 def count_nt_changes(

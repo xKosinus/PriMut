@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy.engine import Engine
 from sqlmodel import select
 
-from primut.core.mutation import apply_mutations, parse_mutation
+from primut.core.mutation import apply_mutations_in_cds, parse_mutation
 from primut.io import note_io, plan_io, variant_io
 from primut.io.db import get_session
 from primut.io.models import MutagenesisPlan, StepOutcome, Variant
@@ -98,7 +98,7 @@ def test_rerecord_partial_reverts_child_and_creates_salvage(engine: Engine) -> N
     assert salvage.status == "salvage"
     assert salvage.verification == "sequenced"
     assert salvage.origin == "salvage"
-    assert salvage.dna == apply_mutations(PLASMID_SEQ, [parse_mutation("K2N")], 0)
+    assert salvage.dna == apply_mutations_in_cds(PLASMID_SEQ, [parse_mutation("K2N")], 30, 30 + len(CDS))
     with get_session(engine) as session:
         outcomes = session.exec(select(StepOutcome).where(StepOutcome.step_id == step.id)).all()
     assert len(outcomes) == 2
@@ -175,7 +175,9 @@ def test_create_salvage_standalone_unique_labels(engine: Engine) -> None:
     first = plan_io.create_salvage(engine, plan_id=plan.id, parent_variant_id=parent.id, mutations=["K2N", "M4G"])
     assert first.status == "salvage"
     assert first.mutations == "K2N,M4G"
-    assert first.dna == apply_mutations(PLASMID_SEQ, [parse_mutation("K2N"), parse_mutation("M4G")], 0)
+    assert first.dna == apply_mutations_in_cds(
+        PLASMID_SEQ, [parse_mutation("K2N"), parse_mutation("M4G")], 30, 30 + len(CDS)
+    )
     second = plan_io.create_salvage(engine, plan_id=plan.id, parent_variant_id=parent.id, mutations="R5A")
     assert second.label != first.label
     with pytest.raises(ValueError, match="mutations"):

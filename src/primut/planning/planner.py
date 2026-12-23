@@ -15,7 +15,7 @@ from itertools import combinations
 
 from primut.core.mutation import (
     Mutation,
-    apply_mutations,
+    apply_mutations_in_cds,
     merge_close_mutations,
     mutation_to_string,
     natural_sort_key,
@@ -25,6 +25,7 @@ from primut.core.mutation import (
 )
 from primut.planning.model import (
     AvailableConstruct,
+    CDSRef,
     GraphNode,
     GraphRound,
     GraphStep,
@@ -53,14 +54,17 @@ def _target_key(mutations: tuple[str, ...]) -> str:
 
 def _parent_sequence(
     base_sequence: str,
+    cds: CDSRef,
     parent_mutations: tuple[str, ...],
     codon_overrides: dict[int, str] | None,
 ) -> str:
-    """Return the parent's full plasmid sequence with its mutations applied."""
+    """Return the parent's full plasmid sequence with its mutations applied inside the target CDS."""
     if not parent_mutations:
         return base_sequence
     parsed: list[Mutation] = [parse_mutation(m) for m in parent_mutations]
-    return apply_mutations(base_sequence, parsed, 0, codon_overrides=codon_overrides)
+    return apply_mutations_in_cds(
+        base_sequence, parsed, cds.start, cds.end, cds.strand, codon_overrides=codon_overrides
+    )
 
 
 def _design_step(
@@ -70,7 +74,7 @@ def _design_step(
     codon_overrides: dict[int, str] | None,
 ) -> tuple[tuple[str, ...], tuple[PrimerPair, ...], bool, tuple[str, ...]]:
     """Design primers for one step; return (mutations_added, primers, needs_manual, warnings)."""
-    parent_seq = _parent_sequence(inp.base_plasmid.sequence, parent_mutations, codon_overrides)
+    parent_seq = _parent_sequence(inp.base_plasmid.sequence, inp.target_cds, parent_mutations, codon_overrides)
     window = window_from_sequence(parent_seq, inp.target_cds, inp.base_plasmid.topology)
     result = design_step_primers(
         list(added),
@@ -91,7 +95,7 @@ def _primer_groups(
 ) -> list[tuple[str, ...]]:
     """Group a target's added mutations into primer groups (merge + split)."""
     parsed = [parse_mutation(m) for m in mutations]
-    parent_seq = _parent_sequence(inp.base_plasmid.sequence, parent_mutations, codon_overrides)
+    parent_seq = _parent_sequence(inp.base_plasmid.sequence, inp.target_cds, parent_mutations, codon_overrides)
     window = window_from_sequence(parent_seq, inp.target_cds, inp.base_plasmid.topology)
     groups: list[tuple[str, ...]] = []
     for merged in merge_close_mutations(parsed, inp.primer_settings.merge_distance_nt):

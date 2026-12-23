@@ -104,3 +104,34 @@ class TestSplitAndCount:
         assert len(mutated) == len(dna)
         # count_nt_changes must not raise a zip() length error.
         assert count_nt_changes(dna, [("K", 10, "N")], flank_size_codons=30) == 0
+
+
+def test_apply_mutations_in_cds_counts_codons_from_the_cds_start() -> None:
+    from primut.core.mutation import apply_mutations, apply_mutations_in_cds, parse_mutation
+
+    flank = "GGGGGGGGGGGG"
+    cds = "ATGAAACTTTAA"
+    plasmid = flank + cds + flank
+    mutated = apply_mutations_in_cds(plasmid, [parse_mutation("K2N")], len(flank), len(flank) + len(cds))
+    changed = [i for i, (a, b) in enumerate(zip(plasmid, mutated, strict=True)) if a != b]
+    assert changed and all(len(flank) + 3 <= i < len(flank) + 6 for i in changed)
+    # Applied to the whole plasmid (the old behaviour) the change lands in the flank.
+    whole = apply_mutations(plasmid, [parse_mutation("K2N")], 0)
+    assert whole != mutated
+
+
+def test_apply_mutations_in_cds_minus_strand_and_invalid_cds() -> None:
+    from primut.core.mutation import apply_mutations_in_cds, parse_mutation
+    from primut.core.sequence import reverse_complement
+
+    flank = "CCCCCCCCCCCC"
+    cds = "ATGAAACTTTAA"
+    plus = flank + cds + flank
+    minus = flank + reverse_complement(cds) + flank
+    mutation = [parse_mutation("K2N")]
+    start, end = len(flank), len(flank) + len(cds)
+    on_plus = apply_mutations_in_cds(plus, mutation, start, end, 1)
+    on_minus = apply_mutations_in_cds(minus, mutation, start, end, -1)
+    assert on_minus[start:end] == reverse_complement(on_plus[start:end])
+    assert apply_mutations_in_cds(plus, mutation, end, start) == plus  # invalid CDS: unchanged
+    assert apply_mutations_in_cds(plus, [], start, end) == plus

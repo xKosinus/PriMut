@@ -1169,7 +1169,7 @@ def _derive_salvage_dna(
     mutations: list[str],
 ) -> str:
     """Return the DNA sequence for a salvage construct (parent dna or base plasmid + mutations)."""
-    from primut.core.mutation import apply_mutations, parse_mutation
+    from primut.core.mutation import parse_mutation
 
     if parent_variant is not None and parent_variant.dna:
         base = parent_variant.dna
@@ -1182,7 +1182,7 @@ def _derive_salvage_dna(
         base = plasmid.sequence
         parent_mutations = _canonical_list(parent_variant.mutations) if parent_variant is not None else []
     applied = sorted(set(parent_mutations) | set(mutations), key=lambda m: parse_mutation(m)[1])
-    return apply_mutations(base, [parse_mutation(m) for m in applied], 0)
+    return _apply_in_cds(base, applied, session.get(CodingSequence, plan.target_cds_id))
 
 
 def _create_salvage_in_session(
@@ -2038,21 +2038,12 @@ def list_steps(engine: Engine, plan_version_id: int) -> list[PlanStep]:
 
 def _apply_in_cds(sequence: str, mutations: list[str], cds: CodingSequence | None) -> str:
     """Apply protein-level ``mutations`` to the codons of ``cds`` inside the full ``sequence``."""
-    from primut.core.mutation import apply_mutations, parse_mutation
-    from primut.core.sequence import reverse_complement
+    from primut.core.mutation import apply_mutations_in_cds, parse_mutation
 
+    if cds is None:
+        return sequence  # unknown CDS: leave the sequence unchanged
     parsed = [parse_mutation(m) for m in mutations]
-    if not parsed:
-        return sequence
-    if cds is None or not 0 <= cds.start < cds.end <= len(sequence):
-        return sequence  # unknown or wrapping CDS: leave the sequence unchanged
-    region = sequence[cds.start : cds.end]
-    if cds.strand < 0:
-        region = reverse_complement(region)
-    region = apply_mutations(region, parsed, 0)
-    if cds.strand < 0:
-        region = reverse_complement(region)
-    return sequence[: cds.start] + region + sequence[cds.end :]
+    return apply_mutations_in_cds(sequence, parsed, cds.start, cds.end, cds.strand)
 
 
 def step_template_sequences(engine: Engine, plan_id: int) -> tuple[dict[int, str], bool]:

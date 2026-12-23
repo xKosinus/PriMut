@@ -252,3 +252,28 @@ def test_plan_excluded_reuse_keeps_invariants() -> None:
     for target in graph.targets:
         assert target.key in node_muts
     assert all(w.code == "reuse_rejected" for w in graph.warnings)
+
+
+def _differences(primer: str, template: str) -> int:
+    from primut.planning.primer_edit import mutated_positions
+
+    return len(mutated_positions(primer, template))
+
+
+def test_parent_mutations_are_applied_inside_the_cds() -> None:
+    """Round-2 primers must carry the earlier mutation (no reversion of K2N)."""
+    from primut.core.mutation import apply_mutations_in_cds, parse_mutation
+    from primut.planning.planner import plan
+
+    graph = plan(_input([("K2N",), ("K2N", "M4G")]))
+    step = next(s for s in graph.steps if s.child_key == "K2N,M4G")
+    parent = apply_mutations_in_cds(PLASMID_SEQ, [parse_mutation("K2N")], CDS_START, CDS_END)
+    assert parent != PLASMID_SEQ
+    assert parent[CDS_START + 3 : CDS_START + 6] != "AAA"  # codon 2 is no longer K
+    assert step.primers
+    for pair in step.primers:
+        for primer in (pair.forward, pair.reverse):
+            # Only the new M4G codon (<= 3 bases) may differ from the real parent construct.
+            assert _differences(primer, parent) <= 3
+        # The forward primer spans codon 2: against the wildtype it would also differ at K2N.
+        assert _differences(pair.forward, PLASMID_SEQ) > _differences(pair.forward, parent)
