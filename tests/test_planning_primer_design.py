@@ -212,3 +212,30 @@ def test_circular_primer_design_has_plasmid_coordinates() -> None:
     assert result.needs_manual_design is False
     pair = result.primers[0]
     assert 0 <= pair.binding_start < pair.binding_end <= len(seq)
+
+
+def test_pair_records_overlap_tm_and_per_primer_mutations() -> None:
+    import random
+
+    from primut.core.sequence import GENETIC_CODE
+    from primut.planning.model import CDSRef, PrimerSettings
+    from primut.planning.primer_design import design_step_primers, window_from_sequence
+
+    rng = random.Random(3)  # noqa: S311
+    sense = [c for c, aa in GENETIC_CODE.items() if aa != "*"]
+    flank = "".join(rng.choice("ACGT") for _ in range(30))
+    cds = "ATG" + "".join(rng.choice(sense) for _ in range(118)) + "TAA"
+    plasmid = flank + cds + flank
+    cds_ref = CDSRef("x", 30, 30 + len(cds), 1, 1)
+
+    def mutation(pos: int) -> str:
+        old = GENETIC_CODE[cds[(pos - 1) * 3 : (pos - 1) * 3 + 3]]
+        return f"{old}{pos}{'W' if old != 'W' else 'Y'}"
+
+    muts = [mutation(40), mutation(47)]
+    window = window_from_sequence(plasmid, cds_ref, "linear")
+    result = design_step_primers(muts, plasmid, cds_ref, window, PrimerSettings())
+    assert not result.needs_manual_design
+    for pair in result.primers:
+        assert pair.overlap_tm > 0
+        assert set(pair.forward_mutations) | set(pair.reverse_mutations) == set(pair.mutations)

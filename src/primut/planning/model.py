@@ -223,6 +223,18 @@ class PrimerPair:
     overlap_end: int
     warnings: tuple[str, ...] = ()
     manual: bool = False
+    overlap_tm: float = 0.0
+    forward_mutations: tuple[str, ...] = ()
+    reverse_mutations: tuple[str, ...] = ()
+
+    def covered_mutations(self, side: str) -> tuple[str, ...]:
+        """
+        Return the mutations lying inside the forward (``"fwd"``) or reverse primer.
+
+        Pairs stored before per-primer coverage was tracked fall back to all the pair's mutations.
+        """
+        own = self.forward_mutations if side == "fwd" else self.reverse_mutations
+        return own or self.mutations
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-compatible dictionary."""
@@ -245,6 +257,9 @@ class PrimerPair:
             overlap_end=int(data.get("overlap_end", 0)),
             warnings=tuple(str(w) for w in data.get("warnings", [])),
             manual=bool(data.get("manual", False)),
+            overlap_tm=float(data.get("overlap_tm", 0.0)),
+            forward_mutations=tuple(str(m) for m in data.get("forward_mutations", [])),
+            reverse_mutations=tuple(str(m) for m in data.get("reverse_mutations", [])),
         )
 
 

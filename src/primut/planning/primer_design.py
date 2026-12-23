@@ -188,6 +188,19 @@ def _pair_from_primer_set(
     binding_end = overlap_start + len(primer_set.forward_primer)
     p_overlap_start, p_overlap_end = _to_plasmid_coords(window, overlap_start, overlap_end, plasmid_length)
     p_binding_start, p_binding_end = _to_plasmid_coords(window, binding_start, binding_end, plasmid_length)
+    flank_nt = window.flank_bases
+    forward_span = (overlap_start, overlap_start + len(primer_set.forward_primer))
+    reverse_span = (overlap_end - len(primer_set.reverse_primer), overlap_end)
+
+    def covered(span: tuple[int, int]) -> tuple[str, ...]:
+        """Return the step mutations whose whole codon lies inside ``span``."""
+        return tuple(
+            m
+            for m in primer_set.mutations
+            if span[0] <= (parse_mutation(m)[1] - 1) * 3 + flank_nt
+            and (parse_mutation(m)[1] - 1) * 3 + flank_nt + 3 <= span[1]
+        )
+
     warnings: list[str] = []
     if primer_set.forward_gc_status not in ("ok", "optimal"):
         warnings.append(f"forward primer GC {primer_set.forward_gc_status}")
@@ -209,6 +222,9 @@ def _pair_from_primer_set(
         overlap_end=p_overlap_end,
         warnings=tuple(warnings),
         manual=False,
+        overlap_tm=primer_set.overlap_tm,
+        forward_mutations=covered(forward_span),
+        reverse_mutations=covered(reverse_span),
     )
 
 

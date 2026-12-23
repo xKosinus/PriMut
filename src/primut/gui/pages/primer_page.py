@@ -44,6 +44,7 @@ TABLE_HEADERS: tuple[str, ...] = (
     "Primer Sequence",
     "Length",
     "Tm (°C)",
+    "Overlap Tm (°C)",
     "GC (%)",
     "Mutations",
     "Warnings",
@@ -52,7 +53,8 @@ TABLE_HEADERS: tuple[str, ...] = (
 _COL_SEQUENCE = 3
 _COL_LENGTH = 4
 _COL_TM = 5
-_COL_GC = 6
+_COL_OVERLAP_TM = 6
+_COL_GC = 7
 
 #: Row height (in pixels) of the tabular view.
 _TABLE_MIN_HEIGHT = 320
@@ -128,6 +130,7 @@ class PrimerRow:
     pair_index: int = 0
     side: str = ""
     mutated: tuple[int, ...] = ()
+    overlap_tm: float = 0.0
 
 
 def gc_band(gc: float) -> str:
@@ -315,10 +318,24 @@ class PrimerPage(ScrollableFrame):
                 for ps in primer_sets
                 for row in (
                     PrimerRow(
-                        "", ps.set_id, f"{ps.set_id}_Fwd", ps.forward_primer, ps.forward_tm, ps.forward_gc_content, ""
+                        "",
+                        ps.set_id,
+                        f"{ps.set_id}_Fwd",
+                        ps.forward_primer,
+                        ps.forward_tm,
+                        ps.forward_gc_content,
+                        "",
+                        overlap_tm=ps.overlap_tm,
                     ),
                     PrimerRow(
-                        "", ps.set_id, f"{ps.set_id}_Rev", ps.reverse_primer, ps.reverse_tm, ps.reverse_gc_content, ""
+                        "",
+                        ps.set_id,
+                        f"{ps.set_id}_Rev",
+                        ps.reverse_primer,
+                        ps.reverse_tm,
+                        ps.reverse_gc_content,
+                        "",
+                        overlap_tm=ps.overlap_tm,
                     ),
                 )
             ]
@@ -330,6 +347,7 @@ class PrimerPage(ScrollableFrame):
         labels = {node.node_id: node.label for node in graph.nodes}
         lines: list[str] = []
         rows: list[PrimerRow] = []
+        children: list[str] = []
         count = 0
         step_ids = self._step_ids(graph)
         for step_index, step in enumerate(graph.steps):
@@ -343,11 +361,11 @@ class PrimerPage(ScrollableFrame):
             lines.append(f"Round {step.round_number} · {parent} → {child} ({mutations}):")
             for pair_index, pair in enumerate(step.primers):
                 count += 1
-                rows.extend(
-                    self._rows_for_pair(
-                        step.round_number, f"{parent} → {child}", child, pair, step_ids[step_index], pair_index
-                    )
+                pair_rows = self._rows_for_pair(
+                    step.round_number, f"{parent} → {child}", child, pair, step_ids[step_index], pair_index
                 )
+                rows.extend(pair_rows)
+                children.extend([child] * len(pair_rows))
                 lines.append(
                     f"  Fwd  {pair.forward}  Tm {pair.forward_tm:.1f} °C  GC {pair.forward_gc:.1f}%    "
                     f"Rev  {pair.reverse}  Tm {pair.reverse_tm:.1f} °C  GC {pair.reverse_gc:.1f}%    "
@@ -358,8 +376,19 @@ class PrimerPage(ScrollableFrame):
         self._primer_count_value = count
         if not graph.steps:
             lines.append("This plan has no planned steps (no primers needed).")
-        self._set_rows(self._mark_mutations(rows))
+        self._set_rows(self._mark_mutations(self._disambiguate_names(rows, children)))
         self._list.set_content("\n".join(lines))
+
+    @staticmethod
+    def _disambiguate_names(rows: list[PrimerRow], children: list[str]) -> list[PrimerRow]:
+        """Prefix the construct name to primers whose name is shared by a different sequence."""
+        sequences: dict[str, set[str]] = {}
+        for row in rows:
+            sequences.setdefault(row.name, set()).add(row.sequence)
+        return [
+            replace(row, name=f"{child}_{row.name}") if len(sequences[row.name]) > 1 else row
+            for row, child in zip(rows, children, strict=True)
+        ]
 
     def _mark_mutations(self, rows: list[PrimerRow]) -> list[PrimerRow]:
         """Return ``rows`` with the bases that differ from each step's parent construct marked."""
@@ -393,38 +422,32 @@ class PrimerPage(ScrollableFrame):
         pair_index: int = 0,
     ) -> list[PrimerRow]:
         """Return the forward and reverse :class:`PrimerRow` of one designed primer pair."""
-        mutations = ", ".join(pair.mutations)
-        joined = "+".join(pair.mutations)
-        base = child if joined in child else f"{child}_{joined}"
         warnings = "; ".join(pair.warnings)
-        return [
-            PrimerRow(
-                str(round_number),
-                step,
-                f"{base}_Fwd",
-                pair.forward,
-                pair.forward_tm,
-                pair.forward_gc,
-                mutations,
-                warnings,
-                step_id,
-                pair_index,
-                "fwd",
-            ),
-            PrimerRow(
-                str(round_number),
-                step,
-                f"{base}_Rev",
-                pair.reverse,
-                pair.reverse_tm,
-                pair.reverse_gc,
-                mutations,
-                warnings,
-                step_id,
-                pair_index,
-                "rev",
-            ),
-        ]
+        rows: list[PrimerRow] = []
+        for side, suffix, tm, gc, sequence in (
+            ("fwd", "Fwd", pair.forward_tm, pair.forward_gc, pair.forward),
+            ("rev", "Rev", pair.reverse_tm, pair.reverse_gc, pair.reverse),
+        ):
+            covered = pair.covered_mutations(side)
+            joined = "+".join(covered)
+            base = joined or child
+            rows.append(
+                PrimerRow(
+                    str(round_number),
+                    step,
+                    f"{base}_{suffix}",
+                    sequence,
+                    tm,
+                    gc,
+                    ", ".join(covered),
+                    warnings,
+                    step_id,
+                    pair_index,
+                    side,
+                    overlap_tm=pair.overlap_tm,
+                )
+            )
+        return rows
 
     def _step_ids(self, graph: Any) -> list[int | None]:
         """Return the database id of each graph step (same order), ``None`` if unavailable."""
@@ -503,6 +526,7 @@ class PrimerPage(ScrollableFrame):
                 row.sequence,
                 str(len(row.sequence)),
                 f"{row.tm:.1f}",
+                f"{row.overlap_tm:.1f}" if row.overlap_tm else "",
                 f"{row.gc:.1f}",
                 row.mutations,
                 row.warnings,
@@ -520,7 +544,7 @@ class PrimerPage(ScrollableFrame):
                     item.setForeground(QBrush(QColor("#000000")))
                     item.setFont(bold)
                     item.setToolTip(f"GC content: {band}")
-                if col in (_COL_TM, _COL_GC, _COL_LENGTH):
+                if col in (_COL_TM, _COL_OVERLAP_TM, _COL_GC, _COL_LENGTH):
                     item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 self._table.setItem(index, col, item)
 

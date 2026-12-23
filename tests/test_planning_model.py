@@ -104,3 +104,18 @@ def test_plan_graph_to_dict_from_dict_round_trip() -> None:
     # Context fields of the input are not part of the graph.
     assert cds.name == "gfp"
     assert plasmid.name == "pET"
+
+
+def test_primer_pair_per_primer_mutations_round_trip() -> None:
+    from primut.planning.model import PrimerPair
+
+    pair = PrimerPair("A", "T", 60.0, 60.0, 50.0, 50.0, ("H153F", "G160D"), 0, 1, 0, 1)
+    assert pair.covered_mutations("fwd") == ("H153F", "G160D")  # legacy fallback
+    pair = PrimerPair(
+        "A", "T", 60.0, 60.0, 50.0, 50.0, ("H153F", "G160D"), 0, 1, 0, 1,
+        overlap_tm=61.5, forward_mutations=("G160D",), reverse_mutations=("H153F",),
+    )  # fmt: skip
+    again = PrimerPair.from_dict(pair.to_dict())
+    assert again == pair
+    assert again.covered_mutations("fwd") == ("G160D",)
+    assert again.covered_mutations("rev") == ("H153F",)

@@ -100,3 +100,31 @@ def test_primer_page_table_empty_without_plans(app_instance, qapp) -> None:
     page = app_instance._page("PrimerPage")
     page.refresh()
     assert page.table_row_count() == 0
+
+
+def test_rows_name_primers_after_mutations_they_contain() -> None:
+    from primut.gui.pages.primer_page import PrimerPage
+    from primut.planning.model import PrimerPair
+
+    pair = PrimerPair(
+        "ACGT", "TGCA", 60.0, 61.0, 50.0, 50.0, ("H153F", "G160D"), 0, 4, 0, 4,
+        overlap_tm=58.2, forward_mutations=("H153F", "G160D"), reverse_mutations=("H153F",),
+    )  # fmt: skip
+    fwd, rev = PrimerPage._rows_for_pair(1, "p -> c", "c", pair)
+    assert fwd.name == "H153F+G160D_Fwd"
+    assert rev.name == "H153F_Rev"
+    assert fwd.mutations == "H153F, G160D"
+    assert rev.mutations == "H153F"
+    assert fwd.overlap_tm == rev.overlap_tm == 58.2
+
+
+def test_rows_disambiguate_shared_names_with_construct() -> None:
+    from primut.gui.pages.primer_page import PrimerPage, PrimerRow
+
+    rows = [
+        PrimerRow("1", "s", "G154D_Fwd", "AAA", 60.0, 50.0, "G154D"),
+        PrimerRow("1", "s", "G154D_Fwd", "CCC", 60.0, 50.0, "G154D"),
+        PrimerRow("1", "s", "M110C_Fwd", "GGG", 60.0, 50.0, "M110C"),
+    ]
+    named = PrimerPage._disambiguate_names(rows, ["X,G154D", "Y,G154D", "M110C"])
+    assert [r.name for r in named] == ["X,G154D_G154D_Fwd", "Y,G154D_G154D_Fwd", "M110C_Fwd"]
