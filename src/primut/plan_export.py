@@ -259,6 +259,7 @@ def build_protocol(engine: Engine, plan_id: int, version: int | None = None) -> 
                     source=record.source,
                     reused_by=list(record.reused_by),
                     reactions_saved=record.reactions_saved,
+                    projects=list(record.projects),
                 )
             )
     warnings = [w.message for w in graph.warnings] if graph is not None else []

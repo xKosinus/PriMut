@@ -34,7 +34,7 @@ from primut.gui.pages.wizard_pages import (
     WizardStep,
 )
 from primut.io import plan_io, plasmid_io
-from primut.planning.model import CDSRef, PlasmidRef, PrimerSettings, ProtocolMode
+from primut.planning.model import AvailableConstruct, CDSRef, PlasmidRef, PrimerSettings, ProtocolMode
 
 if TYPE_CHECKING:
     from primut.gui.app import MutagenesisApp
@@ -305,13 +305,31 @@ class NewPlanWizard(QDialog):
             cds_id=None,
         )
 
+    def _existing_constructs(self) -> tuple[AvailableConstruct, ...]:
+        """Return achieved variants of other projects on the same plasmid and CDS (reused instead of rebuilt)."""
+        sequence = self.base_sequence_step.sequence()
+        start, end = self.plasmid_step.start(), self.plasmid_step.end()
+        if not sequence or not 0 <= start < end <= len(sequence):
+            return ()
+        try:
+            return tuple(
+                plan_io.list_available_constructs_for_sequence(
+                    self._app.engine,
+                    sequence_digest=plasmid_io.sequence_hash(sequence),
+                    cds_start=start,
+                    cds_end=end,
+                )
+            )
+        except Exception:
+            return ()
+
     def _refresh_review_inputs(self) -> None:
         """Push the current wizard inputs into the review widget."""
         self.review_step.review.set_plan_inputs(
             self._plasmid_ref(),
             self._cds_ref(),
             self.mutations_step.targets(),
-            (),
+            self._existing_constructs(),
             PrimerSettings(),
             ProtocolMode.STANDARD,
             "",

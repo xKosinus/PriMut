@@ -352,7 +352,9 @@ class RePlanDialog(QDialog):
         prefix = stored.get("label_prefix", "")
         excluded = tuple(stored.get("excluded_reuse", []))
         available = tuple(
-            plan_io.list_available_constructs(engine, base_plasmid_id=plan.base_plasmid_id, cds_id=plan.target_cds_id)
+            plan_io.list_available_constructs(
+                engine, base_plasmid_id=plan.base_plasmid_id, cds_id=plan.target_cds_id, exclude_plan_id=plan.id
+            )
         )
         self.review.set_plan_inputs(plasmid_ref, cds_ref, targets, available, settings, mode, prefix, excluded)
         self.review._pairs_spin.setValue(int(stored.get("max_primer_groups_per_step", 1)))
@@ -628,7 +630,9 @@ class AmendDialog(QDialog):
         self._excluded_reuse = tuple(str(x) for x in stored.get("excluded_reuse", []))
         self._max_primer_groups = int(stored.get("max_primer_groups_per_step", 1))
         self._available = tuple(
-            plan_io.list_available_constructs(engine, base_plasmid_id=plan.base_plasmid_id, cds_id=plan.target_cds_id)
+            plan_io.list_available_constructs(
+                engine, base_plasmid_id=plan.base_plasmid_id, cds_id=plan.target_cds_id, exclude_plan_id=plan.id
+            )
         )
         child_variant = variant_io.get_variant_by_id(engine, step.child_variant_id)
         if child_variant is not None:
@@ -890,7 +894,9 @@ class BranchDialog(QDialog):
         self._excluded_reuse = tuple(str(x) for x in stored.get("excluded_reuse", []))
         self._max_primer_groups = int(stored.get("max_primer_groups_per_step", 1))
         self._available = tuple(
-            plan_io.list_available_constructs(engine, base_plasmid_id=plan.base_plasmid_id, cds_id=plan.target_cds_id)
+            plan_io.list_available_constructs(
+                engine, base_plasmid_id=plan.base_plasmid_id, cds_id=plan.target_cds_id, exclude_plan_id=plan.id
+            )
         )
         self._fork_combo.blockSignals(True)
         self._fork_combo.clear()

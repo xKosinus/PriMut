@@ -106,15 +106,20 @@ class AvailableConstruct:
 
     variant: VariantRef
     origin: str = "databank"
+    projects: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-compatible dictionary."""
-        return {"variant": self.variant.to_dict(), "origin": self.origin}
+        return {"variant": self.variant.to_dict(), "origin": self.origin, "projects": list(self.projects)}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> AvailableConstruct:
         """Rebuild an available construct from :meth:`to_dict` output."""
-        return cls(variant=VariantRef.from_dict(data["variant"]), origin=str(data.get("origin", "databank")))
+        return cls(
+            variant=VariantRef.from_dict(data["variant"]),
+            origin=str(data.get("origin", "databank")),
+            projects=tuple(str(p) for p in data.get("projects", [])),
+        )
 
 
 @dataclass(frozen=True)
@@ -341,6 +346,7 @@ class ReuseRecord:
     source: str
     reused_by: tuple[str, ...] = ()
     reactions_saved: int = 0
+    projects: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-compatible dictionary."""
@@ -349,6 +355,7 @@ class ReuseRecord:
             "source": self.source,
             "reused_by": list(self.reused_by),
             "reactions_saved": self.reactions_saved,
+            "projects": list(self.projects),
         }
 
     @classmethod
@@ -359,6 +366,7 @@ class ReuseRecord:
             source=str(data.get("source", "databank")),
             reused_by=tuple(str(k) for k in data.get("reused_by", [])),
             reactions_saved=int(data.get("reactions_saved", 0)),
+            projects=tuple(str(p) for p in data.get("projects", [])),
         )
 
 

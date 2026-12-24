@@ -140,6 +140,7 @@ class ReuseInfo:
     source: str
     reused_by: list[str] = field(default_factory=list)
     reactions_saved: int = 0
+    projects: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -165,6 +166,11 @@ class Protocol:
     label_prefix: str = ""
     generated_at: str | None = None
     mode: str = ProtocolMode.STANDARD.value
+
+    @property
+    def existing_projects(self) -> dict[str, str]:
+        """Return ``{variant label: "project(s)"}`` for constructs that already exist (reused, not rebuilt)."""
+        return {r.construct: ", ".join(r.projects) if r.projects else "databank" for r in self.reuse}
 
     @property
     def is_empty(self) -> bool:
@@ -293,6 +299,7 @@ class Protocol:
             "source": r.source,
             "reused_by": list(r.reused_by),
             "reactions_saved": r.reactions_saved,
+            "projects": list(r.projects),
         }
 
 

@@ -470,6 +470,7 @@ class PlanDetailPage(ScrollableFrame):
 
         # Variants tab
         target_rows = plan_io.list_targets(engine, plan_id)
+        existing_notes = plan_io.existing_variant_notes(engine, plan_id)
         self._variants_table.setRowCount(len(target_rows))
         for row_index, target in enumerate(target_rows):
             variant = variant_io.get_variant_by_id(engine, target.variant_id)
@@ -485,6 +486,9 @@ class PlanDetailPage(ScrollableFrame):
                     )
                 else:
                     notes_text = ""
+                existing = existing_notes.get(target.variant_id, "")
+                if existing:
+                    notes_text = f"{existing}; {notes_text}" if notes_text else existing
                 values = [
                     variant.label,
                     variant.mutations,

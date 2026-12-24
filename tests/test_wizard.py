@@ -524,3 +524,21 @@ def test_wizard_step3_add_row_collects_editor_mutations(app_instance, qapp: QApp
     step._selector.mutation_selected.emit("M4G")
     step._selector.mutation_selected.emit("R5A")
     assert [t.mutations for t in step.targets()] == [("K2N",), ("M4G", "R5A")]
+
+
+def test_wizard_offers_achieved_variants_of_other_projects(qapp: QApplication, app_instance) -> None:
+    from primut.io import plan_io, plasmid_io, variant_io
+
+    seq = "AGCTAGCTAGCTAGCTAGCTAGCTAGCTAG" + "ATGAAACTTATGCGAGTTGAGAGCTAA" + "AGCTAGCTAGCTAGCTAGCTAGCTAGCTAG"
+    engine = app_instance.engine
+    plasmid = plasmid_io.create_plasmid(engine, name="pET", sequence=seq)
+    cds = plasmid_io.add_cds(engine, plasmid.id, name="gfp", start=30, end=57, is_target=True)
+    plan = plan_io.create_plan(engine, name="Project A", base_plasmid_id=plasmid.id, target_cds_id=cds.id)
+    assert plan.id is not None
+    variant_io.add_variant(engine, "K2N", "K2N", plasmid_id=plasmid.id, cds_id=cds.id, status="achieved")
+
+    wizard = _wizard(app_instance)
+    wizard.base_sequence_step.set_sequence(seq)
+    wizard.plasmid_step.set_cds(name="gfp", start=30, end=57)
+    offered = wizard._existing_constructs()
+    assert [c.variant.label for c in offered] == ["K2N"]

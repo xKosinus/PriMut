@@ -444,6 +444,7 @@ def plan(inp: PlannerInput) -> PlanGraph:
             source=source,
             reused_by=_sorted_mutations(used),
             reactions_saved=len(used),
+            projects=reuse_candidates[key].projects if key in reuse_candidates else (),
         )
         for key, (source, used) in sorted(reuse_records.items(), key=lambda item: natural_sort_key(item[0]))
     )

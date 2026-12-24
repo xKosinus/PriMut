@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from sqlalchemy import Column, func
 from sqlalchemy.engine import Engine
-from sqlmodel import select
+from sqlmodel import col, select
 
 from primut.io.db import (
     Amendment,
@@ -140,6 +140,44 @@ def create_plan(
         return plan
 
 
+def _get_or_create_plasmid_and_cds(
+    session: Session,
+    *,
+    plasmid_name: str,
+    sequence: str,
+    topology: str,
+    cds_name: str,
+    cds_start: int,
+    cds_end: int,
+) -> tuple[Plasmid, CodingSequence]:
+    """
+    Return the plasmid and target CDS rows for a plan, reusing existing rows with the same sequence.
+
+    A plasmid with an identical sequence (hash) and a CDS with identical coordinates are shared between
+    plans, so variants built in one project are recognised as existing ones in the next.
+    """
+    from primut.io.plasmid_io import sequence_hash
+
+    digest = sequence_hash(sequence)
+    plasmid = session.exec(select(Plasmid).where(Plasmid.sequence_hash == digest)).first()
+    if plasmid is None:
+        plasmid = Plasmid(name=plasmid_name, sequence=sequence, topology=topology, sequence_hash=digest)
+        session.add(plasmid)
+        session.flush()
+    cds = session.exec(
+        select(CodingSequence).where(
+            CodingSequence.plasmid_id == (plasmid.id or 0),
+            CodingSequence.start == cds_start,
+            CodingSequence.end == cds_end,
+        )
+    ).first()
+    if cds is None:
+        cds = CodingSequence(plasmid_id=plasmid.id or 0, name=cds_name, start=cds_start, end=cds_end, is_target=True)
+        session.add(cds)
+        session.flush()
+    return plasmid, cds
+
+
 def create_draft_plan(
     engine: Engine,
     *,
@@ -171,8 +209,6 @@ def create_draft_plan(
     :return: the new :class:`MutagenesisPlan` with ``current_version == 1``.
     :raises ValueError: if the name, plasmid name, topology, or coordinates are invalid.
     """
-    from primut.io.plasmid_io import sequence_hash
-
     if not name:
         msg = "plan name must not be empty"
         raise ValueError(msg)
@@ -186,23 +222,15 @@ def create_draft_plan(
         msg = f"invalid CDS coordinates {cds_start}..{cds_end} for a plasmid of length {len(sequence)}"
         raise ValueError(msg)
     with get_session(engine) as session:
-        plasmid = Plasmid(
-            name=plasmid_name,
+        plasmid, cds = _get_or_create_plasmid_and_cds(
+            session,
+            plasmid_name=plasmid_name,
             sequence=sequence,
             topology=topology,
-            sequence_hash=sequence_hash(sequence),
+            cds_name=cds_name,
+            cds_start=cds_start,
+            cds_end=cds_end,
         )
-        session.add(plasmid)
-        session.flush()
-        cds = CodingSequence(
-            plasmid_id=plasmid.id or 0,
-            name=cds_name,
-            start=cds_start,
-            end=cds_end,
-            is_target=True,
-        )
-        session.add(cds)
-        session.flush()
         plan = MutagenesisPlan(
             name=name,
             base_plasmid_id=plasmid.id or 0,
@@ -764,8 +792,6 @@ def create_planned_draft(
     :return: the new :class:`MutagenesisPlan`.
     :raises ValueError: if the name, plasmid name, topology, or coordinates are invalid.
     """
-    from primut.io.plasmid_io import sequence_hash
-
     if not name:
         msg = "plan name must not be empty"
         raise ValueError(msg)
@@ -779,23 +805,15 @@ def create_planned_draft(
         msg = f"invalid CDS coordinates {cds_start}..{cds_end} for a plasmid of length {len(sequence)}"
         raise ValueError(msg)
     with get_session(engine) as session:
-        plasmid = Plasmid(
-            name=plasmid_name,
+        plasmid, cds = _get_or_create_plasmid_and_cds(
+            session,
+            plasmid_name=plasmid_name,
             sequence=sequence,
             topology=topology,
-            sequence_hash=sequence_hash(sequence),
+            cds_name=cds_name,
+            cds_start=cds_start,
+            cds_end=cds_end,
         )
-        session.add(plasmid)
-        session.flush()
-        cds = CodingSequence(
-            plasmid_id=plasmid.id or 0,
-            name=cds_name,
-            start=cds_start,
-            end=cds_end,
-            is_target=True,
-        )
-        session.add(cds)
-        session.flush()
         plan = MutagenesisPlan(
             name=name,
             base_plasmid_id=plasmid.id or 0,
@@ -829,7 +847,7 @@ def _load_zero_step_graph(
 ) -> Any:
     """Build a graph for a version with no steps but at least one target (all targets satisfied)."""
     from primut.core.mutation import variant_key
-    from primut.planning.model import GraphNode, PlanGraph, VariantRef
+    from primut.planning.model import GraphNode, PlanGraph, ReuseRecord, VariantRef
 
     target_rows = sorted(
         session.exec(select(PlanTarget).where(PlanTarget.plan_id == plan.id)).all(),
@@ -868,12 +886,30 @@ def _load_zero_step_graph(
     plasmid = session.get(Plasmid, plan.base_plasmid_id)
     cds = session.get(CodingSequence, plan.target_cds_id)
     targets = tuple(ref(v) for v in variants)
+    # Every target already exists, so each one is a reused construct (with the project(s) that built it).
+    existing = [
+        v
+        for v in variants
+        if ref(v).key != root.key and (v.status in ("achieved", "verified") or v.verification != "none")
+    ]
+    projects = variant_projects(session, [v.id for v in existing if v.id is not None], exclude_plan_id=plan.id)
+    reuse = tuple(
+        ReuseRecord(
+            construct_key=ref(v).key,
+            source="databank",
+            reused_by=(ref(v).key,),
+            reactions_saved=1,
+            projects=projects.get(v.id or 0, ()),
+        )
+        for v in existing
+    )
     return PlanGraph(
         root=root,
         nodes=tuple(nodes.values()),
         steps=(),
         rounds=(),
         targets=targets,
+        reuse=reuse,
         estimated_reactions=0,
         estimated_rounds=0,
         label_prefix=str(stored.get("label_prefix", "")),
@@ -1059,12 +1095,17 @@ def load_plan_graph(engine: Engine, plan_id: int, version: int | None = None) ->
                 key = ref(variant).key
                 if key in {t.key for t in targets}:
                     reuse_used.setdefault(key, set()).add(key)
+        key_to_variant_id = {ref(variant).key: vid for vid, variant in variant_cache.items()}
+        projects_by_variant = variant_projects(
+            session, [key_to_variant_id[key] for key in reuse_used if key in key_to_variant_id], exclude_plan_id=plan_id
+        )
         reuse = tuple(
             ReuseRecord(
                 construct_key=key,
                 source="databank",
                 reused_by=tuple(sorted(used, key=natural_sort_key)),
                 reactions_saved=len(used),
+                projects=projects_by_variant.get(key_to_variant_id.get(key, 0), ()),
             )
             for key, used in sorted(reuse_used.items(), key=lambda item: natural_sort_key(item[0]))
         )
@@ -1116,25 +1157,80 @@ def load_plan_graph(engine: Engine, plan_id: int, version: int | None = None) ->
         )
 
 
-def list_available_constructs(engine: Engine, *, base_plasmid_id: int, cds_id: int) -> list[AvailableConstruct]:
+def variant_projects(
+    session: Session, variant_ids: list[int], *, exclude_plan_id: int | None = None
+) -> dict[int, tuple[str, ...]]:
     """
-    List databank variants that may be reused for a plasmid/CDS.
+    Return, per variant, the names of the plans that build it in their current version.
 
-    A variant is available when its status is ``achieved`` or its verification
-    is not ``none`` and it belongs to the same plasmid or CDS.
+    :param session: an open session.
+    :param variant_ids: the variants to look up.
+    :param exclude_plan_id: a plan to leave out (the plan being planned or shown).
+    :return: ``{variant_id: (plan name, ...)}``; variants no plan builds are absent.
+    """
+    if not variant_ids:
+        return {}
+    statement = (
+        select(col(PlanStep.child_variant_id), col(MutagenesisPlan.name), col(MutagenesisPlan.id))
+        .join(PlanVersion, col(PlanStep.plan_version_id) == col(PlanVersion.id))
+        .join(MutagenesisPlan, col(PlanVersion.plan_id) == col(MutagenesisPlan.id))
+        .where(
+            col(PlanStep.child_variant_id).in_(variant_ids),
+            col(PlanVersion.version) == col(MutagenesisPlan.current_version),
+        )
+        .order_by(col(MutagenesisPlan.id))
+    )
+    found: dict[int, list[str]] = {}
+    for variant_id, plan_name, plan_id in session.exec(statement).all():
+        if plan_id == exclude_plan_id:
+            continue
+        names = found.setdefault(variant_id, [])
+        if plan_name not in names:
+            names.append(plan_name)
+    return {vid: tuple(names) for vid, names in found.items()}
+
+
+def list_available_constructs_for_sequence(
+    engine: Engine,
+    *,
+    sequence_digest: str,
+    cds_start: int,
+    cds_end: int,
+    exclude_plan_id: int | None = None,
+) -> list[AvailableConstruct]:
+    """
+    List achieved variants of other projects that may be reused on the same plasmid and CDS.
+
+    A variant qualifies when its plasmid has the same sequence hash, its CDS has the same coordinates,
+    and it is achieved or verified. The projects that built it are attached to each construct.
 
     :param engine: the database engine.
-    :param base_plasmid_id: the base plasmid id.
-    :param cds_id: the target CDS id.
+    :param sequence_digest: the base plasmid's sequence hash.
+    :param cds_start: target CDS start coordinate.
+    :param cds_end: target CDS end coordinate (exclusive).
+    :param exclude_plan_id: a plan whose own variants are not "other projects".
     :return: the :class:`AvailableConstruct` list.
     """
     from primut.core.mutation import mutation_position, variant_key
     from primut.planning.model import AvailableConstruct, VariantRef
 
     with get_session(engine) as session:
-        statement = select(Variant).where((Variant.status == "achieved") | (Variant.verification != "none"))
-        statement = statement.where((Variant.plasmid_id == base_plasmid_id) | (Variant.cds_id == cds_id))
-        rows = list(session.exec(statement).all())
+        statement = (
+            select(Variant)
+            .join(Plasmid, col(Variant.plasmid_id) == col(Plasmid.id))
+            .where(
+                col(Plasmid.sequence_hash) == sequence_digest,
+                (col(Variant.status) == "achieved") | (col(Variant.verification) != "none"),
+            )
+        )
+        rows = [
+            row
+            for row in session.exec(statement).all()
+            if row.cds_id is None or _cds_matches(session, row.cds_id, cds_start, cds_end)
+        ]
+        projects = variant_projects(
+            session, [row.id for row in rows if row.id is not None], exclude_plan_id=exclude_plan_id
+        )
         result: list[AvailableConstruct] = []
         for row in rows:
             canonical = canonical_mutations(row.mutations)
@@ -1146,8 +1242,41 @@ def list_available_constructs(engine: Engine, *, base_plasmid_id: int, cds_id: i
                 status="achieved" if row.status == "achieved" else "verified",
                 source="databank",
             )
-            result.append(AvailableConstruct(variant=ref, origin="databank"))
+            result.append(AvailableConstruct(variant=ref, origin="databank", projects=projects.get(row.id or 0, ())))
         return result
+
+
+def _cds_matches(session: Session, cds_id: int, start: int, end: int) -> bool:
+    """Return whether CDS row ``cds_id`` has the given coordinates."""
+    cds = session.get(CodingSequence, cds_id)
+    return cds is not None and cds.start == start and cds.end == end
+
+
+def list_available_constructs(
+    engine: Engine, *, base_plasmid_id: int, cds_id: int, exclude_plan_id: int | None = None
+) -> list[AvailableConstruct]:
+    """
+    List achieved databank variants that may be reused for a plasmid/CDS.
+
+    A variant is available when it is ``achieved`` (or has a verification) and belongs to a plasmid with
+    the same sequence and a CDS with the same coordinates. Variants that only another project built carry
+    that project's name in :attr:`AvailableConstruct.projects`.
+
+    :param engine: the database engine.
+    :param base_plasmid_id: the base plasmid id.
+    :param cds_id: the target CDS id.
+    :param exclude_plan_id: a plan whose own variants are not "other projects".
+    :return: the :class:`AvailableConstruct` list.
+    """
+    with get_session(engine) as session:
+        plasmid = session.get(Plasmid, base_plasmid_id)
+        cds = session.get(CodingSequence, cds_id)
+        if plasmid is None or cds is None:
+            return []
+        digest, start, end = plasmid.sequence_hash, cds.start, cds.end
+    return list_available_constructs_for_sequence(
+        engine, sequence_digest=digest, cds_start=start, cds_end=end, exclude_plan_id=exclude_plan_id
+    )
 
 
 def _canonical_list(mutations: str | list[str] | tuple[str, ...] | None) -> list[str]:
@@ -1883,6 +2012,30 @@ def add_target(engine: Engine, plan_id: int, variant_id: int, target_index: int 
         session.add(target)
         session.flush()
         return target
+
+
+def existing_variant_notes(engine: Engine, plan_id: int) -> dict[int, str]:
+    """
+    Describe the plan's variants that already existed before this plan, for the variant notes.
+
+    A variant counts when it is achieved (or verified) and this plan does not build it itself, i.e. it was
+    reused. The note names the other project(s) that built it, or ``databank`` when no project did.
+
+    :param engine: the database engine.
+    :param plan_id: the plan id.
+    :return: ``{variant_id: "existing, project: A, B"}`` for the plan's reused target variants.
+    """
+    produced = {step.child_variant_id for step in current_version_steps(engine, plan_id)}
+    with get_session(engine) as session:
+        target_ids = [t.variant_id for t in session.exec(select(PlanTarget).where(PlanTarget.plan_id == plan_id)).all()]
+        variants = {vid: session.get(Variant, vid) for vid in target_ids if vid not in produced}
+        existing = [
+            vid
+            for vid, variant in variants.items()
+            if variant is not None and (variant.status in ("achieved", "verified") or variant.verification != "none")
+        ]
+        projects = variant_projects(session, existing, exclude_plan_id=plan_id)
+    return {vid: f"existing, project: {', '.join(projects.get(vid, ())) or 'databank'}" for vid in existing}
 
 
 def list_targets(engine: Engine, plan_id: int) -> list[PlanTarget]:

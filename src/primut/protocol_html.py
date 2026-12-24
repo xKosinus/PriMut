@@ -54,6 +54,8 @@ code, .mono { font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo,
   border: 1px solid var(--accent); border-radius: 999px;
   padding: 0.05rem 0.55rem; font-size: 0.75rem; font-weight: 600;
 }
+.badge.existing { background: #ecfdf3; color: var(--ok); border-color: var(--ok); margin-left: 0.4rem; }
+.existing-note { background: #ecfdf3; border-left-color: var(--ok); }
 footer.doc {
   margin-top: 2.5rem; padding-top: 0.75rem; border-top: 1px solid var(--line);
   color: var(--muted); font-size: 0.8rem;
@@ -71,10 +73,39 @@ def _esc(text: str) -> str:
     return html.escape(text, quote=True)
 
 
+def _existing(protocol: Protocol) -> dict[str, str]:
+    """Return ``{variant label: "project(s)"}`` for constructs that already exist (reused from the databank)."""
+    return protocol.existing_projects
+
+
+def _existing_badge(label: str, existing: dict[str, str]) -> str:
+    """Return an "already exists" badge naming the project(s) when ``label`` is an existing variant."""
+    if label not in existing:
+        return ""
+    return f" <span class='badge existing'>already exists &middot; {_esc(existing[label])}</span>"
+
+
+def _existing_note(protocol: Protocol) -> str:
+    """Render a note naming every variant that already exists and the project it comes from."""
+    existing = _existing(protocol)
+    if not existing:
+        return ""
+    items = "".join(
+        f"<li><span class='mono'>{_esc(label)}</span> &mdash; already exists (project: {_esc(projects)})</li>"
+        for label, projects in sorted(existing.items())
+    )
+    return (
+        "<div class='note existing-note'><b>Existing variants reused:</b> these constructs were already built, "
+        f"so no reaction is planned for them.<ul>{items}</ul></div>"
+    )
+
+
 def _final_variants_table(protocol: Protocol) -> str:
     """Render the final-variants overview table."""
+    existing = _existing(protocol)
     rows = "".join(
-        f"<tr><td class='mono'>{_esc(v.label)}</td><td class='mono'>{_esc(v.mutations_str())}</td></tr>"
+        f"<tr><td class='mono'>{_esc(v.label)}{_existing_badge(v.label, existing)}</td>"
+        f"<td class='mono'>{_esc(v.mutations_str())}</td></tr>"
         for v in sorted(protocol.final_variants, key=lambda v: v.label)
     )
     return f"<table><thead><tr><th>Final Variant</th><th>Mutations</th></tr></thead><tbody>{rows}</tbody></table>"
@@ -83,11 +114,12 @@ def _final_variants_table(protocol: Protocol) -> str:
 def _rounds_section(protocol: Protocol) -> str:
     """Render the step-by-step protocol grouped by round."""
     parts: list[str] = []
+    existing = _existing(protocol)
     for index, rnd in enumerate(sorted(protocol.rounds, key=lambda r: r.round_number), start=1):
         parts.append(f"<h3>Round {index} <span class='badge'>{rnd.round_number} mutation(s)</span></h3>")
         rows = "".join(
             f"<tr><td class='mono'>{_esc(step.new_variant)}</td>"
-            f"<td class='mono'>{_esc(step.parent_variant)}</td>"
+            f"<td class='mono'>{_esc(step.parent_variant)}{_existing_badge(step.parent_variant, existing)}</td>"
             f"<td class='mono'>{_esc(', '.join(step.mutations_added))}</td>"
             f"<td>{_esc(step.status)}</td></tr>"
             for step in rnd.steps
@@ -126,11 +158,12 @@ def _reuse_section(protocol: Protocol) -> str:
     """Render the reuse summary table."""
     rows = "".join(
         f"<tr><td class='mono'>{_esc(r.construct)}</td><td>{_esc(r.source)}</td>"
+        f"<td>{_esc(', '.join(r.projects) or '—')}</td>"
         f"<td class='mono'>{_esc(', '.join(r.reused_by))}</td><td>{r.reactions_saved}</td></tr>"
         for r in protocol.reuse
     )
     return (
-        "<table><thead><tr><th>Construct</th><th>Source</th><th>Reused By</th>"
+        "<table><thead><tr><th>Construct</th><th>Source</th><th>Built in Project</th><th>Reused By</th>"
         f"<th>Reactions Saved</th></tr></thead><tbody>{rows}</tbody></table>"
     )
 
@@ -185,8 +218,17 @@ def render_html(protocol: Protocol) -> str:
     sections.append(_mode_note(protocol))
 
     if protocol.is_empty:
-        sections.append("<div class='note'>No steps were planned for this plan version.</div>")
+        existing = _existing(protocol)
+        if existing and protocol.final_variants:
+            sections.append(
+                "<div class='note existing-note'>No new reactions are planned: the variants below already exist.</div>"
+            )
+            sections.append("<h2>Final Variants Overview</h2>")
+            sections.append(_final_variants_table(protocol))
+        else:
+            sections.append("<div class='note'>No steps were planned for this plan version.</div>")
     else:
+        sections.append(_existing_note(protocol))
         if protocol.final_variants:
             sections.append("<h2>Final Variants Overview</h2>")
             sections.append(_final_variants_table(protocol))
@@ -195,7 +237,7 @@ def render_html(protocol: Protocol) -> str:
         sections.append("<h2>All Produced Variants</h2>")
         sections.append(_all_variants_table(protocol))
 
-    if protocol.reuse:
+    if protocol.reuse and not protocol.is_empty:
         sections.append("<h2>Reuse Summary</h2>")
         sections.append(_reuse_section(protocol))
     if protocol.outcomes:

@@ -73,6 +73,8 @@ class NodeBox:
     kind: str
     label: str
     status: str = "planned"
+    projects: tuple[str, ...] = ()
+    existing: bool = False
 
 
 @dataclass(frozen=True)
@@ -165,6 +167,7 @@ def layout(graph: PlanGraph) -> GraphLayout:
     """
     columns = _ordered_columns(graph)
     max_round = max(columns, default=0)
+    projects = {record.construct_key: record.projects for record in graph.reuse}
     boxes: list[NodeBox] = []
     max_rows = 0
     for round_number in sorted(columns):
@@ -181,6 +184,8 @@ def layout(graph: PlanGraph) -> GraphLayout:
                     kind=node.kind,
                     label=node.label,
                     status=node.status,
+                    projects=projects.get(node.node_id, ()),
+                    existing=node.kind == "reuse" or node.node_id in projects,
                 )
             )
     edges: list[tuple[str, str, str]] = []
@@ -251,6 +256,28 @@ def _text(
     )
 
 
+def _existing_overlay(box: NodeBox, palette: PaletteProtocol) -> str:
+    """A translucent green tint marking a construct that already exists (built earlier, maybe in another project)."""
+    return (
+        f'<rect x="{box.x:.1f}" y="{box.y:.1f}" width="{box.width:.1f}" height="{box.height:.1f}" '
+        f'fill="{palette.success}" fill-opacity="0.18"/>'
+    )
+
+
+def _existing_text(box: NodeBox, palette: PaletteProtocol, *, bold: bool = False) -> str:
+    """The label of an existing construct with an "existing · project" caption below it."""
+    caption = "existing · " + (", ".join(box.projects) if box.projects else "databank")
+    label = _text(
+        box.x + box.width / 2,
+        box.y + box.height / 2 - 2,
+        box.label,
+        palette.fg,
+        weight="bold" if bold else "normal",
+    )
+    note = _text(box.x + box.width / 2, box.y + box.height / 2 + 14, _elide(caption, 26), palette.success, size=9.5)
+    return label + note
+
+
 def _node_svg(box: NodeBox, palette: PaletteProtocol) -> str:
     """Render one node: kind-specific shape/line cue plus a status-coloured frame."""
     fill = palette.bg_secondary
@@ -289,10 +316,11 @@ def _node_svg(box: NodeBox, palette: PaletteProtocol) -> str:
             rx=4.0,
             style=_style("none", status_stroke, 1.0),
         )
-        text = _rect_text(box, label_y, box.label, palette.fg)
-        return outer + inner + text
+        return outer + _existing_overlay(box, palette) + inner + _existing_text(box, palette)
     if box.kind == "target":
         rect = _rect(box.x, box.y, box.width, box.height, fill, status_stroke, style=_style(fill, status_stroke, 2.5))
+        if box.existing:
+            return rect + _existing_overlay(box, palette) + _existing_text(box, palette, bold=True)
         text = _text(box.x + box.width / 2, label_y, box.label, palette.fg, weight="bold")
         return rect + text
     rect = _rect(box.x, box.y, box.width, box.height, fill, status_stroke, style=_style(fill, status_stroke, 1.5))
@@ -307,7 +335,7 @@ def _rect_text(box: NodeBox, label_y: float, label: str, fill: str) -> str:
 
 def _legend(palette: PaletteProtocol, height: int) -> str:
     """A small text legend naming the node kinds and the manual cue."""
-    items = ("root", "reuse", "intermediate", "target", "manual")
+    items = ("root", "reuse (existing, green)", "intermediate", "target", "manual")
     parts = [_text(MARGIN, height - 8, "Legend: " + " · ".join(items), palette.fg_secondary, size=10.0, anchor="start")]
     return "".join(parts)
 

@@ -94,6 +94,19 @@ def _estimate_chars_per_line(size: float) -> int:
     return max(8, int(_TEXT_MAX_WIDTH / avg_char_width))
 
 
+def _final_variant_items(protocol: Protocol, existing: dict[str, str]) -> list[_TextItem]:
+    """The final-variants list; variants that already exist are marked with the project that built them."""
+    items = [_TextItem("Final Variants Overview", font="F2", size=_HEADING_SIZE, gap_after=4)]
+    label_width = max(24, max(len(v.label) for v in protocol.final_variants) + 2)
+    for v in sorted(protocol.final_variants, key=lambda v: v.label):
+        mark = f"   (already exists, project: {existing[v.label]})" if v.label in existing else ""
+        items.append(
+            _TextItem(f"{v.label:<{label_width}s}{v.mutations_str()}{mark}", font="F3", size=_MONO_SIZE, gap_after=1)
+        )
+    items.append(_TextItem("", gap_after=4))
+    return items
+
+
 def _build_lines(protocol: Protocol) -> list[_TextItem]:
     """Flatten a protocol into an ordered list of text items."""
     items: list[_TextItem] = []
@@ -109,20 +122,26 @@ def _build_lines(protocol: Protocol) -> list[_TextItem]:
         colony_note = "Colony-based protocol: use colonies directly as PCR template (Q5)."
         items.append(_TextItem(colony_note, font="F1", size=8, gap_after=4))
 
+    existing = protocol.existing_projects
     if protocol.is_empty:
-        items.append(
-            _TextItem("No steps were planned for this plan version.", font="F1", size=_BASE_FONT_SIZE, gap_after=8)
-        )
+        if existing and protocol.final_variants:
+            items.append(
+                _TextItem(
+                    "No new reactions are planned: the variants below already exist.",
+                    font="F1",
+                    size=_BASE_FONT_SIZE,
+                    gap_after=8,
+                )
+            )
+            items.extend(_final_variant_items(protocol, existing))
+        else:
+            items.append(
+                _TextItem("No steps were planned for this plan version.", font="F1", size=_BASE_FONT_SIZE, gap_after=8)
+            )
         return items
 
     if protocol.final_variants:
-        items.append(_TextItem("Final Variants Overview", font="F2", size=_HEADING_SIZE, gap_after=4))
-        label_width = max(24, max(len(v.label) for v in protocol.final_variants) + 2)
-        for v in sorted(protocol.final_variants, key=lambda v: v.label):
-            items.append(
-                _TextItem(f"{v.label:<{label_width}s}{v.mutations_str()}", font="F3", size=_MONO_SIZE, gap_after=1)
-            )
-        items.append(_TextItem("", gap_after=4))
+        items.extend(_final_variant_items(protocol, existing))
 
     items.append(_TextItem("Step-by-Step Mutagenesis Protocol", font="F2", size=_HEADING_SIZE, gap_after=4))
     for index, rnd in enumerate(sorted(protocol.rounds, key=lambda r: r.round_number), start=1):
@@ -152,7 +171,8 @@ def _build_lines(protocol: Protocol) -> list[_TextItem]:
         for r in protocol.reuse:
             items.append(
                 _TextItem(
-                    f"  {r.construct:<20s} {r.source:10s} saved {r.reactions_saved} reaction(s)",
+                    f"  {r.construct:<20s} {r.source:10s} saved {r.reactions_saved} reaction(s)"
+                    f"; project: {', '.join(r.projects) or '-'}",
                     font="F1",
                     size=_BASE_FONT_SIZE,
                     gap_after=1,
