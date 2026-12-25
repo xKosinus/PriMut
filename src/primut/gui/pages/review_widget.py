@@ -251,6 +251,14 @@ class ReviewWidget(QWidget):
             self._reuse_checks[key] = box
             self._reuse_box.addWidget(box)
 
+    def targets(self) -> list[TargetVariant]:
+        """Return the target variants the widget currently plans."""
+        return list(self._targets)
+
+    def set_targets(self, targets: list[TargetVariant]) -> None:
+        """Replace the target variants (call :meth:`replan` afterwards to update the preview)."""
+        self._targets = list(targets)
+
     def set_root(self, root: VariantRef | None) -> None:
         """Set (or clear) the fork root construct the planner plans from."""
         self._root = root

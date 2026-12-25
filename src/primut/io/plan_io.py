@@ -374,9 +374,13 @@ def save_plan_graph(
     settings_json: str | None = None,
     description: str | None = None,
     plan_note: str | None = None,
+    allow_target_change: bool = False,
 ) -> PlanVersion:
     """
     Persist a plan graph onto the plan in one transaction.
+
+    With ``allow_target_change`` a non-draft plan may also get a different target set (re-plan with edited
+    targets); the plan's single target list is replaced. Variants dropped from the targets stay in the databank.
 
     A ``draft`` plan's current version is replaced in place; any other plan
     status gets a new ``PlanVersion(reason="replan")`` while earlier versions
@@ -422,10 +426,12 @@ def save_plan_graph(
             session.add(version)
             session.flush()
             plan.current_version = version.version
-        if plan.status != "draft":
+        if plan.status != "draft" and not allow_target_change:
             _validate_unchanged_targets(session, plan_id, graph)
         version_id = version.id or 0
-        _write_graph_rows(session, version_id, plan, graph, replace_targets=plan.status == "draft")
+        _write_graph_rows(
+            session, version_id, plan, graph, replace_targets=plan.status == "draft" or allow_target_change
+        )
         _store_settings(plan, settings_json)
         if description is not None:
             plan.description = description

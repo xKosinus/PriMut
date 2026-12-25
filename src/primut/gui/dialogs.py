@@ -290,16 +290,74 @@ class RePlanDialog(QDialog):
         save_button.clicked.connect(self.save)
         (_make_shortcut(self, self.save))
         buttons.rejected.connect(self.reject)
+        self._initial_targets: dict[str, tuple[str, bool]] = {}
+        self._applied_text = ""
+        self._targets_edit = QPlainTextEdit(self)
+        self._targets_edit.setAccessibleName("Targets")
+        self._targets_edit.setPlaceholderText("One variant per line, e.g.  A73E, M110C   or   myLabel: A73E M110C")
+        self._targets_edit.setMaximumHeight(110)
+        self._apply_targets_button = QPushButton("Apply targets", self)
+        self._apply_targets_button.setAccessibleName("Apply targets")
+        self._apply_targets_button.clicked.connect(self._apply_targets)
+        self._targets_status = QLabel(self)
+        self._targets_status.setWordWrap(True)
+        targets_row = QHBoxLayout()
+        targets_row.addWidget(self._apply_targets_button)
+        targets_row.addWidget(self._targets_status, stretch=1)
         layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("Targets (one variant per line; plasmid and CDS stay fixed)", self))
+        layout.addWidget(self._targets_edit)
+        layout.addLayout(targets_row)
         layout.addWidget(self.review, stretch=1)
         layout.addWidget(buttons)
         self._load()
         self.review.replan()
 
+    @staticmethod
+    def _targets_to_text(targets: list[Any]) -> str:
+        """Render targets as editable text; a label is shown only when it is not the default one."""
+        lines = []
+        for target in targets:
+            mutations = ", ".join(target.mutations)
+            default = ",".join(target.mutations)
+            lines.append(f"{target.label}: {mutations}" if target.label and target.label != default else mutations)
+        return "\n".join(lines)
+
+    def _apply_targets(self) -> bool:
+        """Parse the targets text, update the plan preview and summarise what changed (``False`` on error)."""
+        from primut.core.mutation import variant_key
+        from primut.planning.mutations import parse_target_list
+
+        text = self._targets_edit.toPlainText()
+        try:
+            targets = parse_target_list(text)
+        except ValueError as error:
+            self._targets_status.setText(str(error))
+            return False
+        if not targets:
+            self._targets_status.setText("At least one target variant is required.")
+            return False
+        self.review.set_targets(targets)
+        if self.review.replan() is None:
+            self._targets_status.setText("The targets could not be planned; see the message below.")
+            return False
+        self._applied_text = text
+        new_keys = {variant_key(list(t.mutations)) for t in targets}
+        kept = new_keys & set(self._initial_targets)
+        added = new_keys - set(self._initial_targets)
+        removed = set(self._initial_targets) - new_keys
+        message = f"{len(targets)} target(s): {len(kept)} kept, {len(added)} added, {len(removed)} removed."
+        built = [self._initial_targets[k][0] for k in sorted(removed) if self._initial_targets[k][1]]
+        if built:
+            message += f" Removed but already built (stay in the databank): {', '.join(built)}."
+        self._targets_status.setText(message)
+        return True
+
     def _load(self) -> None:
         """Load the plan's plasmid, CDS, targets, settings, and available constructs."""
         import json
 
+        from primut.core.mutation import variant_key
         from primut.io import plan_io, plasmid_io, variant_io
         from primut.planning.model import CDSRef, PlasmidRef, PrimerSettings, ProtocolMode, TargetVariant
 
@@ -334,6 +392,10 @@ class RePlanDialog(QDialog):
                 continue
             mutations = tuple(m.strip() for m in variant.mutations.split(",") if m.strip())
             targets.append(TargetVariant(label=variant.label, mutations=mutations))
+            self._initial_targets[variant_key(list(mutations))] = (
+                variant.label,
+                variant.status == "achieved" or variant.verification != "none",
+            )
         if not targets and plan.description:
             # Pre-Phase-4 drafts kept the mutation wish-list in the description.
             from primut.planning.mutations import parse_target_list
@@ -358,6 +420,8 @@ class RePlanDialog(QDialog):
         )
         self.review.set_plan_inputs(plasmid_ref, cds_ref, targets, available, settings, mode, prefix, excluded)
         self.review._pairs_spin.setValue(int(stored.get("max_primer_groups_per_step", 1)))
+        self._applied_text = self._targets_to_text(targets)
+        self._targets_edit.setPlainText(self._applied_text)
 
     def save(self) -> Any:
         """Save the re-planned graph and close the dialog (returns the version or ``None``)."""
@@ -366,6 +430,8 @@ class RePlanDialog(QDialog):
         from primut.io import plan_io
 
         review = self.review
+        if self._targets_edit.toPlainText() != self._applied_text and not self._apply_targets():
+            return None
         graph = review.replan()
         if graph is None:
             return None
@@ -382,6 +448,7 @@ class RePlanDialog(QDialog):
             graph,
             settings_json=json.dumps(settings),
             plan_note=review.plan_note() or None,
+            allow_target_change=True,
         )
         self.accept()
         return version
