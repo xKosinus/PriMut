@@ -466,3 +466,5 @@ class PlannerInput:
     label_prefix: str = ""
     excluded_reuse: tuple[str, ...] = ()
     root: VariantRef | None = None
+    document_history: bool = False
+    """List the steps that built every reused (achieved) construct, from WT, with status ``achieved``."""

@@ -340,6 +340,31 @@ def plan(inp: PlannerInput) -> PlanGraph:
             )
         )
 
+    # Documentation: list how every reused (achieved) construct is built from WT. These steps are
+    # already done, so they carry status "achieved" and are not counted as open reactions.
+    history_keys: set[str] = set()
+    if inp.document_history and not root_set:
+        history_parents: dict[str, tuple[frozenset[str], str]] = {root.key: (root_set, "root")}
+        for construct in sorted(
+            reuse_candidates.values(), key=lambda c: (len(c.variant.mutations), natural_sort_key(c.variant.key))
+        ):
+            variant = construct.variant
+            parent_key = _pick_parent(variant.mutation_set, history_parents)
+            parent_set = root_set if parent_key is None else history_parents[parent_key][0]
+            add_step(
+                parent_key,
+                variant.key,
+                variant.mutations,
+                _sorted_mutations(variant.mutation_set - parent_set),
+                kind="reuse",
+                label=variant.label,
+                overrides=None,
+                status="achieved",
+            )
+            node_status[variant.key] = variant.status  # "verified" stays "verified"
+            history_parents[variant.key] = (variant.mutation_set, "reuse")
+            history_keys.add(variant.key)
+
     # Build shared intermediates in order (each from its best available parent).
     for key, subset in shared:
         relevant = [overrides_for[tkey] for tkey, tset in unsolved.items() if subset <= tset]
@@ -425,7 +450,7 @@ def plan(inp: PlannerInput) -> PlanGraph:
         node_mutations.setdefault(match.key, match.mutations)
         node_label[match.key] = target_labels[key]
         node_status[match.key] = match.status
-        node_round[match.key] = 0
+        node_round.setdefault(match.key, 0)
         source, used = reuse_records.get(match.key, (reuse_candidates[match.key].origin, set()))
         used.add(key)
         reuse_records[match.key] = (source, used)
@@ -522,7 +547,12 @@ def plan(inp: PlannerInput) -> PlanGraph:
             0, VariantRef(key="", label=target_labels[""], mutations=(), status="achieved", source="root")
         )
     target_refs = tuple(target_ref_list)
-    estimated_rounds = max((s.round_number for s in ordered_steps), default=0)
+    # Only open steps count as work still to do; rounds are measured from the achieved constructs.
+    open_steps = [s for s in ordered_steps if s.status != "achieved"]
+    open_round: dict[str, int] = {}
+    for step in open_steps:
+        open_round[step.child_key] = 0 if step.parent_key is None else open_round.get(step.parent_key, 0) + 1
+    estimated_rounds = max(open_round.values(), default=0)
     return PlanGraph(
         root=root,
         nodes=nodes,
@@ -531,7 +561,7 @@ def plan(inp: PlannerInput) -> PlanGraph:
         targets=target_refs,
         reuse=reuse,
         warnings=tuple(warnings),
-        estimated_reactions=len(ordered_steps),
+        estimated_reactions=len(open_steps),
         estimated_rounds=estimated_rounds,
         label_prefix=inp.label_prefix,
         settings=inp.primer_settings,

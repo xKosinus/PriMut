@@ -277,3 +277,60 @@ def test_parent_mutations_are_applied_inside_the_cds() -> None:
             assert _differences(primer, parent) <= 3
         # The forward primer spans codon 2: against the wildtype it would also differ at K2N.
         assert _differences(pair.forward, PLASMID_SEQ) > _differences(pair.forward, parent)
+
+
+def _achieved(*mutations: str, status: str = "achieved"):
+    from primut.core.mutation import variant_key
+    from primut.planning.model import AvailableConstruct, VariantRef
+
+    key = variant_key(list(mutations))
+    return AvailableConstruct(VariantRef(key, key, tuple(mutations), status, "databank"), "databank")
+
+
+def test_document_history_lists_the_steps_of_achieved_constructs() -> None:
+    from primut.planning.planner import plan
+
+    graph = plan(
+        _input(
+            [("K2N", "M4G", "R5A")],
+            available_constructs=(_achieved("K2N"), _achieved("K2N", "M4G")),
+            document_history=True,
+        )
+    )
+    steps = {s.child_key: s for s in graph.steps}
+    assert set(steps) == {"K2N", "K2N,M4G", "K2N,M4G,R5A"}
+    assert [steps[k].round_number for k in ("K2N", "K2N,M4G", "K2N,M4G,R5A")] == [0, 1, 2]
+    assert steps["K2N"].parent_key is None
+    assert steps["K2N,M4G"].parent_key == "K2N"
+    assert steps["K2N,M4G,R5A"].parent_key == "K2N,M4G"
+    assert steps["K2N"].status == steps["K2N,M4G"].status == "achieved"
+    assert steps["K2N,M4G,R5A"].status == "planned"
+    assert steps["K2N"].primers  # the documented steps keep their primers
+    nodes = {n.node_id: n for n in graph.nodes}
+    assert nodes["K2N"].status == "achieved" and nodes["K2N"].round_number == 0
+    assert nodes["K2N,M4G"].round_number == 1
+    # Only the open step counts as work still to do.
+    assert graph.estimated_reactions == 1
+    assert graph.estimated_rounds == 1
+
+
+def test_document_history_for_an_achieved_target_keeps_verified_status() -> None:
+    from primut.planning.planner import plan
+
+    graph = plan(
+        _input(
+            [("K2N", "M4G")], available_constructs=(_achieved("K2N", "M4G", status="verified"),), document_history=True
+        )
+    )
+    assert [(s.child_key, s.status) for s in graph.steps] == [("K2N,M4G", "achieved")]
+    assert graph.steps[0].parent_key is None and set(graph.steps[0].mutations_added) == {"K2N", "M4G"}
+    assert {n.node_id: n.status for n in graph.nodes}["K2N,M4G"] == "verified"
+    assert graph.estimated_reactions == 0
+
+
+def test_without_document_history_achieved_constructs_stay_step_free() -> None:
+    from primut.planning.planner import plan
+
+    graph = plan(_input([("K2N", "M4G")], available_constructs=(_achieved("K2N"),)))
+    assert [s.child_key for s in graph.steps] == ["K2N,M4G"]
+    assert graph.estimated_reactions == 1

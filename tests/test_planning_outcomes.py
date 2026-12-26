@@ -39,16 +39,16 @@ def test_achieved_requires_all_intended_observed() -> None:
         evaluate_outcome(OutcomeInput("achieved", ("K2N",), ("M4G",)))
 
 
-def test_partial_not_sequenced_no_salvage_with_warning() -> None:
+def test_partial_not_sequenced_still_offers_salvage_with_warning() -> None:
     from primut.planning.outcomes import OutcomeInput, evaluate_outcome, salvage_available
 
     result = evaluate_outcome(OutcomeInput("partial", ("K2N", "M4G"), ("K2N",)))
     assert result.step_status == "partial"
     assert result.child_status == "planned"
     assert result.child_verification == "none"
-    assert result.salvage_mutations == ()
+    assert result.salvage_mutations == ("K2N",)  # the clone exists, only without the failed mutation
     assert any(w.code == "partial_not_sequenced" for w in result.warnings)
-    assert salvage_available(result) is False
+    assert salvage_available(result) is True
 
 
 def test_partial_sequenced_salvage_available() -> None:

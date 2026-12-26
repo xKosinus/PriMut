@@ -281,7 +281,8 @@ def _upsert_variant(session: Session, plan: MutagenesisPlan, node: Any, label_pr
         mutations=canonical,
         plasmid_id=plan.base_plasmid_id,
         cds_id=plan.target_cds_id,
-        status=node.status or "planned",
+        # A construct only becomes achieved/verified through a recorded outcome, never through planning.
+        status="planned" if node.status in ("achieved", "verified") else (node.status or "planned"),
         origin="planned",
     )
     session.add(variant)
@@ -401,6 +402,7 @@ def save_plan_graph(
         if plan is None:
             msg = f"plan {plan_id} not found"
             raise ValueError(msg)
+        current: PlanVersion | None = None
         if plan.status == "draft":
             version = session.exec(
                 select(PlanVersion).where(PlanVersion.plan_id == plan_id, PlanVersion.version == plan.current_version)
@@ -432,6 +434,8 @@ def save_plan_graph(
         _write_graph_rows(
             session, version_id, plan, graph, replace_targets=plan.status == "draft" or allow_target_change
         )
+        if plan.status != "draft" and current is not None and current.id is not None:
+            _carry_over_outcomes(session, current.id, version_id)
         _store_settings(plan, settings_json)
         if description is not None:
             plan.description = description
@@ -441,6 +445,34 @@ def save_plan_graph(
             session.add(Note(subject_type="plan", subject_id=str(plan_id), body=plan_note))
         session.flush()
         return version
+
+
+def _carry_over_outcomes(session: Session, old_version_id: int, new_version_id: int) -> None:
+    """Copy recorded outcomes of finished steps of an older version onto the new version's matching steps."""
+    old_by_child: dict[int, PlanStep] = {}
+    for step in session.exec(select(PlanStep).where(PlanStep.plan_version_id == old_version_id)).all():
+        old_by_child[step.child_variant_id] = step
+    for step in session.exec(select(PlanStep).where(PlanStep.plan_version_id == new_version_id)).all():
+        old = old_by_child.get(step.child_variant_id)
+        if old is None or step.status != "achieved" or old.id is None or step.id is None:
+            continue
+        previous = session.exec(
+            select(StepOutcome).where(StepOutcome.step_id == old.id).order_by(col(StepOutcome.id).desc())
+        ).first()
+        if previous is None:
+            continue
+        session.add(
+            StepOutcome(
+                step_id=step.id,
+                outcome=previous.outcome,
+                observed_mutations=previous.observed_mutations,
+                unexpected_mutations=previous.unexpected_mutations,
+                sequence_verified=previous.sequence_verified,
+                clone_label=previous.clone_label,
+                recorded_by=previous.recorded_by,
+            )
+        )
+    session.flush()
 
 
 def _validate_unchanged_targets(session: Session, plan_id: int, graph: Any) -> None:
@@ -1226,7 +1258,7 @@ def list_available_constructs_for_sequence(
             .join(Plasmid, col(Variant.plasmid_id) == col(Plasmid.id))
             .where(
                 col(Plasmid.sequence_hash) == sequence_digest,
-                (col(Variant.status) == "achieved") | (col(Variant.verification) != "none"),
+                col(Variant.status).in_(("achieved", "salvage")) | (col(Variant.verification) != "none"),
             )
         )
         rows = [
@@ -1245,7 +1277,7 @@ def list_available_constructs_for_sequence(
                 key=variant_key(list(mutations)),
                 label=row.label,
                 mutations=mutations,
-                status="achieved" if row.status == "achieved" else "verified",
+                status="verified" if row.status == "verified" or row.verification != "none" else "achieved",
                 source="databank",
             )
             result.append(AvailableConstruct(variant=ref, origin="databank", projects=projects.get(row.id or 0, ())))
@@ -1367,6 +1399,17 @@ def _create_salvage_in_session(
     return variant
 
 
+def _existing_construct(session: Session, plan: MutagenesisPlan, mutations: list[str]) -> Variant | None:
+    """Return a real (achieved/verified/salvage) construct with exactly ``mutations`` on the plan's plasmid."""
+    canonical = canonical_mutations(mutations)
+    for row in session.exec(
+        select(Variant).where(Variant.plasmid_id == plan.base_plasmid_id, Variant.mutations == canonical)
+    ).all():
+        if row.status in ("achieved", "verified", "salvage"):
+            return row
+    return None
+
+
 def create_salvage(
     engine: Engine,
     *,
@@ -1424,7 +1467,7 @@ def record_outcome_and_apply(
     clone_label: str = "",
     recorded_by: str = "",
     note: str = "",
-    create_salvage: bool = False,
+    create_salvage: bool | None = None,
     salvage_label: str = "",
 ) -> tuple[StepOutcome, Any, Variant | None]:
     """
@@ -1443,7 +1486,8 @@ def record_outcome_and_apply(
     :param clone_label: optional physical clone label.
     :param recorded_by: author of the note.
     :param note: optional step note body.
-    :param create_salvage: create a salvage construct from the salvage mutations.
+    :param create_salvage: store the clone without the failed mutations in the databank. ``None`` (default)
+        does so automatically for a partial outcome; ``False`` opts out.
     :param salvage_label: optional salvage label.
     :return: ``(outcome_row, outcome_result, salvage_variant_or_None)``.
     :raises ValueError: for an old-version step, an archived plan, a non-writable
@@ -1500,21 +1544,27 @@ def record_outcome_and_apply(
         session.add(step)
         child = session.get(Variant, step.child_variant_id)
         salvage_variant: Variant | None = None
-        if create_salvage:
+        wants_salvage = bool(result.salvage_mutations) if create_salvage is None else create_salvage
+        if wants_salvage:
             if not result.salvage_mutations:
-                msg = "salvage construct requires a sequenced partial outcome with observed mutations"
+                msg = "a salvage construct needs a partial outcome with observed mutations"
                 raise ValueError(msg)
             parent = session.get(Variant, step.parent_variant_id) if step.parent_variant_id is not None else None
-            salvage_variant = _create_salvage_in_session(
-                session,
-                plan,
-                parent,
-                list(result.salvage_mutations),
-                label=salvage_label,
-                sequence_verified=sequence_verified,
-                clone_label=clone_label,
-                step_id=step_id,
-            )
+            # The construct carries the parent's mutations plus what actually worked in this step.
+            parent_mutations = _canonical_list(parent.mutations) if parent is not None else []
+            salvage_set = _canonical_list([*parent_mutations, *result.salvage_mutations])
+            salvage_variant = _existing_construct(session, plan, salvage_set)
+            if salvage_variant is None:
+                salvage_variant = _create_salvage_in_session(
+                    session,
+                    plan,
+                    parent,
+                    salvage_set,
+                    label=salvage_label,
+                    sequence_verified=sequence_verified,
+                    clone_label=clone_label,
+                    step_id=step_id,
+                )
         if child is not None:
             child.status = result.child_status
             child.verification = result.child_verification

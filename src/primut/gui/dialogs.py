@@ -282,6 +282,7 @@ class RePlanDialog(QDialog):
         from primut.gui.pages.review_widget import ReviewWidget
 
         self.review = ReviewWidget(self, palette=getattr(app, "active_palette", None))
+        self.review.document_history = True  # a re-plan documents every round, achieved ones included
         buttons = QDialogButtonBox(self)
         save_button = buttons.addButton("Save", QDialogButtonBox.ButtonRole.AcceptRole)
         save_button.setAccessibleName("Save")
@@ -492,7 +493,7 @@ class OutcomeDialog(QDialog):
         self._verified_check = QCheckBox("Sequence-verified", self)
         self._clone_edit = QLineEdit(self)
         self._note_edit = QLineEdit(self)
-        self._salvage_check = QCheckBox("Create salvage construct", self)
+        self._salvage_check = QCheckBox("Add clone to databank without the failed mutations", self)
         self._salvage_label_edit = QLineEdit(self)
         self._salvage_label_edit.setPlaceholderText("Optional salvage label")
         form.addRow("Observed mutations", self._mutations_box)
@@ -550,12 +551,15 @@ class OutcomeDialog(QDialog):
         return [mutation for mutation, check in self._mutation_checks.items() if check.isChecked()]
 
     def _refresh_salvage_state(self, *_args: Any) -> None:
-        """Enable the salvage checkbox only for a sequenced partial with observations."""
+        """Offer the salvage clone for a partial outcome with observations (ticked by default)."""
         has_observed = bool(self.present_mutations() or self._unexpected_edit.text().strip())
-        enabled = self.outcome() == "partial" and self._verified_check.isChecked() and has_observed
+        enabled = self.outcome() == "partial" and has_observed
+        was_enabled = self._salvage_check.isEnabled()
         self._salvage_check.setEnabled(enabled)
         if not enabled:
             self._salvage_check.setChecked(False)
+        elif not was_enabled:
+            self._salvage_check.setChecked(True)
 
     def _on_save_clicked(self) -> None:
         """Save the outcome via the Save button."""

@@ -110,14 +110,13 @@ def evaluate_outcome(inp: OutcomeInput) -> OutcomeResult:
         if not observed and not unexpected_tuple:
             msg = "partial outcome requires at least one observed or unexpected mutation"
             raise ValueError(msg)
-        salvage: tuple[str, ...] = ()
-        if inp.sequence_verified:
-            salvage = tuple(sorted(observed_set | set(unexpected_tuple), key=natural_sort_key))
-        else:
+        # The clone exists physically: it is kept with the failed mutations removed.
+        salvage = tuple(sorted(observed_set | set(unexpected_tuple), key=natural_sort_key))
+        if not inp.sequence_verified:
             warnings.append(
                 PlanWarning(
                     code="partial_not_sequenced",
-                    message="partial outcome is not sequenced; no salvage construct is offered",
+                    message="partial outcome is not sequenced; the salvage construct is stored unverified",
                     subject="",
                 )
             )

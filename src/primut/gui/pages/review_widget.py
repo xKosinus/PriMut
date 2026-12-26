@@ -146,6 +146,8 @@ class ReviewWidget(QWidget):
         self._graph: PlanGraph | None = None
         self._summary: ReviewSummary | None = None
         self._reuse_checks: dict[str, QCheckBox] = {}
+        #: List the steps that built every reused (achieved) construct, from WT (used by Re-plan).
+        self.document_history = False
         self._build()
 
     # ---------------------------------------------------------------- layout
@@ -352,6 +354,7 @@ class ReviewWidget(QWidget):
                 label_prefix=self.label_prefix(),
                 excluded_reuse=self.excluded_reuse(),
                 root=getattr(self, "_root", None),
+                document_history=self.document_history,
             )
             graph = plan(inp)
         except ValueError as error:

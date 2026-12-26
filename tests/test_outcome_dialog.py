@@ -73,10 +73,9 @@ def test_outcome_dialog_partial_with_salvage(app_instance, qapp) -> None:
     _set_combo(dialog._outcome_combo, "partial")
     assert dialog._salvage_check.isEnabled() is False
     dialog._mutation_checks["K2N"].setChecked(True)
-    assert dialog._salvage_check.isEnabled() is False
-    dialog._verified_check.setChecked(True)
+    # The clone exists physically, so no sequencing is needed and the databank entry is ticked by default.
     assert dialog._salvage_check.isEnabled() is True
-    dialog._salvage_check.setChecked(True)
+    assert dialog._salvage_check.isChecked() is True
     dialog._salvage_label_edit.setText("V1s")
     result = dialog.save()
     assert result is not None

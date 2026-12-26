@@ -222,3 +222,137 @@ def test_restart_candidates_exclude_other_plasmid_same_cds(engine: Engine) -> No
     plan_io.record_outcome_and_apply(engine, step.id, outcome="failed")
     candidates = plan_io.restart_candidates(engine, plan.id, step.id)
     assert all(c.label != "OtherPlasmid" for c in candidates)
+
+
+def _replan_with_history(engine: Engine, plan, targets):
+    from primut.io import plan_io as io
+
+    p = io.get_plan(engine, plan.id)
+    available = tuple(io.list_available_constructs(engine, base_plasmid_id=p.base_plasmid_id, cds_id=p.target_cds_id))
+    graph = _graph(targets, available_constructs=available, document_history=True)
+    return io.save_plan_graph(engine, plan.id, graph, allow_target_change=True)
+
+
+def test_replan_lists_every_round_with_achieved_status(engine: Engine) -> None:
+    plan = _planned(engine)
+    plan_io.activate_plan(engine, plan.id)
+    k2n = _by_mutations(engine, "K2N")
+    k2n_step = next(s for s in _steps(engine, plan.id).values() if s.child_variant_id == k2n.id)
+    plan_io.record_outcome_and_apply(
+        engine, k2n_step.id, outcome="achieved", observed_mutations="K2N", sequence_verified=True, clone_label="c7"
+    )
+
+    # A forgotten variant is added: K2N+M4G stays, K2N+R5A is new.
+    version = _replan_with_history(engine, plan, (("K2N",), ("K2N", "M4G"), ("K2N", "R5A")))
+
+    steps = plan_io.list_steps(engine, version.id)
+    by_child = {_label(engine, s.child_variant_id): s for s in steps}
+    assert set(by_child) == {"K2N", "K2N,M4G", "K2N,R5A"}
+    assert by_child["K2N"].status == "achieved"  # round 0 is documented, not dropped
+    assert by_child["K2N"].round_number == 0
+    assert by_child["K2N,M4G"].status == "planned" and by_child["K2N,M4G"].round_number == 1
+    assert by_child["K2N,R5A"].status == "planned"
+    # The recorded outcome (clone, sequencing) travels with the documented step.
+    carried = plan_io.get_outcome(engine, by_child["K2N"].id)
+    assert carried is not None and carried.clone_label == "c7" and carried.sequence_verified
+    # Planning never creates achieved databank rows: only the real clone is achieved.
+    achieved = {v.mutations for v in variant_io.search_variants(engine, status="achieved")} | {
+        v.mutations for v in variant_io.search_variants(engine, status="verified")
+    }
+    assert achieved == {"K2N"}
+
+
+def _label(engine: Engine, variant_id: int) -> str:
+    variant = variant_io.get_variant_by_id(engine, variant_id)
+    assert variant is not None
+    return variant.mutations
+
+
+def _planned_two_rounds(engine: Engine):
+    return _planned(engine, targets=(("K2N",), ("K2N", "M4G", "R5A")))
+
+
+def _record_k2n(engine: Engine, plan) -> None:
+    k2n = _by_mutations(engine, "K2N")
+    step = next(s for s in _steps(engine, plan.id).values() if s.child_variant_id == k2n.id)
+    plan_io.record_outcome_and_apply(engine, step.id, outcome="achieved", observed_mutations="K2N")
+
+
+def _second_step(engine: Engine, plan):
+    target = _by_mutations(engine, "K2N,M4G,R5A")
+    return next(s for s in _steps(engine, plan.id).values() if s.child_variant_id == target.id)
+
+
+def test_failed_mutation_is_removed_and_the_clone_goes_into_the_databank(engine: Engine) -> None:
+    from primut.io import databank_io
+
+    plan = _planned_two_rounds(engine)
+    _record_k2n(engine, plan)
+    step = _second_step(engine, plan)
+    # M4G worked, R5A failed (no sequencing needed: the clone exists physically).
+    _row, _result, salvage = plan_io.record_outcome_and_apply(
+        engine, step.id, outcome="partial", observed_mutations="M4G"
+    )
+    assert salvage is not None
+    assert salvage.status == "salvage"
+    assert salvage.mutations == "K2N,M4G"  # parent mutations plus what worked; R5A is gone
+    assert salvage.verification == "none"
+    assert salvage.dna == apply_mutations_in_cds(
+        PLASMID_SEQ, [parse_mutation("K2N"), parse_mutation("M4G")], 30, 30 + len(CDS)
+    )
+    listed = {v.mutations for v in databank_io.search_variants(engine)}
+    assert "K2N,M4G" in listed  # real clone
+    assert "K2N,M4G,R5A" not in listed  # the failed target never enters the databank
+
+
+def test_salvage_can_be_opted_out_and_all_failed_creates_nothing(engine: Engine) -> None:
+    plan = _planned_two_rounds(engine)
+    _record_k2n(engine, plan)
+    step = _second_step(engine, plan)
+    _row, _result, salvage = plan_io.record_outcome_and_apply(
+        engine, step.id, outcome="partial", observed_mutations="M4G", create_salvage=False
+    )
+    assert salvage is None
+    assert not [v for v in variant_io.search_variants(engine) if v.status == "salvage"]
+
+
+def test_failed_step_adds_nothing_to_the_databank(engine: Engine) -> None:
+    from primut.io import databank_io
+
+    plan = _planned_two_rounds(engine)
+    _record_k2n(engine, plan)
+    step = _second_step(engine, plan)
+    _row, _result, salvage = plan_io.record_outcome_and_apply(engine, step.id, outcome="failed")
+    assert salvage is None
+    assert {v.mutations for v in databank_io.search_variants(engine)} == {"K2N"}
+
+
+def test_repeated_partial_does_not_duplicate_the_construct(engine: Engine) -> None:
+    plan = _planned_two_rounds(engine)
+    _record_k2n(engine, plan)
+    step = _second_step(engine, plan)
+    first = plan_io.record_outcome_and_apply(engine, step.id, outcome="partial", observed_mutations="M4G")[2]
+    second = plan_io.record_outcome_and_apply(engine, step.id, outcome="partial", observed_mutations="M4G")[2]
+    assert first is not None and second is not None and first.id == second.id
+
+
+def test_databank_hides_planned_variants_but_not_hand_added_ones(engine: Engine) -> None:
+    from primut.io import databank_io
+
+    _planned_two_rounds(engine)
+    assert databank_io.search_variants(engine) == []  # nothing was built yet
+    assert len(variant_io.search_variants(engine)) == 2  # the plan still has its planned variants
+    variant_io.add_variant(engine, "manual", "K2N")  # a variant the user added themselves stays visible
+    assert [v.label for v in databank_io.search_variants(engine)] == ["manual"]
+
+
+def test_salvage_is_reusable_by_the_next_plan(engine: Engine) -> None:
+    plan = _planned_two_rounds(engine)
+    _record_k2n(engine, plan)
+    plan_io.record_outcome_and_apply(engine, _second_step(engine, plan).id, outcome="partial", observed_mutations="M4G")
+    p = plan_io.get_plan(engine, plan.id)
+    keys = {
+        c.variant.key
+        for c in plan_io.list_available_constructs(engine, base_plasmid_id=p.base_plasmid_id, cds_id=p.target_cds_id)
+    }
+    assert "K2N,M4G" in keys

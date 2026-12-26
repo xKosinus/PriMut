@@ -116,7 +116,8 @@ def test_build_protocol_after_amendment(engine: Engine) -> None:
     steps = _steps(engine, plan_row.id)
     _orders = sorted(steps)
     with get_session(engine) as session:
-        k2n = session.exec(select(Variant).where(Variant.status == "salvage")).first()
+        # The partial clone equals the parent K2N, which already exists: no duplicate is created.
+        k2n = session.exec(select(Variant).where(Variant.mutations == "K2N")).first()
     assert k2n is not None
     failed_step = steps["K2N,M4G"]
     version = plan_io.get_version(engine, plan_row.id, 1)
