@@ -456,16 +456,22 @@ class RePlanDialog(QDialog):
 
 
 class OutcomeDialog(QDialog):
-    """Record the outcome of one plan step (per-mutation, verification, salvage)."""
+    """
+    Sign the variant of one plan step as achieved, failed or skipped.
+
+    Only final variants are sequenced. For *failed*, every mutation of the variant is offered:
+    tick those that failed, all others count as achieved. The failed mutations are traced back
+    through the plan graph, so the intermediate clones are derived automatically.
+    """
 
     def __init__(self, app: Any, plan_id: int, step_id: int, parent: Any = None) -> None:
-        """Load the step, build the form, and prefill from the latest outcome if any."""
+        """Load the step, build the form, and prefill from the latest result if any."""
         super().__init__(parent)
         self._app = app
         self._plan_id = plan_id
         self._step_id = step_id
-        self.setWindowTitle("Record outcome")
-        self.resize(520, 460)
+        self.setWindowTitle("Record result")
+        self.resize(520, 480)
         from primut.io import plan_io
 
         engine = app.engine
@@ -473,36 +479,33 @@ class OutcomeDialog(QDialog):
         self._error_label = QLabel(self)
         self._error_label.setStyleSheet(f"color: {getattr(self._app.active_palette, 'error', 'crimson')};")
         self._outcome_combo = QComboBox(self)
-        for value in ("achieved", "partial", "failed", "skipped"):
+        for value in ("achieved", "failed", "skipped"):
             self._outcome_combo.addItem(value, value)
         self._outcome_combo.setCurrentIndex(0)
         form = QFormLayout()
-        form.addRow("Outcome", self._outcome_combo)
-        self._mutations_box = QVBoxLayout()
-        self._mutation_checks: dict[str, QCheckBox] = {}
-        intended: list[str] = []
-        if self._step is not None and self._step.mutations_added:
-            intended = [m.strip() for m in self._step.mutations_added.split(",") if m.strip()]
-        for mutation in intended:
-            check = QCheckBox(f"{mutation} present", self)
-            check.toggled.connect(self._refresh_salvage_state)
-            self._mutation_checks[mutation] = check
-            self._mutations_box.addWidget(check)
-        self._unexpected_edit = QLineEdit(self)
-        self._unexpected_edit.setPlaceholderText("Unexpected mutations found (comma-separated)")
+        form.addRow("Result", self._outcome_combo)
+        self._failed_hint = QLabel("Tick the mutations that failed. All others count as achieved.", self)
+        self._failed_hint.setWordWrap(True)
+        self._failed_box = QVBoxLayout()
+        self._failed_checks: dict[str, QCheckBox] = {}
+        variant_mutations = self._variant_mutations(plan_io)
+        for mutation in variant_mutations:
+            check = QCheckBox(mutation, self)
+            check.toggled.connect(self._refresh)
+            self._failed_checks[mutation] = check
+            self._failed_box.addWidget(check)
+        self._preview = QLabel(self)
+        self._preview.setWordWrap(True)
         self._verified_check = QCheckBox("Sequence-verified", self)
+        self._verified_check.setChecked(True)
         self._clone_edit = QLineEdit(self)
         self._note_edit = QLineEdit(self)
-        self._salvage_check = QCheckBox("Add clone to databank without the failed mutations", self)
-        self._salvage_label_edit = QLineEdit(self)
-        self._salvage_label_edit.setPlaceholderText("Optional salvage label")
-        form.addRow("Observed mutations", self._mutations_box)
-        form.addRow("Unexpected", self._unexpected_edit)
+        form.addRow(self._failed_hint)
+        form.addRow("Failed mutations", self._failed_box)
+        form.addRow("Clone in databank", self._preview)
         form.addRow("Verification", self._verified_check)
         form.addRow("Clone label", self._clone_edit)
         form.addRow("Note", self._note_edit)
-        form.addRow("Salvage", self._salvage_check)
-        form.addRow("Salvage label", self._salvage_label_edit)
 
         buttons = QDialogButtonBox(self)
         save_button = buttons.addButton("Save", QDialogButtonBox.ButtonRole.AcceptRole)
@@ -517,14 +520,22 @@ class OutcomeDialog(QDialog):
         layout.addWidget(self._error_label)
         layout.addWidget(buttons)
 
-        self._outcome_combo.currentIndexChanged.connect(self._refresh_salvage_state)
-        self._verified_check.toggled.connect(self._refresh_salvage_state)
-        self._unexpected_edit.textChanged.connect(self._refresh_salvage_state)
+        self._outcome_combo.currentIndexChanged.connect(self._refresh)
         self._prefill()
-        self._refresh_salvage_state()
+        self._refresh()
+
+    def _variant_mutations(self, plan_io: Any) -> list[str]:
+        """Return every mutation of the step's variant (not only those added by this step)."""
+        from primut.io import variant_io
+
+        if self._step is None:
+            return []
+        child = variant_io.get_variant_by_id(self._app.engine, self._step.child_variant_id)
+        text = child.mutations if child is not None else self._step.mutations_added
+        return [m.strip() for m in (text or "").split(",") if m.strip()]
 
     def _prefill(self) -> None:
-        """Prefill the form from the latest recorded outcome, if any."""
+        """Prefill the form from the latest recorded result, if any."""
         from primut.io import plan_io
 
         if self._step is None:
@@ -532,55 +543,56 @@ class OutcomeDialog(QDialog):
         existing = plan_io.get_outcome(self._app.engine, self._step_id)
         if existing is None:
             return
-        index = self._outcome_combo.findData(existing.outcome)
+        failed = plan_io.recorded_failed_mutations(self._app.engine, self._step_id)
+        value = "failed" if existing.outcome in ("partial", "failed") else existing.outcome
+        index = self._outcome_combo.findData(value)
         if index >= 0:
             self._outcome_combo.setCurrentIndex(index)
-        observed = [m.strip() for m in (existing.observed_mutations or "").split(",") if m.strip()]
-        for mutation, check in self._mutation_checks.items():
-            check.setChecked(mutation in observed)
-        self._unexpected_edit.setText(existing.unexpected_mutations or "")
+        for mutation, check in self._failed_checks.items():
+            check.setChecked(mutation in failed)
         self._verified_check.setChecked(bool(existing.sequence_verified))
         self._clone_edit.setText(existing.clone_label or "")
 
     def outcome(self) -> str:
-        """Return the selected outcome value."""
+        """Return the selected result value."""
         return str(self._outcome_combo.currentData())
 
-    def present_mutations(self) -> list[str]:
-        """Return the intended mutations ticked as present."""
-        return [mutation for mutation, check in self._mutation_checks.items() if check.isChecked()]
+    def failed_mutations(self) -> list[str]:
+        """Return the mutations ticked as failed (only meaningful for the *failed* result)."""
+        return [mutation for mutation, check in self._failed_checks.items() if check.isChecked()]
 
-    def _refresh_salvage_state(self, *_args: Any) -> None:
-        """Offer the salvage clone for a partial outcome with observations (ticked by default)."""
-        has_observed = bool(self.present_mutations() or self._unexpected_edit.text().strip())
-        enabled = self.outcome() == "partial" and has_observed
-        was_enabled = self._salvage_check.isEnabled()
-        self._salvage_check.setEnabled(enabled)
-        if not enabled:
-            self._salvage_check.setChecked(False)
-        elif not was_enabled:
-            self._salvage_check.setChecked(True)
+    def _refresh(self, *_args: Any) -> None:
+        """Show the failed-mutation choices only for *failed* and preview the resulting clone."""
+        failed_mode = self.outcome() == "failed"
+        self._failed_hint.setVisible(failed_mode)
+        for check in self._failed_checks.values():
+            check.setVisible(failed_mode)
+        self._verified_check.setEnabled(self.outcome() != "skipped")
+        if self.outcome() == "skipped":
+            self._preview.setText("nothing (variant skipped)")
+        elif not failed_mode:
+            self._preview.setText(", ".join(self._failed_checks) or "WT")
+        else:
+            kept = [m for m in self._failed_checks if m not in self.failed_mutations()]
+            self._preview.setText(", ".join(kept) if kept else "nothing new (all mutations failed)")
 
     def _on_save_clicked(self) -> None:
-        """Save the outcome via the Save button."""
+        """Save the result via the Save button."""
         self.save()
 
-    def save(self) -> tuple[Any, Any, Any] | None:
-        """Record the outcome; shows an error and returns ``None`` on validation failure."""
+    def save(self) -> Any | None:
+        """Record the result; shows an error and returns ``None`` on validation failure."""
         from primut.io import plan_io
 
         try:
-            result = plan_io.record_outcome_and_apply(
+            result = plan_io.record_variant_outcome(
                 self._app.engine,
                 self._step_id,
                 outcome=self.outcome(),
-                observed_mutations=",".join(self.present_mutations()),
-                unexpected_mutations=self._unexpected_edit.text(),
+                failed_mutations=self.failed_mutations(),
                 sequence_verified=self._verified_check.isChecked(),
                 clone_label=self._clone_edit.text().strip(),
                 note=self._note_edit.text().strip(),
-                create_salvage=self._salvage_check.isEnabled() and self._salvage_check.isChecked(),
-                salvage_label=self._salvage_label_edit.text().strip(),
             )
         except ValueError as error:
             self._error_label.setText(str(error))

@@ -136,3 +136,57 @@ def test_round_status(statuses: list[str], expected: str) -> None:
     from primut.planning.outcomes import round_status
 
     assert round_status(statuses) == expected
+
+
+def _path() -> list:
+    from primut.planning.outcomes import PathStep
+
+    return [
+        PathStep(1, ("A1B",), ("A1B",)),
+        PathStep(2, ("C2D",), ("A1B", "C2D")),
+        PathStep(3, ("E3F",), ("A1B", "C2D", "E3F")),
+    ]
+
+
+def test_trace_nothing_failed_everything_achieved() -> None:
+    from primut.planning.outcomes import trace_failed_mutations
+
+    traced = trace_failed_mutations(_path(), [])
+    assert [t.status for t in traced] == ["achieved"] * 3
+    assert traced[-1].actual == ("A1B", "C2D", "E3F")
+
+
+def test_trace_failed_mutation_is_assigned_to_its_step_and_carried_down() -> None:
+    from primut.planning.outcomes import trace_failed_mutations
+
+    traced = trace_failed_mutations(_path(), ["C2D"])
+    # Step 1 is fine. Steps 2 and 3 are partial (A1B and E3F worked); step 2 itself gained nothing new.
+    assert [t.status for t in traced] == ["achieved", "partial", "partial"]
+    assert [t.gained for t in traced] == [True, False, True]
+    assert traced[1].actual == ("A1B",)
+    assert traced[2].actual == ("A1B", "E3F")
+    assert traced[2].observed == ("E3F",)
+    assert traced[2].planned == ("A1B", "C2D", "E3F")
+
+
+def test_trace_first_step_failed_and_everything_failed() -> None:
+    from primut.planning.outcomes import trace_failed_mutations
+
+    traced = trace_failed_mutations(_path(), ["A1B"])
+    assert [t.status for t in traced] == ["failed", "partial", "partial"]
+    assert traced[2].actual == ("C2D", "E3F")
+    nothing = trace_failed_mutations(_path(), ["A1B", "C2D", "E3F"])
+    assert [t.status for t in nothing] == ["failed", "failed", "failed"]
+    assert nothing[2].actual == ()
+
+
+def test_trace_respects_the_base_construct_and_rejects_foreign_mutations() -> None:
+    import pytest
+
+    from primut.planning.outcomes import PathStep, trace_failed_mutations
+
+    path = [PathStep(7, ("C2D",), ("A1B", "C2D"))]
+    traced = trace_failed_mutations(path, ["C2D"], base=["A1B"])
+    assert traced[0].status == "partial" and traced[0].actual == ("A1B",) and traced[0].gained is False
+    with pytest.raises(ValueError, match="not introduced"):
+        trace_failed_mutations(path, ["A1B"], base=["A1B"])  # belongs to the existing parent

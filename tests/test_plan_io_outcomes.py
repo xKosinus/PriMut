@@ -356,3 +356,144 @@ def test_salvage_is_reusable_by_the_next_plan(engine: Engine) -> None:
         for c in plan_io.list_available_constructs(engine, base_plasmid_id=p.base_plasmid_id, cds_id=p.target_cds_id)
     }
     assert "K2N,M4G" in keys
+
+
+# --- signing the final variant: achieved / failed / skipped, traced back through the graph ---------
+
+
+def _chain(engine: Engine):
+    """Plan a chain WT -> M4G -> K2N,M4G -> K2N,M4G,R5A (the sequenced final variant) plus the target K2N."""
+    plan = _planned(engine, targets=(("K2N",), ("K2N", "M4G"), ("K2N", "M4G", "R5A")))
+    plan_io.activate_plan(engine, plan.id)
+    steps = {_label(engine, s.child_variant_id): s for s in _steps(engine, plan.id).values()}
+    return plan, steps
+
+
+def _databank(engine: Engine) -> dict[str, str]:
+    from primut.io import databank_io
+
+    return {v.mutations: v.status for v in databank_io.search_variants(engine)}
+
+
+def _status(engine: Engine, plan, label: str) -> str:
+    return {_label(engine, s.child_variant_id): s.status for s in _steps(engine, plan.id).values()}[label]
+
+
+FINAL = "K2N,M4G,R5A"
+
+
+def test_final_variant_achieved_marks_the_whole_path(engine: Engine) -> None:
+    plan, steps = _chain(engine)
+    result = plan_io.record_variant_outcome(engine, steps[FINAL].id, outcome="achieved", clone_label="c1")
+    assert [status for _id, status in result.steps] == ["achieved"] * 3
+    assert result.actual == ("K2N", "M4G", "R5A")
+    # The final variant is sequenced; the intermediates are derived (achieved, not sequenced).
+    assert _databank(engine) == {"M4G": "achieved", "K2N,M4G": "achieved", FINAL: "verified"}
+    assert plan_io.get_plan(engine, plan.id).status == "active"  # target K2N is still open
+    plan_io.record_variant_outcome(engine, steps["K2N"].id, outcome="achieved")
+    assert plan_io.get_plan(engine, plan.id).status == "completed"
+
+
+def test_failed_mutation_is_traced_to_the_intermediates(engine: Engine) -> None:
+    plan, steps = _chain(engine)
+    result = plan_io.record_variant_outcome(
+        engine, steps[FINAL].id, outcome="failed", failed_mutations=["M4G"], clone_label="c9"
+    )
+    # M4G (step 1) gained nothing; K2N and R5A still worked on top of it.
+    assert [status for _id, status in result.steps] == ["failed", "partial", "partial"]
+    assert result.actual == ("K2N", "R5A")
+    assert result.clone is not None and result.clone.status == "salvage"
+    assert result.clone.verification == "sequenced"
+    assert result.clone.mutations == "K2N,R5A"
+    assert result.clone.dna == apply_mutations_in_cds(
+        PLASMID_SEQ, [parse_mutation("K2N"), parse_mutation("R5A")], 30, 30 + len(CDS)
+    )
+    # The derived intermediate clone K2N is exactly the plan's own target K2N: it counts as achieved.
+    assert _databank(engine) == {"K2N": "achieved", "K2N,R5A": "salvage"}
+    assert _status(engine, plan, "K2N") == "achieved"
+    assert plan_io.get_plan(engine, plan.id).status == "active"
+    outcomes = plan_io.list_step_outcomes(engine, steps[FINAL].plan_version_id)
+    final = outcomes[steps[FINAL].id]
+    assert final.outcome == "partial" and final.observed_mutations == "K2N,R5A" and final.clone_label == "c9"
+
+
+def test_failed_late_mutation_keeps_the_earlier_clones(engine: Engine) -> None:
+    _plan, steps = _chain(engine)
+    result = plan_io.record_variant_outcome(engine, steps[FINAL].id, outcome="failed", failed_mutations=["K2N"])
+    # M4G worked, K2N gained nothing, R5A worked.
+    assert [status for _id, status in result.steps] == ["achieved", "partial", "partial"]
+    assert result.actual == ("M4G", "R5A")
+    assert _databank(engine) == {"M4G": "achieved", "M4G,R5A": "salvage"}
+    sequenced = {v.mutations for v in variant_io.search_variants(engine) if v.verification == "sequenced"}
+    assert sequenced == {"M4G,R5A"}  # only the signed variant was sequenced
+
+
+def test_everything_failed_adds_nothing(engine: Engine) -> None:
+    _plan, steps = _chain(engine)
+    result = plan_io.record_variant_outcome(
+        engine, steps[FINAL].id, outcome="failed", failed_mutations=["K2N", "M4G", "R5A"]
+    )
+    assert [status for _id, status in result.steps] == ["failed"] * 3
+    assert result.clone is None and result.actual == ()
+    assert _databank(engine) == {}
+
+
+def test_signing_validates_the_selection(engine: Engine) -> None:
+    import pytest
+
+    _plan, steps = _chain(engine)
+    step = steps[FINAL].id
+    with pytest.raises(ValueError, match="at least one failed mutation"):
+        plan_io.record_variant_outcome(engine, step, outcome="failed")
+    with pytest.raises(ValueError, match="not introduced"):
+        plan_io.record_variant_outcome(engine, step, outcome="failed", failed_mutations=["T9S"])
+    with pytest.raises(ValueError, match="invalid outcome"):
+        plan_io.record_variant_outcome(engine, step, outcome="partial")
+
+
+def test_skipped_only_touches_the_signed_step(engine: Engine) -> None:
+    plan, steps = _chain(engine)
+    result = plan_io.record_variant_outcome(engine, steps[FINAL].id, outcome="skipped")
+    assert result.steps == ((steps[FINAL].id, "skipped"),)
+    statuses = {_label(engine, s.child_variant_id): s.status for s in _steps(engine, plan.id).values()}
+    assert statuses == {"K2N": "planned", "M4G": "planned", "K2N,M4G": "planned", FINAL: "skipped"}
+    assert _databank(engine) == {}
+
+
+def test_resigning_replaces_the_earlier_result_and_warns_on_conflicts(engine: Engine) -> None:
+    _plan, steps = _chain(engine)
+    final = steps[FINAL].id
+    plan_io.record_variant_outcome(engine, final, outcome="failed", failed_mutations=["M4G"])
+    again = plan_io.record_variant_outcome(engine, final, outcome="achieved")
+    assert [status for _id, status in again.steps] == ["achieved"] * 3
+    assert again.warnings  # the step to M4G was recorded as failed before
+    assert {v.mutations: v.status for v in variant_io.search_variants(engine)}[FINAL] == "verified"
+
+
+def test_failed_final_offers_the_real_clone_as_restart_point(engine: Engine) -> None:
+    plan, steps = _chain(engine)
+    final = steps[FINAL].id
+    plan_io.record_variant_outcome(engine, final, outcome="failed", failed_mutations=["M4G"])
+    candidates = plan_io.restart_candidates(engine, plan.id, final)
+    assert ("K2N", "R5A") in {c.mutations for c in candidates}
+
+
+def test_failed_mutations_can_be_prefilled(engine: Engine) -> None:
+    _plan, steps = _chain(engine)
+    final = steps[FINAL].id
+    assert plan_io.recorded_failed_mutations(engine, final) == []
+    plan_io.record_variant_outcome(engine, final, outcome="failed", failed_mutations=["K2N", "R5A"])
+    assert plan_io.recorded_failed_mutations(engine, final) == ["K2N", "R5A"]
+
+
+def test_only_the_last_mutation_failed_makes_the_final_partial(engine: Engine) -> None:
+    """Signing just R5A as failed: the other mutations of the variant are achieved, so it is partial, not failed."""
+    plan, steps = _chain(engine)
+    result = plan_io.record_variant_outcome(engine, steps[FINAL].id, outcome="failed", failed_mutations=["R5A"])
+    assert [status for _id, status in result.steps] == ["achieved", "achieved", "partial"]
+    assert _status(engine, plan, FINAL) == "partial"
+    assert result.actual == ("K2N", "M4G")
+    # The clone is the existing intermediate K2N,M4G: no duplicate salvage row.
+    assert result.clone is not None and result.clone.mutations == "K2N,M4G" and result.clone.status == "verified"
+    assert [v.mutations for v in variant_io.search_variants(engine) if v.mutations == "K2N,M4G"] == ["K2N,M4G"]
+    assert _databank(engine) == {"M4G": "achieved", "K2N,M4G": "verified"}

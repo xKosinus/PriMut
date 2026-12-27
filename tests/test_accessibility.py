@@ -131,11 +131,9 @@ def test_ctrl_enter_keypad_triggers_save(app_instance, qapp) -> None:
     step = plan_io.current_version_steps(app_instance.engine, plan.id)[0]
     dialog = OutcomeDialog(app_instance, plan.id, step.id)
     dialog.show()
-    dialog._mutation_checks["K2N"].setChecked(True)
-    dialog._mutation_checks["M4G"].setChecked(True)
-    dialog._mutation_checks["K2N"].setFocus()
+    dialog._clone_edit.setFocus()
     qapp.processEvents()
-    QTest.keyClick(dialog._mutation_checks["K2N"], Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+    QTest.keyClick(dialog._clone_edit, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
     assert plan_io.get_step(app_instance.engine, step.id).status == "achieved"
     dialog.close()
 
@@ -151,10 +149,8 @@ def test_ctrl_enter_keypad_enter_key_triggers_save(app_instance, qapp) -> None:
     step = plan_io.current_version_steps(app_instance.engine, plan.id)[0]
     dialog = OutcomeDialog(app_instance, plan.id, step.id)
     dialog.show()
-    dialog._mutation_checks["K2N"].setChecked(True)
-    dialog._mutation_checks["M4G"].setChecked(True)
-    dialog._mutation_checks["K2N"].setFocus()
+    dialog._clone_edit.setFocus()
     qapp.processEvents()
-    QTest.keyClick(dialog._mutation_checks["K2N"], Qt.Key.Key_Enter, Qt.KeyboardModifier.ControlModifier)
+    QTest.keyClick(dialog._clone_edit, Qt.Key.Key_Enter, Qt.KeyboardModifier.ControlModifier)
     assert plan_io.get_step(app_instance.engine, step.id).status == "achieved"
     dialog.close()

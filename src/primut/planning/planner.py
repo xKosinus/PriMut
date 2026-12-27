@@ -440,6 +440,25 @@ def plan(inp: PlannerInput) -> PlanGraph:
             current_parent = child_key
             current_set = set(child_mutations)
 
+    # A shared intermediate is only worth a reaction if something is built from it. When every target ends up
+    # starting from a reused construct, the intermediate has no child: drop it (and anything only it fed).
+    while True:
+        used_parents = {s.parent_key for s in steps if s.parent_key is not None}
+        orphans = [
+            s
+            for s in steps
+            if s.status == "planned"
+            and s.child_key not in target_sets
+            and s.child_key not in reuse_candidates
+            and s.child_key not in used_parents
+        ]
+        if not orphans:
+            break
+        for orphan in orphans:
+            steps.remove(orphan)
+            for table in (node_kind, node_mutations, node_label, node_status, node_round):
+                table.pop(orphan.child_key, None)
+
     # Targets that were satisfied by reuse still need nodes.
     reuse_records: dict[str, tuple[str, set[str]]] = {}
     for key, _target, tset in targets:

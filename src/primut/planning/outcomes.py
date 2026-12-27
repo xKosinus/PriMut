@@ -178,3 +178,84 @@ def round_status(step_statuses: Sequence[str]) -> str:
 
 
 __all__ = ["OUTCOMES", "OutcomeInput", "OutcomeResult", "evaluate_outcome", "round_status", "salvage_available"]
+
+
+@dataclass(frozen=True)
+class PathStep:
+    """One step on the way from the root to a signed variant."""
+
+    step_id: int
+    added: tuple[str, ...]
+    """Mutations introduced by this step."""
+    child: tuple[str, ...]
+    """Full mutation set of the planned child variant."""
+
+
+@dataclass(frozen=True)
+class TracedStep:
+    """What a failed-mutation selection means for one step of the path."""
+
+    step_id: int
+    status: str
+    """
+    Judged on the whole variant: ``achieved`` (no failed mutation), ``partial`` (some failed, some achieved)
+    or ``failed`` (every mutation of the variant failed).
+    """
+    observed: tuple[str, ...]
+    """The mutations this step introduced that are present."""
+    actual: tuple[str, ...]
+    """The full mutation set of the clone that really exists after this step."""
+    planned: tuple[str, ...]
+    """The full mutation set that was planned for this step's child."""
+    gained: bool = False
+    """Whether this step produced a clone different from the one before it (a new construct)."""
+
+
+def trace_failed_mutations(
+    path: Sequence[PathStep],
+    failed: Sequence[str],
+    base: Sequence[str] = (),
+) -> list[TracedStep]:
+    """
+    Assign failed mutations to the steps that introduced them and carry them down the path.
+
+    Only the final variant is sequenced, so the intermediate clones are reconstructed: a
+    mutation that failed in step *k* is missing from every later clone too, and every other
+    mutation counts as achieved.
+
+    :param path: the steps from the root to the signed variant, in build order.
+    :param failed: the mutations that failed.
+    :param base: the mutations of the construct the first step starts from (empty for WT).
+    :return: one :class:`TracedStep` per path step.
+    :raises ValueError: if a failed mutation was not introduced on this path.
+    """
+    failed_set = set(_canonical(failed))
+    introduced = {m for step in path for m in _canonical(step.added)}
+    unknown = sorted(failed_set - introduced, key=natural_sort_key)
+    if unknown:
+        msg = f"failed mutations not introduced by this path: {', '.join(unknown)}"
+        raise ValueError(msg)
+    previous = set(_canonical(base))
+    traced: list[TracedStep] = []
+    for step in path:
+        planned = set(_canonical(step.child))
+        actual = planned - failed_set
+        if not planned & failed_set:
+            status = "achieved"
+        elif not actual:
+            status = "failed"
+        else:
+            status = "partial"
+        observed = tuple(sorted(set(_canonical(step.added)) - failed_set, key=natural_sort_key))
+        traced.append(
+            TracedStep(
+                step_id=step.step_id,
+                status=status,
+                observed=observed,
+                actual=tuple(sorted(actual, key=natural_sort_key)),
+                planned=tuple(sorted(planned, key=natural_sort_key)),
+                gained=actual != previous,
+            )
+        )
+        previous = actual
+    return traced

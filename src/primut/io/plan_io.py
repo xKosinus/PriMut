@@ -11,6 +11,8 @@ changes and the plan-target associations. Every function takes the
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
 
@@ -1496,30 +1498,7 @@ def record_outcome_and_apply(
     from primut.planning.outcomes import OutcomeInput, evaluate_outcome
 
     with get_session(engine) as session:
-        step = session.get(PlanStep, step_id)
-        if step is None:
-            msg = f"step {step_id} not found"
-            raise ValueError(msg)
-        version = session.get(PlanVersion, step.plan_version_id)
-        if version is None:
-            msg = f"plan version {step.plan_version_id} not found"
-            raise ValueError(msg)
-        plan = session.get(MutagenesisPlan, version.plan_id)
-        if plan is None:
-            msg = f"plan {version.plan_id} not found"
-            raise ValueError(msg)
-        current = session.exec(
-            select(PlanVersion).where(PlanVersion.plan_id == plan.id, PlanVersion.version == plan.current_version)
-        ).first()
-        if current is None or current.id != version.id:
-            msg = "step belongs to an older plan version; record the outcome on the current version"
-            raise ValueError(msg)
-        if plan.status == "archived":
-            msg = "archived plans cannot record outcomes"
-            raise ValueError(msg)
-        if step.status in _READ_ONLY_STEP_STATUSES:
-            msg = f"step {step_id} is {step.status} and no longer writable"
-            raise ValueError(msg)
+        step, plan = _writable_step(session, step_id)
         result = evaluate_outcome(
             OutcomeInput(
                 outcome=outcome,
@@ -1573,27 +1552,302 @@ def record_outcome_and_apply(
         if note:
             session.add(Note(subject_type="step", subject_id=str(step_id), body=note, author=recorded_by))
         session.flush()
-        # Re-evaluate plan completion.
-        target_rows = session.exec(select(PlanTarget).where(PlanTarget.plan_id == plan.id)).all()
-        if target_rows:
-            all_done = True
-            for target in target_rows:
-                variant = session.get(Variant, target.variant_id)
-                if variant is None or not (
-                    variant.status in ("achieved", "verified") or variant.verification != "none"
-                ):
-                    all_done = False
-                    break
-            if all_done and plan.status != "completed":
-                plan.status = "completed"
-                plan.modified_at = datetime.now()
-                session.add(plan)
-            elif not all_done and plan.status == "completed":
-                plan.status = "active"
-                plan.modified_at = datetime.now()
-                session.add(plan)
+        _reevaluate_completion(session, plan)
         session.flush()
         return row, result, salvage_variant
+
+
+def _writable_step(session: Session, step_id: int) -> tuple[PlanStep, MutagenesisPlan]:
+    """Return a step of the plan's current version that may still record an outcome."""
+    step = session.get(PlanStep, step_id)
+    if step is None:
+        msg = f"step {step_id} not found"
+        raise ValueError(msg)
+    version = session.get(PlanVersion, step.plan_version_id)
+    if version is None:
+        msg = f"plan version {step.plan_version_id} not found"
+        raise ValueError(msg)
+    plan = session.get(MutagenesisPlan, version.plan_id)
+    if plan is None:
+        msg = f"plan {version.plan_id} not found"
+        raise ValueError(msg)
+    current = session.exec(
+        select(PlanVersion).where(PlanVersion.plan_id == plan.id, PlanVersion.version == plan.current_version)
+    ).first()
+    if current is None or current.id != version.id:
+        msg = "step belongs to an older plan version; record the outcome on the current version"
+        raise ValueError(msg)
+    if plan.status == "archived":
+        msg = "archived plans cannot record outcomes"
+        raise ValueError(msg)
+    if step.status in _READ_ONLY_STEP_STATUSES:
+        msg = f"step {step_id} is {step.status} and no longer writable"
+        raise ValueError(msg)
+    return step, plan
+
+
+def _reevaluate_completion(session: Session, plan: MutagenesisPlan) -> None:
+    """Mark the plan completed when every target exists as a clone, and active again otherwise."""
+    target_rows = session.exec(select(PlanTarget).where(PlanTarget.plan_id == plan.id)).all()
+    if not target_rows:
+        return
+    all_done = True
+    for target in target_rows:
+        variant = session.get(Variant, target.variant_id)
+        if variant is None or not (variant.status in ("achieved", "verified") or variant.verification != "none"):
+            all_done = False
+            break
+    if all_done and plan.status != "completed":
+        plan.status = "completed"
+        plan.modified_at = datetime.now()
+        session.add(plan)
+    elif not all_done and plan.status == "completed":
+        plan.status = "active"
+        plan.modified_at = datetime.now()
+        session.add(plan)
+    session.flush()
+
+
+def _promote_planned_match(
+    session: Session, version_id: int, mutations: list[str], *, verified: bool, recorded_by: str = ""
+) -> Variant | None:
+    """
+    Mark a still-planned variant of the plan as achieved when a traced clone has exactly ``mutations``.
+
+    The clone physically exists (it was derived from a signed variant), so the plan's own target with the
+    same mutations does not have to be built again.
+    """
+    canonical = canonical_mutations(mutations)
+    for planned in session.exec(
+        select(PlanStep).where(PlanStep.plan_version_id == version_id, PlanStep.status == "planned")
+    ).all():
+        child = session.get(Variant, planned.child_variant_id)
+        if child is None or child.status != "planned" or child.mutations != canonical or planned.id is None:
+            continue
+        child.status = "verified" if verified else "achieved"
+        child.verification = "sequenced" if verified else "none"
+        child.modified_at = datetime.now()
+        planned.status = "achieved"
+        planned.modified_at = datetime.now()
+        session.add(child)
+        session.add(planned)
+        session.add(
+            StepOutcome(
+                step_id=planned.id,
+                outcome="achieved",
+                observed_mutations=canonical_mutations(_canonical_list(planned.mutations_added)),
+                recorded_by=recorded_by,
+            )
+        )
+        session.flush()
+        return child
+    return None
+
+
+@dataclass(frozen=True)
+class VariantOutcomeResult:
+    """What recording the result of a signed variant changed."""
+
+    steps: tuple[tuple[int, str], ...]
+    """``(step id, new status)`` for every step on the path, in build order."""
+    actual: tuple[str, ...]
+    """The mutations of the clone that really exists."""
+    clone: Variant | None
+    """The databank construct for the signed variant (achieved, or salvage without the failed mutations)."""
+    warnings: tuple[str, ...] = ()
+
+
+def record_variant_outcome(
+    engine: Engine,
+    step_id: int,
+    *,
+    outcome: str,
+    failed_mutations: Sequence[str] = (),
+    sequence_verified: bool = True,
+    clone_label: str = "",
+    recorded_by: str = "",
+    note: str = "",
+) -> VariantOutcomeResult:
+    """
+    Record the result of a variant that was sequenced, and trace it back through the plan graph.
+
+    Only the final variant is sequenced. ``failed_mutations`` (any mutation of that variant) are
+    assigned to the steps that introduced them and carried down the stored graph, so the
+    intermediate clones are derived as well: every mutation that did not fail counts as achieved,
+    each clone with a failed mutation goes into the databank without it.
+
+    :param engine: the database engine.
+    :param step_id: the step whose child variant was sequenced.
+    :param outcome: ``achieved``, ``failed`` or ``skipped``.
+    :param failed_mutations: the mutations that failed (required for ``failed``).
+    :param sequence_verified: whether the signed variant was sequenced.
+    :param clone_label: optional physical clone label.
+    :param recorded_by: author of the note.
+    :param note: optional step note.
+    :return: the :class:`VariantOutcomeResult`.
+    :raises ValueError: for an invalid outcome, an unknown failed mutation or a non-writable step.
+    """
+    from primut.planning.outcomes import PathStep, trace_failed_mutations
+
+    if outcome not in ("achieved", "failed", "skipped"):
+        msg = f"invalid outcome {outcome!r}; expected achieved, failed or skipped"
+        raise ValueError(msg)
+    failed = _canonical_list(list(failed_mutations)) if outcome == "failed" else []
+    if outcome == "failed" and not failed:
+        msg = "select at least one failed mutation"
+        raise ValueError(msg)
+    with get_session(engine) as session:
+        step, plan = _writable_step(session, step_id)
+        signed_child = session.get(Variant, step.child_variant_id)
+        if outcome == "skipped":
+            session.add(StepOutcome(step_id=step_id, outcome="skipped", recorded_by=recorded_by))
+            step.status = "skipped"
+            step.modified_at = datetime.now()
+            session.add(step)
+            if signed_child is not None:
+                signed_child.status = "planned"
+                signed_child.verification = "none"
+                session.add(signed_child)
+            if note:
+                session.add(Note(subject_type="step", subject_id=str(step_id), body=note, author=recorded_by))
+            session.flush()
+            _reevaluate_completion(session, plan)
+            return VariantOutcomeResult(((step_id, "skipped"),), (), None)
+
+        steps = list(session.exec(select(PlanStep).where(PlanStep.plan_version_id == step.plan_version_id)).all())
+        by_child = {s.child_variant_id: s for s in steps}
+        chain = [step]
+        while chain[-1].parent_variant_id is not None:
+            above = by_child.get(chain[-1].parent_variant_id)
+            if above is None or above.status in _READ_ONLY_STEP_STATUSES or above in chain:
+                break
+            chain.append(above)
+        chain.reverse()
+        root_parent = session.get(Variant, chain[0].parent_variant_id) if chain[0].parent_variant_id else None
+        path = []
+        children: list[Variant] = []
+        for member in chain:
+            child = session.get(Variant, member.child_variant_id)
+            if child is None or member.id is None:
+                msg = f"step {member.id} has no child variant"
+                raise ValueError(msg)
+            children.append(child)
+            path.append(
+                PathStep(
+                    member.id, tuple(_canonical_list(member.mutations_added)), tuple(_canonical_list(child.mutations))
+                )
+            )
+        traced = trace_failed_mutations(
+            path, failed, _canonical_list(root_parent.mutations) if root_parent is not None else []
+        )
+
+        warnings: list[str] = []
+        clone: Variant | None = None
+        for member, child, result in zip(chain, children, traced, strict=True):
+            signed = member.id == step_id
+            verified = sequence_verified and signed
+            if not signed and member.status in ("achieved", "partial", "failed") and member.status != result.status:
+                warnings.append(f"step to {child.label} was recorded as {member.status}, now {result.status}")
+            member.status = result.status
+            member.modified_at = datetime.now()
+            session.add(member)
+            if result.status == "achieved":
+                child.status = "verified" if verified else "achieved"
+                child.verification = "sequenced" if verified else "none"
+                real: Variant | None = child
+            else:
+                child.status = "planned"
+                child.verification = "none"
+                real = None
+                if result.actual and result.gained:
+                    real = _existing_construct(session, plan, list(result.actual))
+                    if real is None:
+                        real = _promote_planned_match(
+                            session,
+                            member.plan_version_id,
+                            list(result.actual),
+                            verified=verified,
+                            recorded_by=recorded_by,
+                        )
+                    if real is None:
+                        real = _create_salvage_in_session(
+                            session,
+                            plan,
+                            None,
+                            list(result.actual),
+                            label=",".join(result.actual),
+                            sequence_verified=verified,
+                            clone_label=clone_label if signed else "",
+                            step_id=member.id,
+                        )
+                elif result.actual:
+                    real = _existing_construct(session, plan, list(result.actual))
+            if verified and real is not None and real.verification == "none":
+                # The sequenced clone is this construct: it is no longer merely derived.
+                real.verification = "sequenced"
+                if real.status == "achieved":
+                    real.status = "verified"
+                session.add(real)
+            child.modified_at = datetime.now()
+            session.add(child)
+            session.add(
+                StepOutcome(
+                    step_id=member.id or 0,
+                    outcome=result.status,
+                    # The sequenced variant records the clone as found; derived steps record what they added.
+                    observed_mutations=canonical_mutations(list(result.actual if signed else result.observed)),
+                    sequence_verified=verified,
+                    clone_label=clone_label if signed else "",
+                    recorded_by=recorded_by,
+                )
+            )
+            if signed:
+                clone = real
+        if note:
+            session.add(Note(subject_type="step", subject_id=str(step_id), body=note, author=recorded_by))
+        session.flush()
+        _reevaluate_completion(session, plan)
+        return VariantOutcomeResult(
+            tuple((m.id or 0, r.status) for m, r in zip(chain, traced, strict=True)),
+            traced[-1].actual,
+            clone,
+            tuple(warnings),
+        )
+
+
+def recorded_failed_mutations(engine: Engine, step_id: int) -> list[str]:
+    """
+    Return the failed mutations recorded when the variant of ``step_id`` was signed as failed.
+
+    Reconstructed from the latest outcome of the step: the mutations of the variant that are
+    missing from the clone that was found (limited to those introduced along its path).
+
+    :param engine: the database engine.
+    :param step_id: the signed step.
+    :return: the failed mutations (empty when nothing failed or nothing was recorded).
+    """
+    with get_session(engine) as session:
+        step = session.get(PlanStep, step_id)
+        if step is None:
+            return []
+        latest = session.exec(
+            select(StepOutcome).where(StepOutcome.step_id == step_id).order_by(col(StepOutcome.id).desc())
+        ).first()
+        if latest is None or latest.outcome not in ("partial", "failed"):
+            return []
+        steps = list(session.exec(select(PlanStep).where(PlanStep.plan_version_id == step.plan_version_id)).all())
+        by_child = {s.child_variant_id: s for s in steps}
+        introduced: set[str] = set(_canonical_list(step.mutations_added))
+        cursor = step
+        while cursor.parent_variant_id is not None and cursor.parent_variant_id in by_child:
+            cursor = by_child[cursor.parent_variant_id]
+            introduced |= set(_canonical_list(cursor.mutations_added))
+        child = session.get(Variant, step.child_variant_id)
+        planned = set(_canonical_list(child.mutations)) if child is not None else set()
+        found = set(_canonical_list(latest.observed_mutations))
+        from primut.core.mutation import natural_sort_key
+
+        return sorted((planned - found) & introduced, key=natural_sort_key)
 
 
 def list_step_outcomes(engine: Engine, plan_version_id: int) -> dict[int, StepOutcome]:

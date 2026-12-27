@@ -691,14 +691,18 @@ class PlanDetailPage(ScrollableFrame):
         self._add_rounds_note(item.row())
 
     def _on_record_outcome_clicked(self) -> None:
-        """Open the outcome dialog for the first step needing an outcome."""
+        """Open the result dialog for the next open final variant (else the first open step)."""
         if self._plan_id is None:
             return
         engine = self._app.engine
         steps = plan_io.current_version_steps(engine, self._plan_id)
         if not steps:
             return
-        target = next((s for s in steps if s.status in ("planned", "running", "failed", "partial")), steps[0])
+        open_steps = [s for s in steps if s.status in ("planned", "running", "failed", "partial")]
+        # Only final variants are sequenced, so offer an open final variant first.
+        final_ids = {t.variant_id for t in plan_io.list_targets(engine, self._plan_id)}
+        target = next((s for s in open_steps if s.child_variant_id in final_ids), None)
+        target = target or next(iter(open_steps), steps[0])
         if target.id is not None:
             self._open_outcome_dialog(target.id)
 

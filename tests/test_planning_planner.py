@@ -334,3 +334,23 @@ def test_without_document_history_achieved_constructs_stay_step_free() -> None:
     graph = plan(_input([("K2N", "M4G")], available_constructs=(_achieved("K2N"),)))
     assert [s.child_key for s in graph.steps] == ["K2N,M4G"]
     assert graph.estimated_reactions == 1
+
+
+def test_shared_intermediate_nobody_builds_on_is_not_planned() -> None:
+    """When every target starts from a reused construct, a shared intermediate would be an unused reaction."""
+    from primut.planning.planner import plan
+
+    graph = plan(
+        _input(
+            [("K2N", "M4G", "R5A"), ("K2N", "R5A", "S8D")],
+            available_constructs=(_achieved("K2N"), _achieved("K2N", "R5A")),
+        )
+    )
+    targets = {"K2N,M4G,R5A", "K2N,R5A,S8D"}
+    parents = {s.parent_key for s in graph.steps}
+    for step in graph.steps:
+        assert step.child_key in targets or step.child_key in parents, f"unused step to {step.child_key}"
+    assert {s.child_key for s in graph.steps} == targets
+    assert {s.parent_key for s in graph.steps} == {"K2N,R5A"}
+    assert "R5A" not in {n.node_id for n in graph.nodes}
+    assert graph.estimated_reactions == 2

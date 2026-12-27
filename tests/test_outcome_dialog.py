@@ -46,63 +46,67 @@ def test_outcome_dialog_achieved(app_instance, qapp) -> None:
     plan = _planned(app_instance)
     step = plan_io.current_version_steps(app_instance.engine, plan.id)[0]
     dialog = OutcomeDialog(app_instance, plan.id, step.id)
-    assert set(dialog._mutation_checks) == {"K2N", "M4G"}
-    assert dialog.present_mutations() == []
+    assert [dialog._outcome_combo.itemData(i) for i in range(dialog._outcome_combo.count())] == [
+        "achieved",
+        "failed",
+        "skipped",
+    ]
     _set_combo(dialog._outcome_combo, "achieved")
-    dialog._mutation_checks["K2N"].setChecked(True)
-    dialog._mutation_checks["M4G"].setChecked(True)
     result = dialog.save()
-    assert result is not None
-    outcome_row, outcome_result, salvage = result
-    assert outcome_row.outcome == "achieved"
-    assert outcome_result.step_status == "achieved"
-    assert salvage is None
+    assert result is not None and result.steps[-1][1] == "achieved"
     refreshed = plan_io.get_step(app_instance.engine, step.id)
     assert refreshed is not None and refreshed.status == "achieved"
     child = variant_io.get_variant_by_id(app_instance.engine, step.child_variant_id)
-    assert child is not None and child.status == "achieved"
+    assert child is not None and child.status == "verified"  # the signed variant is sequenced
 
 
-def test_outcome_dialog_partial_with_salvage(app_instance, qapp) -> None:
+def test_outcome_dialog_failed_shows_all_mutations_and_previews_the_clone(app_instance, qapp) -> None:
     from primut.gui.dialogs import OutcomeDialog
-    from primut.io import plan_io, variant_io
+    from primut.io import databank_io, plan_io
 
     plan = _planned(app_instance)
     step = plan_io.current_version_steps(app_instance.engine, plan.id)[0]
     dialog = OutcomeDialog(app_instance, plan.id, step.id)
-    _set_combo(dialog._outcome_combo, "partial")
-    assert dialog._salvage_check.isEnabled() is False
-    dialog._mutation_checks["K2N"].setChecked(True)
-    # The clone exists physically, so no sequencing is needed and the databank entry is ticked by default.
-    assert dialog._salvage_check.isEnabled() is True
-    assert dialog._salvage_check.isChecked() is True
-    dialog._salvage_label_edit.setText("V1s")
+    dialog.show()
+    assert dialog._failed_hint.isVisible() is False  # only shown for "failed"
+    _set_combo(dialog._outcome_combo, "failed")
+    assert set(dialog._failed_checks) == {"K2N", "M4G"}
+    assert all(c.isVisible() for c in dialog._failed_checks.values())
+    assert dialog.save() is None  # nothing ticked yet
+    assert "at least one failed mutation" in dialog._error_label.text()
+    dialog._failed_checks["M4G"].setChecked(True)
+    assert dialog._preview.text() == "K2N"  # the clone is kept without the failed mutation
     result = dialog.save()
-    assert result is not None
-    outcome_row, outcome_result, salvage = result
-    assert outcome_row.outcome == "partial"
-    assert outcome_result.step_status == "partial"
-    assert salvage is not None
-    assert salvage.label == "V1s"
-    assert salvage.mutations == "K2N"
-    assert salvage.status == "salvage"
-    child = variant_io.get_variant_by_id(app_instance.engine, step.child_variant_id)
-    assert child is not None and child.status == "planned"
+    assert result is not None and result.actual == ("K2N",)
+    assert result.clone is not None and result.clone.status == "salvage"
+    assert {v.mutations for v in databank_io.search_variants(app_instance.engine)} == {"K2N"}
+    dialog.close()
 
 
-def test_outcome_dialog_achieved_missing_mutation_rejected(app_instance, qapp) -> None:
+def test_outcome_dialog_prefills_the_failed_mutations(app_instance, qapp) -> None:
+    from primut.gui.dialogs import OutcomeDialog
+    from primut.io import plan_io
+
+    plan = _planned(app_instance)
+    step = plan_io.current_version_steps(app_instance.engine, plan.id)[0]
+    plan_io.record_variant_outcome(app_instance.engine, step.id, outcome="failed", failed_mutations=["K2N"])
+    dialog = OutcomeDialog(app_instance, plan.id, step.id)
+    assert dialog.outcome() == "failed"
+    assert dialog.failed_mutations() == ["K2N"]
+
+
+def test_outcome_dialog_skipped(app_instance, qapp) -> None:
     from primut.gui.dialogs import OutcomeDialog
     from primut.io import plan_io
 
     plan = _planned(app_instance)
     step = plan_io.current_version_steps(app_instance.engine, plan.id)[0]
     dialog = OutcomeDialog(app_instance, plan.id, step.id)
-    _set_combo(dialog._outcome_combo, "achieved")
-    dialog._mutation_checks["K2N"].setChecked(True)
-    assert dialog.save() is None
-    assert dialog._error_label.text()
+    _set_combo(dialog._outcome_combo, "skipped")
+    assert dialog._preview.text().startswith("nothing")
+    assert dialog.save() is not None
     refreshed = plan_io.get_step(app_instance.engine, step.id)
-    assert refreshed is not None and refreshed.status == "planned"
+    assert refreshed is not None and refreshed.status == "skipped"
 
 
 def test_detail_page_rounds_record_outcome(app_instance, qapp) -> None:
@@ -121,8 +125,6 @@ def test_detail_page_rounds_record_outcome(app_instance, qapp) -> None:
     dialog = page._outcome_dialog
     assert isinstance(dialog, OutcomeDialog)
     _set_combo(dialog._outcome_combo, "achieved")
-    dialog._mutation_checks["K2N"].setChecked(True)
-    dialog._mutation_checks["M4G"].setChecked(True)
     dialog.save()
     step = plan_io.current_version_steps(app_instance.engine, plan.id)[0]
     assert plan_io.get_step(app_instance.engine, step.id).status == "achieved"
@@ -142,15 +144,11 @@ def test_detail_page_overview_record_outcome_and_completion(app_instance, qapp) 
     dialog = page._outcome_dialog
     assert isinstance(dialog, OutcomeDialog)
     _set_combo(dialog._outcome_combo, "achieved")
-    for box in dialog._mutation_checks.values():
-        box.setChecked(True)
     dialog.save()
     # Open the dialog again for the remaining planned step.
     page._record_outcome_button.click()
     dialog = page._outcome_dialog
     _set_combo(dialog._outcome_combo, "achieved")
-    for box in dialog._mutation_checks.values():
-        box.setChecked(True)
     dialog.save()
     assert "completed" in page._overview_status.text()
     assert plan_io.get_plan(app_instance.engine, plan.id).status == "completed"
@@ -170,8 +168,7 @@ def test_outcome_dialog_error_label_uses_palette_error_colour(app_instance, qapp
     plan = _planned(app_instance)
     step = plan_io.current_version_steps(app_instance.engine, plan.id)[0]
     dialog = OutcomeDialog(app_instance, plan.id, step.id)
-    _set_combo(dialog._outcome_combo, "achieved")
-    dialog._mutation_checks["K2N"].setChecked(True)
+    _set_combo(dialog._outcome_combo, "failed")
     assert dialog.save() is None
     assert "crimson" not in dialog._error_label.styleSheet()
     palette_error = app_instance.active_palette.error
